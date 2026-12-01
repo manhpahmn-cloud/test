@@ -1,0 +1,315 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened primitives
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidExamConfig(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll([
+          'part1Count',
+          'part1PointsPerQ',
+          'part2Count',
+          'part2MaxPointsPerQ',
+          'part3Count',
+          'part3PointsPerQ',
+          'includePart4Essay',
+          'part4MaxPoints'
+        ])
+        && cfg.keys().hasOnly([
+          'part1Count',
+          'part1PointsPerQ',
+          'part2Count',
+          'part2MaxPointsPerQ',
+          'part3Count',
+          'part3PointsPerQ',
+          'includePart4Essay',
+          'part4MaxPoints'
+        ])
+        && cfg.part1Count is int && cfg.part1Count >= 0 && cfg.part1Count <= 120
+        && cfg.part1PointsPerQ is number && cfg.part1PointsPerQ >= 0 && cfg.part1PointsPerQ <= 10
+        && cfg.part2Count is int && cfg.part2Count >= 0 && cfg.part2Count <= 20
+        && cfg.part2MaxPointsPerQ is number && cfg.part2MaxPointsPerQ >= 0 && cfg.part2MaxPointsPerQ <= 10
+        && cfg.part3Count is int && cfg.part3Count >= 0 && cfg.part3Count <= 20
+        && cfg.part3PointsPerQ is number && cfg.part3PointsPerQ >= 0 && cfg.part3PointsPerQ <= 10
+        && cfg.includePart4Essay is bool
+        && cfg.part4MaxPoints is number && cfg.part4MaxPoints >= 0 && cfg.part4MaxPoints <= 10;
+    }
+
+    function isValidAnswerKeysList(keys) {
+      return keys is list
+        && keys.size() <= 50
+        && (keys.size() == 0 || (
+          keys[0] is map
+          && keys[0].code is string
+          && keys[0].code.size() >= 1
+          && keys[0].code.size() <= 32
+        ));
+    }
+
+    function isValidExam(data) {
+      return data is map
+        && data.keys().hasAll([
+          'ownerId',
+          'name',
+          'subject',
+          'date',
+          'presetId',
+          'templateId',
+          'config',
+          'answerKeys',
+          'roster',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'subject',
+          'date',
+          'presetId',
+          'templateId',
+          'config',
+          'answerKeys',
+          'roster',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 32 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.presetId is string && data.presetId.size() >= 1 && data.presetId.size() <= 64
+        && data.templateId is string && isValidId(data.templateId)
+        && isValidExamConfig(data.config)
+        && isValidAnswerKeysList(data.answerKeys)
+        && data.roster is map && data.roster.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaper(data, examId) {
+      return data is map
+        && data.keys().hasAll([
+          'ownerId',
+          'examId',
+          'sbd',
+          'studentName',
+          'studentNameSource',
+          'examCode',
+          'templateIdUsed',
+          'scannedAt',
+          'part4Score',
+          'detected',
+          'breakdown',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'examId',
+          'sbd',
+          'studentName',
+          'studentNameSource',
+          'examCode',
+          'templateIdUsed',
+          'scannedAt',
+          'part4Score',
+          'detected',
+          'breakdown',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.examId is string
+        && isValidId(data.examId)
+        && data.examId == examId
+        && data.sbd is string && data.sbd.size() <= 32
+        && data.studentName is string && data.studentName.size() <= 160
+        && data.studentNameSource is string
+        && data.studentNameSource.size() <= 16
+        && data.studentNameSource in ['roster', 'ai', 'manual', 'none']
+        && data.examCode is string && data.examCode.size() <= 32
+        && data.templateIdUsed is string && isValidId(data.templateIdUsed)
+        && data.scannedAt is string && data.scannedAt.size() >= 1 && data.scannedAt.size() <= 64
+        && data.part4Score is number && data.part4Score >= 0 && data.part4Score <= 10
+        && data.detected is map
+        && data.breakdown is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTemplate(data) {
+      return data is map
+        && data.keys().hasAll([
+          'ownerId',
+          'name',
+          'description',
+          'aspectRatio',
+          'fiducialStyle',
+          'geometry',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'description',
+          'aspectRatio',
+          'fiducialStyle',
+          'geometry',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.description is string && data.description.size() <= 400
+        && data.aspectRatio is number && data.aspectRatio >= 0.4 && data.aspectRatio <= 3.0
+        && data.fiducialStyle is string
+        && data.fiducialStyle.size() <= 32
+        && data.fiducialStyle in ['four_corners_black', 'cv1239_ten_squares', 'page_frame']
+        && data.geometry is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isUserOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function isExamOwner(userId, examId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/exams/$(examId))
+        && get(/databases/$(database)/documents/users/$(userId)/exams/$(examId)).data.ownerId == request.auth.uid;
+    }
+
+    match /users/{userId} {
+      // Collection: /users/{userId}/exams/{examId}
+      match /exams/{examId} {
+        allow list: if isUserOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isUserOwner(userId)
+          && isValidId(examId)
+          && (resource == null || existing().ownerId == request.auth.uid);
+
+        allow create: if isUserOwner(userId)
+          && isValidId(examId)
+          && isValidExam(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isUserOwner(userId)
+          && isValidId(examId)
+          && isValidExam(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'subject', 'date', 'presetId', 'templateId', 'config', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['answerKeys', 'config', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['answerKeys', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['roster', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'subject', 'date', 'presetId', 'templateId', 'config', 'answerKeys', 'roster', 'updatedAt'])
+          );
+
+        allow delete: if isUserOwner(userId)
+          && isValidId(examId)
+          && existing().ownerId == request.auth.uid;
+
+        // Subcollection: /users/{userId}/exams/{examId}/papers/{paperId}
+        match /papers/{paperId} {
+          allow list: if isUserOwner(userId)
+            && isValidId(examId)
+            && existing().ownerId == request.auth.uid;
+
+          allow get: if isUserOwner(userId)
+            && isValidId(examId)
+            && isValidId(paperId)
+            && (resource == null || existing().ownerId == request.auth.uid)
+            && isExamOwner(userId, examId);
+
+          allow create: if isUserOwner(userId)
+            && isValidId(examId)
+            && isValidId(paperId)
+            && isValidPaper(incoming(), examId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && isExamOwner(userId, examId);
+
+          allow update: if isUserOwner(userId)
+            && isValidId(examId)
+            && isValidId(paperId)
+            && isValidPaper(incoming(), examId)
+            && existing().ownerId == request.auth.uid
+            && incoming().ownerId == existing().ownerId
+            && incoming().examId == existing().examId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'studentNameSource', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['sbd', 'studentName', 'studentNameSource', 'examCode', 'templateIdUsed', 'scannedAt', 'part4Score', 'detected', 'breakdown', 'updatedAt'])
+            )
+            && isExamOwner(userId, examId);
+
+          allow delete: if isUserOwner(userId)
+            && isValidId(examId)
+            && isValidId(paperId)
+            && existing().ownerId == request.auth.uid
+            && isExamOwner(userId, examId);
+        }
+      }
+
+      // Collection: /users/{userId}/templates/{templateId}
+      match /templates/{templateId} {
+        allow list: if isUserOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isUserOwner(userId)
+          && isValidId(templateId)
+          && (resource == null || existing().ownerId == request.auth.uid);
+
+        allow create: if isUserOwner(userId)
+          && isValidId(templateId)
+          && isValidTemplate(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isUserOwner(userId)
+          && isValidId(templateId)
+          && isValidTemplate(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'aspectRatio', 'fiducialStyle', 'geometry', 'updatedAt']);
+
+        allow delete: if isUserOwner(userId)
+          && isValidId(templateId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

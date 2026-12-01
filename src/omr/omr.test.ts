@@ -1,0 +1,2005 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  EXAM_CODE_COLS_U,
+  EXAM_CODE_RADIUS_U,
+  EXAM_CODE_ROWS_V,
+  FIDUCIAL_MARKERS,
+  PART1_BLOCK_COLS_U,
+  PART1_RADIUS_U,
+  PART1_ROWS_V,
+  PART2_QUESTION_COLS_U,
+  PART2_RADIUS_U,
+  PART2_ROWS_V,
+  PART3_QUESTION_COLS_U,
+  PART3_RADIUS_U,
+  PART3_ROW_SYMBOLS,
+  PART3_ROWS_V,
+  SBD_COLS_U,
+  SBD_RADIUS_U,
+  SBD_ROWS_V,
+  WARP_HEIGHT,
+  WARP_WIDTH,
+  getAllTemplateBubbles,
+} from './template';
+import { applyHomography, computeRectToQuadHomography } from './homography';
+import {
+  buildGradesCsv,
+  computeExamStats,
+  getPart2ProgressiveRatio,
+  gradeSheet,
+  isPart3Equal,
+  parsePart1QuickInput,
+  splitPart3ToColumns,
+} from './scoring';
+import { detectFiducialCorners, warpAndScanSheetRgba } from './detector';
+import { mergeBatchIntoPapers } from './batch';
+import {
+  buildExamWorkbook,
+  lookupRosterName,
+  normalizeSbd,
+  sanitizeSpreadsheetCell,
+} from '../utils/excelExport';
+import {
+  auditExamPapers,
+  buildUpdatedPaperWithRegrade,
+  computeRosterProgress,
+  countAnswerDiffs,
+  parseRosterText,
+} from '../utils/rosterUtils';
+import type { AnswerKey, Exam, ExamConfig, GradedPaper, Part1Choice, Part2Choice } from '../types/exam';
+
+test('CV 1239 template defines all 602 official bubbles within normalized bounds', () => {
+  const bubbles = getAllTemplateBubbles();
+  assert.equal(bubbles.length, 602);
+  assert.equal(bubbles.filter((b) => b.section === 'SBD').length, 80);
+  assert.equal(bubbles.filter((b) => b.section === 'CODE').length, 40);
+  assert.equal(bubbles.filter((b) => b.section === 'P1').length, 160);
+  assert.equal(bubbles.filter((b) => b.section === 'P2').length, 64);
+  assert.equal(bubbles.filter((b) => b.section === 'P3').length, 258);
+
+  for (const b of bubbles) {
+    assert.ok(b.u > 0 && b.u < 1, `u out of bounds for ${b.key}: ${b.u}`);
+    assert.ok(b.v > 0 && b.v < 1, `v out of bounds for ${b.key}: ${b.v}`);
+  }
+});
+
+test('Projective homography maps rectangle corners to perspective-skewed quad exactly', () => {
+  const quad = {
+    tl: { x: 112.5, y: 84.2 },
+    tr: { x: 938.1, y: 109.7 },
+    br: { x: 965.4, y: 1388.3 },
+    bl: { x: 79.8, y: 1352.6 },
+  };
+  const H = computeRectToQuadHomography(WARP_WIDTH, WARP_HEIGHT, quad);
+
+  const check = (dx: number, dy: number, expected: { x: number; y: number }) => {
+    const p = applyHomography(H, dx, dy);
+    assert.ok(Math.abs(p.x - expected.x) < 1e-4, `x mismatch: ${p.x} vs ${expected.x}`);
+    assert.ok(Math.abs(p.y - expected.y) < 1e-4, `y mismatch: ${p.y} vs ${expected.y}`);
+  };
+
+  check(0, 0, quad.tl);
+  check(WARP_WIDTH, 0, quad.tr);
+  check(WARP_WIDTH, WARP_HEIGHT, quad.br);
+  check(0, WARP_HEIGHT, quad.bl);
+});
+
+test('Official Bộ GD 2025 scoring rules for Phần I, II (progressive), III (numeric), IV', () => {
+  assert.equal(getPart2ProgressiveRatio(0), 0);
+  assert.equal(getPart2ProgressiveRatio(1), 0.1);
+  assert.equal(getPart2ProgressiveRatio(2), 0.25);
+  assert.equal(getPart2ProgressiveRatio(3), 0.5);
+  assert.equal(getPart2ProgressiveRatio(4), 1.0);
+
+  assert.equal(isPart3Equal('2,5', '2,50'), true);
+  assert.equal(isPart3Equal('-1,5', '-1.5'), true);
+  assert.equal(isPart3Equal('0,25', '.25'), false);
+  assert.equal(isPart3Equal('125', '125'), true);
+  assert.equal(isPart3Equal('', '125'), false);
+
+  const config: ExamConfig = {
+    part1Count: 4,
+    part1PointsPerQ: 0.25,
+    part2Count: 4,
+    part2MaxPointsPerQ: 1.0,
+    part3Count: 2,
+    part3PointsPerQ: 0.5,
+    includePart4Essay: true,
+    part4MaxPoints: 2.0,
+  };
+
+  const key: AnswerKey = {
+    code: '0101',
+    part1: { 1: 'A', 2: 'B', 3: 'C', 4: 'D' },
+    part2: {
+      1: { a: 'D', b: 'S', c: 'D', d: 'S' },
+      2: { a: 'D', b: 'D', c: 'S', d: 'S' },
+      3: { a: 'S', b: 'S', c: 'D', d: 'D' },
+      4: { a: 'D', b: 'S', c: 'S', d: 'D' },
+    },
+    part3: { 1: '-2,5', 2: '108' },
+  };
+
+  const breakdown = gradeSheet(
+    {
+      sbd: '24010589',
+      sbdDigits: ['2', '4', '0', '1', '0', '5', '8', '9'],
+      examCode: '0101',
+      examCodeDigits: ['0', '1', '0', '1'],
+      part1: { 1: 'A', 2: 'B', 3: 'MULTI', 4: null }, // 2/4 -> 0.5
+      part2: {
+        1: { a: 'D', b: 'S', c: 'D', d: 'S' }, // 4/4 -> 1.00
+        2: { a: 'D', b: 'D', c: 'S', d: 'D' }, // 3/4 -> 0.50
+        3: { a: 'S', b: 'S', c: 'S', d: 'S' }, // 2/4 -> 0.25
+        4: { a: 'D', b: 'D', c: 'D', d: 'S' }, // 1/4 -> 0.10
+      },
+      part3: { 1: '-2,5', 2: '109' }, // 1/2 -> 0.50
+      part3Columns: {},
+      warnings: [],
+      averageConfidence: 0.96,
+    },
+    key,
+    config,
+    1.75
+  );
+
+  assert.equal(breakdown.part1Score, 0.5);
+  assert.equal(breakdown.part2Score, 1.85);
+  assert.equal(breakdown.part3Score, 0.5);
+  assert.equal(breakdown.part4Score, 1.75);
+  assert.equal(breakdown.totalScore, 4.6);
+  assert.equal(breakdown.totalMax, 8.0);
+});
+
+test('End-to-end RGBA fiducial detection + homography warp + 602-bubble OMR scanner', () => {
+  // Render a clean synthetic CV 1239 sheet directly into an RGBA buffer in Node
+  const imgW = 900;
+  const imgH = 1300;
+  const padX = 75;
+  const padY = 65;
+  const fidW = imgW - padX * 2;
+  const fidH = Math.round(fidW * (WARP_HEIGHT / WARP_WIDTH));
+
+  const buf = new Uint8ClampedArray(imgW * imgH * 4);
+  // Fill warm white paper background with slight vertical lighting gradient
+  for (let y = 0; y < imgH; y++) {
+    const shade = Math.round(248 - (y / imgH) * 18);
+    for (let x = 0; x < imgW; x++) {
+      const idx = (y * imgW + x) * 4;
+      buf[idx] = shade;
+      buf[idx + 1] = shade;
+      buf[idx + 2] = shade - 2;
+      buf[idx + 3] = 255;
+    }
+  }
+
+  const fillRect = (cx: number, cy: number, halfW: number, halfH: number, val: number) => {
+    const x0 = Math.max(0, Math.floor(cx - halfW));
+    const x1 = Math.min(imgW - 1, Math.ceil(cx + halfW));
+    const y0 = Math.max(0, Math.floor(cy - halfH));
+    const y1 = Math.min(imgH - 1, Math.ceil(cy + halfH));
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const p = (y * imgW + x) * 4;
+        buf[p] = val;
+        buf[p + 1] = val;
+        buf[p + 2] = val;
+      }
+    }
+  };
+
+  const fillCircle = (cx: number, cy: number, r: number, val: number) => {
+    const x0 = Math.max(0, Math.floor(cx - r));
+    const x1 = Math.min(imgW - 1, Math.ceil(cx + r));
+    const y0 = Math.max(0, Math.floor(cy - r));
+    const y1 = Math.min(imgH - 1, Math.ceil(cy + r));
+    const r2 = r * r;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        const dy = y - cy;
+        if (dx * dx + dy * dy <= r2) {
+          const p = (y * imgW + x) * 4;
+          buf[p] = val;
+          buf[p + 1] = val;
+          buf[p + 2] = val;
+        }
+      }
+    }
+  };
+
+  const px = (u: number) => padX + u * fidW;
+  const py = (v: number) => padY + v * fidH;
+
+  // Draw all 10 black fiducial squares
+  const fidHalf = (fidW * (107.4 / 5550.3)) / 2;
+  for (const m of FIDUCIAL_MARKERS) {
+    fillRect(px(m.u), py(m.v), fidHalf, fidHalf, 16);
+  }
+
+  // Fill SBD: 24010589
+  const targetSbd = '24010589';
+  for (let c = 0; c < 8; c++) {
+    const d = Number(targetSbd[c]);
+    fillCircle(px(SBD_COLS_U[c]), py(SBD_ROWS_V[d]), SBD_RADIUS_U * fidW, 38);
+  }
+
+  // Fill Mã đề: 0102
+  const targetCode = '0102';
+  for (let c = 0; c < 4; c++) {
+    const d = Number(targetCode[c]);
+    fillCircle(px(EXAM_CODE_COLS_U[c]), py(EXAM_CODE_ROWS_V[d]), EXAM_CODE_RADIUS_U * fidW, 38);
+  }
+
+  // Fill Phần I (12 questions)
+  const targetP1: Part1Choice[] = ['A', 'C', 'B', 'D', 'A', 'B', 'C', 'D', 'D', 'A', 'B', 'C'];
+  const opts: Part1Choice[] = ['A', 'B', 'C', 'D'];
+  for (let q = 1; q <= 12; q++) {
+    const block = Math.floor((q - 1) / 10);
+    const row = (q - 1) % 10;
+    const oi = opts.indexOf(targetP1[q - 1]);
+    fillCircle(px(PART1_BLOCK_COLS_U[block][oi]), py(PART1_ROWS_V[row]), PART1_RADIUS_U * fidW, 38);
+  }
+
+  // Fill Phần II (4 questions)
+  const targetP2: Record<number, Record<'a' | 'b' | 'c' | 'd', Part2Choice>> = {
+    1: { a: 'D', b: 'S', c: 'D', d: 'S' },
+    2: { a: 'S', b: 'D', c: 'D', d: 'S' },
+    3: { a: 'D', b: 'D', c: 'S', d: 'D' },
+    4: { a: 'S', b: 'S', c: 'D', d: 'D' },
+  };
+  const subs = ['a', 'b', 'c', 'd'] as const;
+  for (let q = 1; q <= 4; q++) {
+    const cols = PART2_QUESTION_COLS_U[q - 1];
+    subs.forEach((sk, si) => {
+      const colIdx = targetP2[q][sk] === 'D' ? 0 : 1;
+      fillCircle(px(cols[colIdx]), py(PART2_ROWS_V[si]), PART2_RADIUS_U * fidW, 38);
+    });
+  }
+
+  // Fill Phần III (6 questions)
+  const targetP3: Record<number, string> = {
+    1: '-1,5',
+    2: '24,5',
+    3: '108',
+    4: '0,25',
+    5: '-7',
+    6: '3,14',
+  };
+  for (let q = 1; q <= 6; q++) {
+    const cols = PART3_QUESTION_COLS_U[q - 1];
+    const chars = splitPart3ToColumns(targetP3[q]);
+    chars.forEach((ch, ci) => {
+      if (!ch) return;
+      const rIdx = PART3_ROW_SYMBOLS.indexOf(ch as (typeof PART3_ROW_SYMBOLS)[number]);
+      fillCircle(px(cols[ci]), py(PART3_ROWS_V[rIdx]), PART3_RADIUS_U * fidW, 38);
+    });
+  }
+
+  // Step 1: Auto-detect 4 corner fiducials
+  const cornerRes = detectFiducialCorners(buf, imgW, imgH);
+  assert.equal(cornerRes.autoDetected, true);
+  assert.equal(cornerRes.foundCount, 4);
+  assert.ok(Math.abs(cornerRes.quad.tl.x - px(0)) < 5, `TL x off: ${cornerRes.quad.tl.x} vs ${px(0)}`);
+  assert.ok(Math.abs(cornerRes.quad.br.y - py(1)) < 5, `BR y off: ${cornerRes.quad.br.y} vs ${py(1)}`);
+
+  // Step 2: Warp + Scan
+  const config: ExamConfig = {
+    part1Count: 12,
+    part1PointsPerQ: 0.25,
+    part2Count: 4,
+    part2MaxPointsPerQ: 1.0,
+    part3Count: 6,
+    part3PointsPerQ: 0.5,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const { detected } = warpAndScanSheetRgba(buf, imgW, imgH, cornerRes.quad, config);
+
+  assert.equal(detected.sbd, targetSbd);
+  assert.equal(detected.examCode, targetCode);
+  for (let q = 1; q <= 12; q++) {
+    assert.equal(detected.part1[q], targetP1[q - 1], `P1 Q${q} mismatch`);
+  }
+  for (let q = 1; q <= 4; q++) {
+    for (const sk of subs) {
+      assert.equal(detected.part2[q][sk], targetP2[q][sk], `P2 Q${q}${sk} mismatch`);
+    }
+  }
+  for (let q = 1; q <= 6; q++) {
+    assert.equal(detected.part3[q], targetP3[q], `P3 Q${q} mismatch`);
+  }
+});
+
+test('Quick-paste parser and CSV export handle Vietnamese data cleanly', () => {
+  const parsedSeq = parsePart1QuickInput('A B C D D C B A', 8);
+  assert.equal(parsedSeq[1], 'A');
+  assert.equal(parsedSeq[4], 'D');
+  assert.equal(parsedSeq[8], 'A');
+
+  const parsedNum = parsePart1QuickInput('1.C 2.A 10.D 12.B', 12);
+  assert.equal(parsedNum[1], 'C');
+  assert.equal(parsedNum[10], 'D');
+  assert.equal(parsedNum[12], 'B');
+
+  const dummyExam: Exam = {
+    id: 'ex-1',
+    name: 'Toán 12',
+    subject: 'Toán học',
+    date: '2026-05-15',
+    presetId: 'toan-2025',
+    config: {
+      part1Count: 12,
+      part1PointsPerQ: 0.25,
+      part2Count: 4,
+      part2MaxPointsPerQ: 1,
+      part3Count: 6,
+      part3PointsPerQ: 0.5,
+      includePart4Essay: false,
+      part4MaxPoints: 0,
+    },
+    answerKeys: [],
+    papers: [],
+  };
+
+  const statsEmpty = computeExamStats([]);
+  assert.equal(statsEmpty.count, 0);
+  const csv = buildGradesCsv(dummyExam);
+  assert.ok(csv.startsWith('\uFEFFSTT,Số báo danh'));
+});
+
+test('Frame-free detector handles off-center, zoomed-out, 11-deg tilted & heavily shadowed CV 1239 photo', () => {
+  // Create a 1100x1500 desk image where the CV 1239 sheet is shifted right-down, scaled to 68%,
+  // tilted 11 degrees, with a strong shadow darkening the top-left corner by 75 luma levels!
+  const imgW = 1100;
+  const imgH = 1500;
+  const buf = new Uint8ClampedArray(imgW * imgH * 4);
+
+  // Darkish gray desk background
+  for (let i = 0; i < imgW * imgH; i++) {
+    const p = i * 4;
+    buf[p] = 172;
+    buf[p + 1] = 178;
+    buf[p + 2] = 186;
+    buf[p + 3] = 255;
+  }
+
+  // Sheet placement: shifted off-center + tilted + perspective keystone
+  const sheetW = 600;
+  const sheetH = Math.round(sheetW * (WARP_HEIGHT / WARP_WIDTH)); // 866
+  const cx = 610; // noticeably shifted right!
+  const cy = 805; // noticeably shifted down!
+  const angle = (11 * Math.PI) / 180;
+  const ca = Math.cos(angle);
+  const sa = Math.sin(angle);
+
+  const mapSheetPt = (u: number, v: number) => {
+    // Add slight perspective keystone (top narrower by 6%)
+    const keystone = 1 - 0.06 * (1 - v);
+    const lx = (u - 0.5) * sheetW * keystone;
+    const ly = (v - 0.5) * sheetH;
+    return {
+      x: cx + lx * ca - ly * sa,
+      y: cy + lx * sa + ly * ca,
+    };
+  };
+
+  // Paint white paper rectangle (expanded slightly beyond fiducials) with strong shadow gradient
+  const paperTL = mapSheetPt(-0.04, -0.03);
+  const paperTR = mapSheetPt(1.04, -0.03);
+  const paperBR = mapSheetPt(1.04, 1.03);
+  const paperBL = mapSheetPt(-0.04, 1.03);
+  const invH = computeRectToQuadHomography(1, 1, {
+    tl: paperTL,
+    tr: paperTR,
+    br: paperBR,
+    bl: paperBL,
+  });
+  // Sample paper pixels by splatting a dense grid
+  for (let py = 0; py < imgH; py++) {
+    for (let px = 0; px < imgW; px++) {
+      // Quick point-in-rotated-paper test using inverse rotation
+      const dx = px - cx;
+      const dy = py - cy;
+      const lx = dx * ca + dy * sa;
+      const ly = -dx * sa + dy * ca;
+      if (Math.abs(lx) <= sheetW * 0.54 && Math.abs(ly) <= sheetH * 0.53) {
+        // Uneven shadow: dark at top-left (170), bright at bottom-right (248)
+        const shadow = Math.round(170 + ((px / imgW + py / imgH) * 0.5) * 78);
+        const p = (py * imgW + px) * 4;
+        buf[p] = shadow;
+        buf[p + 1] = shadow;
+        buf[p + 2] = shadow;
+      }
+    }
+  }
+  void invH;
+
+  const paintDarkDisk = (x: number, y: number, r: number, darkVal = 24) => {
+    const x0 = Math.max(0, Math.floor(x - r));
+    const x1 = Math.min(imgW - 1, Math.ceil(x + r));
+    const y0 = Math.max(0, Math.floor(y - r));
+    const y1 = Math.min(imgH - 1, Math.ceil(y + r));
+    for (let yy = y0; yy <= y1; yy++) {
+      for (let xx = x0; xx <= x1; xx++) {
+        if ((xx - x) ** 2 + (yy - y) ** 2 <= r * r) {
+          const p = (yy * imgW + xx) * 4;
+          buf[p] = darkVal;
+          buf[p + 1] = darkVal;
+          buf[p + 2] = darkVal;
+        }
+      }
+    }
+  };
+
+  const paintRotatedSquare = (u: number, v: number, halfSide: number) => {
+    const center = mapSheetPt(u, v);
+    const pad = Math.ceil(halfSide * 1.5);
+    for (let yy = Math.floor(center.y - pad); yy <= Math.ceil(center.y + pad); yy++) {
+      if (yy < 0 || yy >= imgH) continue;
+      for (let xx = Math.floor(center.x - pad); xx <= Math.ceil(center.x + pad); xx++) {
+        if (xx < 0 || xx >= imgW) continue;
+        const dx = xx - center.x;
+        const dy = yy - center.y;
+        const rx = Math.abs(dx * ca + dy * sa);
+        const ry = Math.abs(-dx * sa + dy * ca);
+        if (rx <= halfSide && ry <= halfSide) {
+          const p = (yy * imgW + xx) * 4;
+          buf[p] = 18;
+          buf[p + 1] = 18;
+          buf[p + 2] = 18;
+        }
+      }
+    }
+  };
+
+  // Paint all 10 fiducial black squares
+  const fidHalf = (sheetW * (107.4 / 5550.3)) * 0.5;
+  for (const m of FIDUCIAL_MARKERS) {
+    paintRotatedSquare(m.u, m.v, fidHalf);
+  }
+
+  // Fill SBD: 25089143, Mã đề: 0101, Phần I Q1..4 = A, C, B, D
+  const targetSbd = '25089143';
+  for (let c = 0; c < 8; c++) {
+    const pt = mapSheetPt(SBD_COLS_U[c], SBD_ROWS_V[Number(targetSbd[c])]);
+    paintDarkDisk(pt.x, pt.y, SBD_RADIUS_U * sheetW, 32);
+  }
+  const targetCode = '0101';
+  for (let c = 0; c < 4; c++) {
+    const pt = mapSheetPt(EXAM_CODE_COLS_U[c], EXAM_CODE_ROWS_V[Number(targetCode[c])]);
+    paintDarkDisk(pt.x, pt.y, EXAM_CODE_RADIUS_U * sheetW, 32);
+  }
+  const opts: Part1Choice[] = ['A', 'B', 'C', 'D'];
+  const p1Ans: Part1Choice[] = ['A', 'C', 'B', 'D'];
+  for (let q = 1; q <= 4; q++) {
+    const pt = mapSheetPt(PART1_BLOCK_COLS_U[0][opts.indexOf(p1Ans[q - 1])], PART1_ROWS_V[q - 1]);
+    paintDarkDisk(pt.x, pt.y, PART1_RADIUS_U * sheetW, 32);
+  }
+
+  // Run upgraded frame-free detector!
+  const cornerRes = detectFiducialCorners(buf, imgW, imgH);
+  assert.equal(cornerRes.autoDetected, true, 'Should auto-detect shifted/tilted/shadowed sheet');
+  assert.ok(cornerRes.verifiedInnerMarkers >= 4, `Expected >=4 verified inner markers, got ${cornerRes.verifiedInnerMarkers}`);
+  assert.equal(cornerRes.wasRotated180, false);
+
+  const config: ExamConfig = {
+    part1Count: 4,
+    part1PointsPerQ: 0.25,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const { detected } = warpAndScanSheetRgba(buf, imgW, imgH, cornerRes.quad, config);
+  assert.equal(detected.sbd, targetSbd);
+  assert.equal(detected.examCode, targetCode);
+  assert.equal(detected.part1[1], 'A');
+  assert.equal(detected.part1[2], 'C');
+  assert.equal(detected.part1[3], 'B');
+  assert.equal(detected.part1[4], 'D');
+});
+
+test('Auto-detects 180-degree upside-down sheet and flips homography orientation automatically', () => {
+  const imgW = 900;
+  const imgH = 1300;
+  const padX = 75;
+  const padY = 65;
+  const fidW = imgW - padX * 2;
+  const fidH = Math.round(fidW * (WARP_HEIGHT / WARP_WIDTH));
+  const buf = new Uint8ClampedArray(imgW * imgH * 4);
+  buf.fill(245);
+
+  const pxUpsideDown = (u: number) => padX + (1 - u) * fidW;
+  const pyUpsideDown = (v: number) => padY + (1 - v) * fidH;
+
+  const paintRect = (cx: number, cy: number, hw: number, hh: number) => {
+    for (let y = Math.max(0, Math.floor(cy - hh)); y <= Math.min(imgH - 1, Math.ceil(cy + hh)); y++) {
+      for (let x = Math.max(0, Math.floor(cx - hw)); x <= Math.min(imgW - 1, Math.ceil(cx + hw)); x++) {
+        const p = (y * imgW + x) * 4;
+        buf[p] = 16;
+        buf[p + 1] = 16;
+        buf[p + 2] = 16;
+      }
+    }
+  };
+
+  const paintDisk = (cx: number, cy: number, r: number) => {
+    for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(imgH - 1, Math.ceil(cy + r)); y++) {
+      for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(imgW - 1, Math.ceil(cx + r)); x++) {
+        if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) {
+          const p = (y * imgW + x) * 4;
+          buf[p] = 28;
+          buf[p + 1] = 28;
+          buf[p + 2] = 28;
+        }
+      }
+    }
+  };
+
+  const fidHalf = (fidW * (107.4 / 5550.3)) * 0.5;
+  for (const m of FIDUCIAL_MARKERS) {
+    paintRect(pxUpsideDown(m.u), pyUpsideDown(m.v), fidHalf, fidHalf);
+  }
+  // Draw upside-down timing bars (now on bottom-left!)
+  for (let i = 0; i < 10; i++) {
+    paintRect(pxUpsideDown(0.995), pyUpsideDown(0.06 + i * 0.024), 7, 3);
+  }
+
+  const sbd = '25019876';
+  for (let c = 0; c < 8; c++) {
+    paintDisk(pxUpsideDown(SBD_COLS_U[c]), pyUpsideDown(SBD_ROWS_V[Number(sbd[c])]), SBD_RADIUS_U * fidW);
+  }
+  const code = '0204';
+  for (let c = 0; c < 4; c++) {
+    paintDisk(pxUpsideDown(EXAM_CODE_COLS_U[c]), pyUpsideDown(EXAM_CODE_ROWS_V[Number(code[c])]), EXAM_CODE_RADIUS_U * fidW);
+  }
+
+  const res = detectFiducialCorners(buf, imgW, imgH);
+  assert.equal(res.autoDetected, true);
+  assert.equal(res.wasRotated180, true, 'Should detect sheet is upside down (180 degrees)');
+
+  const { detected } = warpAndScanSheetRgba(buf, imgW, imgH, res.quad, {
+    part1Count: 4,
+    part1PointsPerQ: 0.25,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  });
+  assert.equal(detected.sbd, sbd);
+  assert.equal(detected.examCode, code);
+});
+
+test('Excel utilities sanitize formula injection, match Vietnamese roster SBDs, and build 3-sheet workbook', () => {
+  assert.equal(normalizeSbd(' 0240-10301 '), '024010301');
+  assert.equal(sanitizeSpreadsheetCell('=CMD|"/C calc"!A0'), "'=CMD|\"/C calc\"!A0");
+  assert.equal(sanitizeSpreadsheetCell('+SUM(A1:A5)'), "'+SUM(A1:A5)");
+  assert.equal(sanitizeSpreadsheetCell('Nguyễn Gia Bảo'), 'Nguyễn Gia Bảo');
+
+  const roster: Record<string, string> = {
+    '24010301': 'Nguyễn Gia Bảo',
+    '001234': 'Trần Ngọc Diệp',
+  };
+  assert.equal(lookupRosterName(roster, '24010301'), 'Nguyễn Gia Bảo');
+  assert.equal(lookupRosterName(roster, '00001234'), 'Trần Ngọc Diệp');
+  assert.equal(lookupRosterName(roster, '99999999'), null);
+
+  const config: ExamConfig = {
+    part1Count: 2,
+    part1PointsPerQ: 0.5,
+    part2Count: 1,
+    part2MaxPointsPerQ: 1.0,
+    part3Count: 1,
+    part3PointsPerQ: 1.0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const key: AnswerKey = {
+    code: '0101',
+    part1: { 1: 'A', 2: 'B' },
+    part2: { 1: { a: 'D', b: 'S', c: 'D', d: 'S' } },
+    part3: { 1: '2,5' },
+  };
+  const detected = {
+    sbd: '24010301',
+    sbdDigits: ['2', '4', '0', '1', '0', '3', '0', '1'],
+    examCode: '0101',
+    examCodeDigits: ['0', '1', '0', '1'],
+    part1: { 1: 'A' as const, 2: 'C' as const },
+    part2: { 1: { a: 'D' as const, b: 'S' as const, c: 'D' as const, d: 'S' as const } },
+    part3: { 1: '2,5' },
+    part3Columns: { 1: ['2', ',', '5', null] },
+    warnings: [],
+    averageConfidence: 0.98,
+  };
+  const paper1: GradedPaper = {
+    id: 'p1',
+    examId: 'ex-wb',
+    sbd: '24010301',
+    studentName: '=Nguyễn Gia Bảo',
+    studentNameSource: 'roster',
+    examCode: '0101',
+    scannedAt: '2026-05-15T08:00:00.000Z',
+    detected,
+    part4Score: 0,
+    breakdown: gradeSheet(detected, key, config, 0),
+  };
+  const paper1Updated: GradedPaper = {
+    ...paper1,
+    id: 'p1-new',
+    studentName: 'Nguyễn Gia Bảo',
+  };
+
+  // Batch merge overwrite vs keepBoth
+  const overwritten = mergeBatchIntoPapers([paper1], [paper1Updated], 'overwrite');
+  assert.equal(overwritten.length, 1);
+  assert.equal(overwritten[0].id, 'p1-new');
+
+  const keptBoth = mergeBatchIntoPapers([paper1], [paper1Updated], 'keepBoth');
+  assert.equal(keptBoth.length, 2);
+
+  const exam: Exam = {
+    id: 'ex-wb',
+    name: 'Thi thử Toán 12',
+    subject: 'Toán học',
+    date: '2026-05-15',
+    presetId: 'toan-2025',
+    config,
+    answerKeys: [key],
+    papers: [paper1],
+  };
+
+  const wb = buildExamWorkbook(exam);
+  assert.deepEqual(wb.SheetNames, ['Bảng điểm', 'Chi tiết câu', 'Thống kê']);
+  // Verify formula-like name was neutralized in Sheet 1
+  const sheet1 = wb.Sheets['Bảng điểm'];
+  const sheet1Values = Object.values(sheet1).map((cell) =>
+    cell && typeof cell === 'object' && 'v' in cell ? cell.v : null
+  );
+  assert.ok(sheet1Values.includes("'=Nguyễn Gia Bảo"));
+});
+
+test('Full-resolution sub-pixel corner lock achieves < 1.0px precision on 1400x2000 photo', () => {
+  const imgW = 1400;
+  const imgH = 2000;
+  const buf = new Uint8ClampedArray(imgW * imgH * 4);
+  buf.fill(244);
+
+  const sheetW = 940;
+  const sheetH = Math.round(sheetW * (WARP_HEIGHT / WARP_WIDTH));
+  const originX = 213.4; // deliberately non-integer sub-pixel offset
+  const originY = 278.6;
+  const px = (u: number) => originX + u * sheetW;
+  const py = (v: number) => originY + v * sheetH;
+
+  const paintSquare = (cx: number, cy: number, half: number, val = 16) => {
+    for (let y = Math.floor(cy - half); y <= Math.ceil(cy + half); y++) {
+      if (y < 0 || y >= imgH) continue;
+      for (let x = Math.floor(cx - half); x <= Math.ceil(cx + half); x++) {
+        if (x < 0 || x >= imgW) continue;
+        const p = (y * imgW + x) * 4;
+        buf[p] = val;
+        buf[p + 1] = val;
+        buf[p + 2] = val;
+      }
+    }
+  };
+
+  const fidHalf = (sheetW * (107.4 / 5550.3)) * 0.5;
+  for (const m of FIDUCIAL_MARKERS) {
+    paintSquare(px(m.u), py(m.v), fidHalf);
+  }
+
+  const res = detectFiducialCorners(buf, imgW, imgH);
+  assert.equal(res.autoDetected, true);
+  assert.equal(res.refinedCornersCount, 4, 'All 4 outer black squares should lock at full resolution');
+  assert.equal(res.verifiedInnerMarkers, 6);
+
+  const errTL = Math.hypot(res.quad.tl.x - px(0), res.quad.tl.y - py(0));
+  const errTR = Math.hypot(res.quad.tr.x - px(1), res.quad.tr.y - py(0));
+  const errBR = Math.hypot(res.quad.br.x - px(1), res.quad.br.y - py(1));
+  const errBL = Math.hypot(res.quad.bl.x - px(0), res.quad.bl.y - py(1));
+
+  assert.ok(errTL < 1.0, `TL sub-pixel error too large: ${errTL.toFixed(2)}px`);
+  assert.ok(errTR < 1.0, `TR sub-pixel error too large: ${errTR.toFixed(2)}px`);
+  assert.ok(errBR < 1.0, `BR sub-pixel error too large: ${errBR.toFixed(2)}px`);
+  assert.ok(errBL < 1.0, `BL sub-pixel error too large: ${errBL.toFixed(2)}px`);
+});
+
+test('4-corner detector ignores 16 dark desk clutter squares outside the white sheet and still grades 100%', () => {
+  const imgW = 1200;
+  const imgH = 1600;
+  const buf = new Uint8ClampedArray(imgW * imgH * 4);
+
+  // Medium-dark wooden desk background
+  for (let i = 0; i < imgW * imgH; i++) {
+    const p = i * 4;
+    buf[p] = 132;
+    buf[p + 1] = 126;
+    buf[p + 2] = 118;
+    buf[p + 3] = 255;
+  }
+
+  // Place CV 1239 sheet tilted 7 degrees inside the middle of the desk
+  const sheetW = 640;
+  const sheetH = Math.round(sheetW * (WARP_HEIGHT / WARP_WIDTH));
+  const cx = 605;
+  const cy = 815;
+  const angle = (7 * Math.PI) / 180;
+  const ca = Math.cos(angle);
+  const sa = Math.sin(angle);
+
+  const mapPt = (u: number, v: number) => {
+    const lx = (u - 0.5) * sheetW;
+    const ly = (v - 0.5) * sheetH;
+    return { x: cx + lx * ca - ly * sa, y: cy + lx * sa + ly * ca };
+  };
+
+  // Paint white paper
+  for (let y = 0; y < imgH; y++) {
+    for (let x = 0; x < imgW; x++) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const lx = dx * ca + dy * sa;
+      const ly = -dx * sa + dy * ca;
+      if (Math.abs(lx) <= sheetW * 0.55 && Math.abs(ly) <= sheetH * 0.54) {
+        const p = (y * imgW + x) * 4;
+        buf[p] = 242;
+        buf[p + 1] = 242;
+        buf[p + 2] = 240;
+      }
+    }
+  }
+
+  const paintSquareAt = (sx: number, sy: number, half: number, val = 18) => {
+    for (let y = Math.max(0, Math.floor(sy - half)); y <= Math.min(imgH - 1, Math.ceil(sy + half)); y++) {
+      for (let x = Math.max(0, Math.floor(sx - half)); x <= Math.min(imgW - 1, Math.ceil(sx + half)); x++) {
+        const p = (y * imgW + x) * 4;
+        buf[p] = val;
+        buf[p + 1] = val;
+        buf[p + 2] = val;
+      }
+    }
+  };
+
+  const paintDisk = (sx: number, sy: number, r: number, val = 28) => {
+    for (let y = Math.max(0, Math.floor(sy - r)); y <= Math.min(imgH - 1, Math.ceil(sy + r)); y++) {
+      for (let x = Math.max(0, Math.floor(sx - r)); x <= Math.min(imgW - 1, Math.ceil(sx + r)); x++) {
+        if ((x - sx) ** 2 + (y - sy) ** 2 <= r * r) {
+          const p = (y * imgW + x) * 4;
+          buf[p] = val;
+          buf[p + 1] = val;
+          buf[p + 2] = val;
+        }
+      }
+    }
+  };
+
+  // Paint 16 distracting black squares around all 4 outer borders of the desk!
+  const clutterPoints: Array<[number, number]> = [
+    [60, 70], [120, 90], [180, 55], [105, 160],
+    [1120, 75], [1050, 95], [1140, 175], [990, 60],
+    [70, 1510], [135, 1480], [90, 1390], [200, 1530],
+    [1130, 1515], [1065, 1470], [1110, 1380], [980, 1520],
+  ];
+  for (const [dx, dy] of clutterPoints) {
+    paintSquareAt(dx, dy, 12, 14);
+  }
+
+  // Paint the 10 true black fiducial squares on the white sheet
+  const fidHalf = (sheetW * (107.4 / 5550.3)) * 0.5;
+  for (const m of FIDUCIAL_MARKERS) {
+    const pt = mapPt(m.u, m.v);
+    paintSquareAt(pt.x, pt.y, fidHalf, 16);
+  }
+
+  const targetSbd = '25040912';
+  for (let c = 0; c < 8; c++) {
+    const pt = mapPt(SBD_COLS_U[c], SBD_ROWS_V[Number(targetSbd[c])]);
+    paintDisk(pt.x, pt.y, SBD_RADIUS_U * sheetW);
+  }
+  const targetCode = '0305';
+  for (let c = 0; c < 4; c++) {
+    const pt = mapPt(EXAM_CODE_COLS_U[c], EXAM_CODE_ROWS_V[Number(targetCode[c])]);
+    paintDisk(pt.x, pt.y, EXAM_CODE_RADIUS_U * sheetW);
+  }
+
+  const res = detectFiducialCorners(buf, imgW, imgH);
+  assert.equal(res.autoDetected, true, 'Should lock onto the 4 sheet corners despite 16 dark desk distractors');
+  assert.equal(res.refinedCornersCount, 4);
+  assert.ok(res.verifiedInnerMarkers >= 5);
+
+  const trueTL = mapPt(0, 0);
+  const trueBR = mapPt(1, 1);
+  assert.ok(Math.hypot(res.quad.tl.x - trueTL.x, res.quad.tl.y - trueTL.y) < 1.5);
+  assert.ok(Math.hypot(res.quad.br.x - trueBR.x, res.quad.br.y - trueBR.y) < 1.5);
+
+  const { detected } = warpAndScanSheetRgba(buf, imgW, imgH, res.quad, {
+    part1Count: 4,
+    part1PointsPerQ: 0.25,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  });
+  assert.equal(detected.sbd, targetSbd);
+  assert.equal(detected.examCode, targetCode);
+});
+
+test('3-corner recovery automatically reconstructs an occluded/glared corner square and grades accurately', () => {
+  const imgW = 960;
+  const imgH = 1380;
+  const padX = 85;
+  const padY = 70;
+  const fidW = imgW - padX * 2;
+  const fidH = Math.round(fidW * (WARP_HEIGHT / WARP_WIDTH));
+  const buf = new Uint8ClampedArray(imgW * imgH * 4);
+  buf.fill(246);
+
+  const px = (u: number) => padX + u * fidW;
+  const py = (v: number) => padY + v * fidH;
+
+  const paintRect = (cx: number, cy: number, half: number, val = 16) => {
+    for (let y = Math.floor(cy - half); y <= Math.ceil(cy + half); y++) {
+      for (let x = Math.floor(cx - half); x <= Math.ceil(cx + half); x++) {
+        if (x < 0 || y < 0 || x >= imgW || y >= imgH) continue;
+        const p = (y * imgW + x) * 4;
+        buf[p] = val;
+        buf[p + 1] = val;
+        buf[p + 2] = val;
+      }
+    }
+  };
+  const paintDisk = (cx: number, cy: number, r: number, val = 28) => {
+    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) {
+      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
+        if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) {
+          const p = (y * imgW + x) * 4;
+          buf[p] = val;
+          buf[p + 1] = val;
+          buf[p + 2] = val;
+        }
+      }
+    }
+  };
+
+  // Paint 9 of the 10 black squares — deliberately OMIT bottom-right (index 9, BR) to simulate glare/finger!
+  const fidHalf = (fidW * (107.4 / 5550.3)) * 0.5;
+  for (let i = 0; i < FIDUCIAL_MARKERS.length; i++) {
+    if (i === 9) continue; // BR corner completely covered/washed out by glare!
+    const m = FIDUCIAL_MARKERS[i];
+    paintRect(px(m.u), py(m.v), fidHalf);
+  }
+
+  const targetSbd = '25077889';
+  for (let c = 0; c < 8; c++) {
+    paintDisk(px(SBD_COLS_U[c]), py(SBD_ROWS_V[Number(targetSbd[c])]), SBD_RADIUS_U * fidW);
+  }
+  const targetCode = '0408';
+  for (let c = 0; c < 4; c++) {
+    paintDisk(px(EXAM_CODE_COLS_U[c]), py(EXAM_CODE_ROWS_V[Number(targetCode[c])]), EXAM_CODE_RADIUS_U * fidW);
+  }
+  const opts: Part1Choice[] = ['A', 'B', 'C', 'D'];
+  const p1Ans: Part1Choice[] = ['B', 'D', 'A', 'C'];
+  for (let q = 1; q <= 4; q++) {
+    paintDisk(
+      px(PART1_BLOCK_COLS_U[0][opts.indexOf(p1Ans[q - 1])]),
+      py(PART1_ROWS_V[q - 1]),
+      PART1_RADIUS_U * fidW
+    );
+  }
+
+  const res = detectFiducialCorners(buf, imgW, imgH);
+  assert.equal(res.autoDetected, true, 'Should recover occluded BR corner using 3 corners + 6 inner markers');
+  assert.equal(res.inferredCorner, true);
+  assert.equal(res.refinedCornersCount, 3);
+  assert.ok(Math.hypot(res.quad.br.x - px(1), res.quad.br.y - py(1)) < 3.5);
+
+  const { detected } = warpAndScanSheetRgba(buf, imgW, imgH, res.quad, {
+    part1Count: 4,
+    part1PointsPerQ: 0.25,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  });
+  assert.equal(detected.sbd, targetSbd);
+  assert.equal(detected.examCode, targetCode);
+  assert.equal(detected.part1[1], 'B');
+  assert.equal(detected.part1[2], 'D');
+  assert.equal(detected.part1[3], 'A');
+  assert.equal(detected.part1[4], 'C');
+});
+
+test('PDF answer parser extracts Mã đề 0307 and all Phần I/II/III answers from real user-uploaded PDF', async () => {
+  const fs = await import('node:fs');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { buildLinesFromTextItems, parseAnswerKeysFromPdfPages } = await import(
+    './pdfAnswerParser'
+  );
+
+  const rawBytes = new Uint8Array(
+    fs.readFileSync('public/assets/aistudio/_e___kie__m_tra_12A5-2_97f85576.pdf')
+  );
+  const loadingTask = pdfjs.getDocument({ data: rawBytes });
+  const doc = await loadingTask.promise;
+  const pages = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const page = await doc.getPage(p);
+    const tc = await page.getTextContent();
+    const items = [];
+    for (const it of tc.items) {
+      if ('str' in it && it.str.trim().length > 0) {
+        items.push({ str: it.str, x: it.transform[4], y: it.transform[5] });
+      }
+    }
+    const lines = buildLinesFromTextItems(items);
+    pages.push({ pageNumber: p, lines, fullText: lines.map((l) => l.text).join('\n') });
+  }
+  await loadingTask.destroy();
+
+  const parsed = parseAnswerKeysFromPdfPages(pages, 'De_kiem_tra_12A5-2.pdf');
+  assert.equal(parsed.length, 1);
+  const res = parsed[0];
+  assert.equal(res.rawCode, '307');
+  assert.equal(res.code, '0307');
+  assert.equal(res.counts.part1, 6);
+  assert.equal(res.counts.part2Questions, 2);
+  assert.equal(res.counts.part2Subs, 8);
+  assert.equal(res.counts.part3, 3);
+
+  assert.equal(res.key.part1[1], 'C');
+  assert.equal(res.key.part1[2], 'A');
+  assert.equal(res.key.part1[3], 'B');
+  assert.equal(res.key.part1[4], 'D');
+  assert.equal(res.key.part1[5], 'C');
+  assert.equal(res.key.part1[6], 'A');
+
+  assert.deepEqual(res.key.part2[1], { a: 'D', b: 'D', c: 'D', d: 'S' });
+  assert.deepEqual(res.key.part2[2], { a: 'D', b: 'D', c: 'D', d: 'S' });
+
+  assert.equal(res.key.part3[1], '100');
+  assert.equal(res.key.part3[2], '15');
+  assert.equal(res.key.part3[3], '25');
+});
+
+test('PDF answer parser splits multi-code PDFs and handles negative/decimal Phần III & detailed fallback', async () => {
+  const { buildLinesFromTextItems, parseAnswerKeysFromPdfPages } = await import(
+    './pdfAnswerParser'
+  );
+
+  const makePage = (pageNumber: number, rows: Array<Array<{ x: number; text: string }>>) => {
+    const items = rows.flatMap((cols, rIdx) =>
+      cols.map((c) => ({ str: c.text, x: c.x, y: 780 - rIdx * 20 }))
+    );
+    const lines = buildLinesFromTextItems(items);
+    return { pageNumber, lines, fullText: lines.map((l) => l.text).join('\n') };
+  };
+
+  // Page 1: Mã đề 308 (Quick Table with negative/decimal Part III)
+  const page1 = makePage(1, [
+    [{ x: 100, text: 'ĐÁP ÁN ĐỀ KIỂM TRA (MÃ ĐỀ: 308)' }],
+    [{ x: 80, text: 'I. BẢNG ĐÁP ÁN NHANH' }],
+    [{ x: 80, text: '1. PHẦN I. TRẮC NGHIỆM NHIỀU PHƯƠNG ÁN LỰA CHỌN' }],
+    [
+      { x: 100, text: 'Câu 1' },
+      { x: 160, text: 'Câu 2' },
+      { x: 220, text: 'Câu 3' },
+      { x: 280, text: 'Câu 4' },
+    ],
+    [
+      { x: 110, text: 'B' },
+      { x: 170, text: 'D' },
+      { x: 230, text: 'A' },
+      { x: 290, text: 'C' },
+    ],
+    [{ x: 80, text: '2. PHẦN II. TRẮC NGHIỆM ĐÚNG / SAI' }],
+    [
+      { x: 100, text: 'Câu 1' },
+      { x: 170, text: 'SAI' },
+      { x: 230, text: 'ĐÚNG' },
+      { x: 290, text: 'SAI' },
+      { x: 350, text: 'ĐÚNG' },
+    ],
+    [{ x: 80, text: '3. PHẦN III. CÂU HỎI TRẢ LỜI NGẮN' }],
+    [
+      { x: 100, text: 'Câu 1' },
+      { x: 180, text: 'Câu 2' },
+      { x: 260, text: 'Câu 3' },
+    ],
+    [
+      { x: 100, text: '−1,5' },
+      { x: 180, text: '0.25' },
+      { x: 260, text: '42,0' },
+    ],
+  ]);
+
+  // Page 2: Mã đề 309 (Detailed solutions ONLY — tests fallback parser!)
+  const page2 = makePage(2, [
+    [{ x: 100, text: 'HƯỚNG DẪN GIẢI CHI TIẾT - MÃ ĐỀ: 309' }],
+    [{ x: 80, text: '1. PHẦN I. TRẮC NGHIỆM NHIỀU PHƯƠNG ÁN LỰA CHỌN' }],
+    [{ x: 80, text: '• Câu 1 (Chọn D): Vì ...' }],
+    [{ x: 80, text: '• Câu 2 (Chọn B): Vì ...' }],
+    [{ x: 80, text: '2. PHẦN II. TRẮC NGHIỆM ĐÚNG / SAI' }],
+    [{ x: 80, text: '• Câu 1:' }],
+    [{ x: 90, text: 'a) Đúng vì ...' }],
+    [{ x: 90, text: 'b) Sai vì ...' }],
+    [{ x: 90, text: 'c) Sai vì ...' }],
+    [{ x: 90, text: 'd) Đúng vì ...' }],
+    [{ x: 80, text: '3. PHẦN III. CÂU HỎI TRẢ LỜI NGẮN' }],
+    [{ x: 80, text: '• Câu 1 (Đáp số -7,5): ...' }],
+  ]);
+
+  const parsed = parseAnswerKeysFromPdfPages([page1, page2], 'Bo_De_308_309.pdf');
+  assert.equal(parsed.length, 2);
+
+  assert.equal(parsed[0].code, '0308');
+  assert.equal(parsed[0].key.part1[1], 'B');
+  assert.equal(parsed[0].key.part1[4], 'C');
+  assert.deepEqual(parsed[0].key.part2[1], { a: 'S', b: 'D', c: 'S', d: 'D' });
+  assert.equal(parsed[0].key.part3[1], '-1,5');
+  assert.equal(parsed[0].key.part3[2], '0,25');
+  assert.equal(parsed[0].key.part3[3], '42');
+
+  assert.equal(parsed[1].code, '0309');
+  assert.equal(parsed[1].key.part1[1], 'D');
+  assert.equal(parsed[1].key.part1[2], 'B');
+  assert.deepEqual(parsed[1].key.part2[1], { a: 'D', b: 'S', c: 'S', d: 'D' });
+  assert.equal(parsed[1].key.part3[1], '-7,5');
+});
+
+test('Answer-key anomaly detector flags suspected wrong key and 1-click fix re-grades all affected papers', async () => {
+  const { applyAnswerKeyAnomalyFix, detectAnswerKeyAnomalies } = await import('./scoring');
+
+  const config: ExamConfig = {
+    part1Count: 4,
+    part1PointsPerQ: 2.5,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const key: AnswerKey = {
+    code: '0101',
+    part1: { 1: 'A', 2: 'B', 3: 'A', 4: 'D' },
+    part2: {},
+    part3: {},
+  };
+
+  const makePaper = (idx: number, q3Choice: Part1Choice): GradedPaper => {
+    const det = {
+      sbd: `2401000${idx}`,
+      sbdDigits: ['2', '4', '0', '1', '0', '0', '0', String(idx)],
+      examCode: '0101',
+      examCodeDigits: ['0', '1', '0', '1'],
+      part1: { 1: 'A' as const, 2: 'B' as const, 3: q3Choice, 4: 'D' as const },
+      part2: {},
+      part3: {},
+      part3Columns: {},
+      warnings: [],
+      averageConfidence: 0.96,
+    };
+    return {
+      id: `p-${idx}`,
+      examId: 'ex-anom',
+      sbd: det.sbd,
+      examCode: '0101',
+      scannedAt: '2026-05-15T09:00:00.000Z',
+      detected: det,
+      part4Score: 0,
+      breakdown: gradeSheet(det, key, config, 0),
+    };
+  };
+
+  const exam: Exam = {
+    id: 'ex-anom',
+    name: 'Kiểm tra Toán',
+    subject: 'Toán học',
+    date: '2026-05-15',
+    presetId: 'toan-2025',
+    config,
+    answerKeys: [key],
+    papers: [makePaper(1, 'B'), makePaper(2, 'B'), makePaper(3, 'B'), makePaper(4, 'B')],
+  };
+
+  const anomalies = detectAnswerKeyAnomalies(exam, 3);
+  assert.equal(anomalies.length, 1);
+  assert.equal(anomalies[0].examCode, '0101');
+  assert.equal(anomalies[0].question, 3);
+  assert.equal(anomalies[0].currentAnswer, 'A');
+  assert.equal(anomalies[0].suggestedAnswer, 'B');
+  assert.equal(anomalies[0].accuracyPercent, 0);
+  assert.equal(anomalies[0].suggestedPercent, 100);
+
+  const fixedKey = applyAnswerKeyAnomalyFix(exam, anomalies[0]);
+  assert.ok(fixedKey, 'Should return patched AnswerKey');
+  assert.equal(fixedKey!.part1[3], 'B');
+  const fixedExam: Exam = {
+    ...exam,
+    answerKeys: [fixedKey!],
+    papers: exam.papers.map((p) => ({
+      ...p,
+      breakdown: gradeSheet(p.detected, fixedKey, config, 0),
+    })),
+  };
+  assert.equal(fixedExam.papers[0].breakdown.totalScore, 10);
+  assert.equal(detectAnswerKeyAnomalies(fixedExam, 3).length, 0);
+});
+
+test('Workspace backup payload validator accepts valid JSON backups and rejects malformed payloads', async () => {
+  const { buildWorkspaceBackupPayload, validateWorkspaceBackupPayload } = await import(
+    '../utils/backupRestore'
+  );
+  const { createClassic50Template } = await import('./customTemplates');
+
+  const sampleExam: Exam = {
+    id: 'ex-bkp-1',
+    name: 'Kỳ thi thử 2025',
+    subject: 'Vật lý',
+    date: '2026-05-20',
+    presetId: 'ly-2025',
+    config: {
+      part1Count: 18,
+      part1PointsPerQ: 0.25,
+      part2Count: 4,
+      part2MaxPointsPerQ: 1,
+      part3Count: 6,
+      part3PointsPerQ: 0.25,
+      includePart4Essay: false,
+      part4MaxPoints: 0,
+    },
+    answerKeys: [],
+    papers: [],
+  };
+
+  const payload = buildWorkspaceBackupPayload([sampleExam], [createClassic50Template()]);
+  const validResult = validateWorkspaceBackupPayload(payload);
+  assert.equal(validResult.ok, true);
+  if (validResult.ok) {
+    assert.equal(validResult.exams.length, 1);
+    assert.equal(validResult.customTemplates.length, 1);
+  }
+
+  const badResult1 = validateWorkspaceBackupPayload({ app: 'other-app', exams: [] });
+  assert.equal(badResult1.ok, false);
+
+  const badResult2 = validateWorkspaceBackupPayload(null);
+  assert.equal(badResult2.ok, false);
+});
+
+test('Auto-template detector distinguishes custom 50-question sheet from CV 1239 and reads all 50 answers accurately', async () => {
+  const {
+    CV1239_BUILT_IN_TEMPLATE,
+    createClassic50Template,
+    renderCustomTemplateSampleRgba,
+    warpAndScanWithTemplateAutoDetect,
+  } = await import('./customTemplates');
+
+  const classic50 = createClassic50Template();
+  const allTemplates = [CV1239_BUILT_IN_TEMPLATE, classic50];
+
+  const answers: Record<number, Part1Choice> = {};
+  const letters: Part1Choice[] = ['A', 'B', 'C', 'D'];
+  for (let q = 1; q <= 50; q++) {
+    answers[q] = letters[(q * 3 + 1) % 4];
+  }
+
+  const rendered = renderCustomTemplateSampleRgba(classic50, {
+    width: 1000,
+    sbd: '105892',
+    examCode: '104',
+    part1Answers: answers,
+  });
+
+  const config50: ExamConfig = {
+    part1Count: 50,
+    part1PointsPerQ: 0.2,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+
+  const result = warpAndScanWithTemplateAutoDetect(
+    rendered.data,
+    rendered.width,
+    rendered.height,
+    rendered.quad,
+    config50,
+    0.24,
+    allTemplates,
+    'auto',
+    0
+  );
+
+  assert.equal(result.templateUsed.id, classic50.id, 'Should auto-select Classic 50 template over CV 1239');
+  assert.equal(result.detected.sbd, '105892');
+  assert.equal(result.detected.examCode, '0104');
+  for (let q = 1; q <= 50; q++) {
+    assert.equal(result.detected.part1[q], answers[q], `Custom 50Q Q${q} mismatch`);
+  }
+});
+
+test('4-corner custom sheet on tilted desk locks 4/4 black squares without 180-deg auto-flip and grades 50/50', async () => {
+  const {
+    CV1239_BUILT_IN_TEMPLATE,
+    createClassic50Template,
+    renderCustomTemplateSampleRgba,
+    warpAndScanWithTemplateAutoDetect,
+  } = await import('./customTemplates');
+
+  const classic50 = createClassic50Template();
+  const answers: Record<number, Part1Choice> = {};
+  const letters: Part1Choice[] = ['A', 'B', 'C', 'D'];
+  for (let q = 1; q <= 50; q++) {
+    answers[q] = letters[(q * 5 + 2) % 4];
+  }
+
+  const sheet = renderCustomTemplateSampleRgba(classic50, {
+    width: 900,
+    sbd: '314159',
+    examCode: '207',
+    part1Answers: answers,
+  });
+
+  // Transform synthetic custom sheet onto a medium-gray desk canvas (7-deg tilt, 0.88x scale)
+  const deskW = 1120;
+  const deskH = 1560;
+  const desk = new Uint8ClampedArray(deskW * deskH * 4);
+  for (let i = 0; i < deskW * deskH; i++) {
+    const p = i * 4;
+    desk[p] = 178;
+    desk[p + 1] = 184;
+    desk[p + 2] = 192;
+    desk[p + 3] = 255;
+  }
+
+  const angle = (7 * Math.PI) / 180;
+  const ca = Math.cos(angle);
+  const sa = Math.sin(angle);
+  const scale = 0.88;
+  const cx = deskW * 0.52;
+  const cy = deskH * 0.51;
+
+  const mapToDesk = (sx: number, sy: number) => {
+    const lx = (sx - sheet.width * 0.5) * scale;
+    const ly = (sy - sheet.height * 0.5) * scale;
+    return {
+      x: cx + lx * ca - ly * sa,
+      y: cy + lx * sa + ly * ca,
+    };
+  };
+
+  for (let dy = 0; dy < deskH; dy++) {
+    for (let dx = 0; dx < deskW; dx++) {
+      const rx = dx - cx;
+      const ry = dy - cy;
+      const sx = (rx * ca + ry * sa) / scale + sheet.width * 0.5;
+      const sy = (-rx * sa + ry * ca) / scale + sheet.height * 0.5;
+      const ix = Math.round(sx);
+      const iy = Math.round(sy);
+      if (ix >= 0 && ix < sheet.width && iy >= 0 && iy < sheet.height) {
+        const sp = (iy * sheet.width + ix) * 4;
+        const dp = (dy * deskW + dx) * 4;
+        desk[dp] = sheet.data[sp];
+        desk[dp + 1] = sheet.data[sp + 1];
+        desk[dp + 2] = sheet.data[sp + 2];
+        desk[dp + 3] = 255;
+      }
+    }
+  }
+
+  // Test both dedicated four_corners_black mode and generic auto mode -> NEVER auto-flips 180°!
+  const resCustom = detectFiducialCorners(desk, deskW, deskH, {
+    mode: 'four_corners_black',
+    allow180Flip: false,
+    expectedAspectRatio: classic50.aspectRatio,
+  });
+  assert.equal(resCustom.autoDetected, true);
+  assert.equal(resCustom.foundCount, 4);
+  assert.equal(resCustom.refinedCornersCount, 4);
+  assert.equal(resCustom.wasRotated180, false);
+
+  const trueTL = mapToDesk(sheet.quad.tl.x, sheet.quad.tl.y);
+  const trueBR = mapToDesk(sheet.quad.br.x, sheet.quad.br.y);
+  assert.ok(Math.hypot(resCustom.quad.tl.x - trueTL.x, resCustom.quad.tl.y - trueTL.y) < 2.5);
+  assert.ok(Math.hypot(resCustom.quad.br.x - trueBR.x, resCustom.quad.br.y - trueBR.y) < 2.5);
+
+  const resAuto = detectFiducialCorners(desk, deskW, deskH, { mode: 'auto', allow180Flip: true });
+  assert.equal(resAuto.autoDetected, true);
+  assert.equal(resAuto.wasRotated180, false, 'Auto mode must NOT flip non-CV1239 4-corner sheet upside down');
+  assert.equal(resAuto.verifiedInnerMarkers, 0, '4-corner sheet must not report bogus CV1239 inner markers');
+  assert.ok(Math.hypot(resAuto.quad.tl.x - trueTL.x, resAuto.quad.tl.y - trueTL.y) < 2.5);
+  assert.ok(Math.hypot(resAuto.quad.br.x - trueBR.x, resAuto.quad.br.y - trueBR.y) < 2.5);
+
+  const config50: ExamConfig = {
+    part1Count: 50,
+    part1PointsPerQ: 0.2,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const scanRes = warpAndScanWithTemplateAutoDetect(
+    desk,
+    deskW,
+    deskH,
+    resAuto.quad,
+    config50,
+    0.24,
+    [CV1239_BUILT_IN_TEMPLATE, classic50],
+    'auto',
+    resAuto.verifiedInnerMarkers
+  );
+  assert.equal(scanRes.templateUsed.id, classic50.id);
+  assert.equal(scanRes.detected.sbd, '314159');
+  assert.equal(scanRes.detected.examCode, '0207');
+  for (let q = 1; q <= 50; q++) {
+    assert.equal(scanRes.detected.part1[q], answers[q], `Tilted custom 50Q Q${q} mismatch`);
+  }
+
+  // Also ensure auto-detection selects classic50 even when current exam config has part1Count=12
+  const scanRes12 = warpAndScanWithTemplateAutoDetect(
+    desk,
+    deskW,
+    deskH,
+    resAuto.quad,
+    { ...config50, part1Count: 12, part2Count: 4, part3Count: 6 },
+    0.24,
+    [CV1239_BUILT_IN_TEMPLATE, classic50],
+    'auto',
+    resAuto.verifiedInnerMarkers
+  );
+  assert.equal(scanRes12.templateUsed.id, classic50.id);
+});
+
+test('CV ring refinement snaps misaligned custom template grid onto hollow circular bubble centers', async () => {
+  const { rgbaToGrayscale } = await import('./detector');
+  const { warpRgbaPerspective } = await import('./homography');
+  const {
+    createClassic50Template,
+    refineCustomTemplateGeometryFromWarpedGray,
+    renderCustomTemplateSampleRgba,
+  } = await import('./customTemplates');
+
+  const truth = createClassic50Template();
+  const sample = renderCustomTemplateSampleRgba(truth, { width: 900 });
+  const normW = 900;
+  const normH = Math.round(normW * truth.aspectRatio);
+  const warped = warpRgbaPerspective(
+    sample.data,
+    sample.width,
+    sample.height,
+    sample.quad,
+    normW,
+    normH,
+    0,
+    0
+  );
+  const gray = rgbaToGrayscale(warped.data, warped.width, warped.height);
+
+  // Simulate slightly shifted/stretched AI bounding box estimates
+  const misalignedGeom = {
+    ...truth.geometry,
+    part1Blocks: truth.geometry.part1Blocks.map((b, idx) =>
+      idx === 0
+        ? {
+            ...b,
+            u0: b.u0 - 0.012,
+            v0: b.v0 - 0.01,
+            u1: b.u1 + 0.008,
+            v1: b.v1 + 0.009,
+          }
+        : b
+    ),
+  };
+
+  const refined = refineCustomTemplateGeometryFromWarpedGray(
+    gray,
+    warped.width,
+    warped.height,
+    0,
+    0,
+    warped.width,
+    warped.height,
+    misalignedGeom
+  );
+
+  assert.ok(refined.snappedBlocksCount >= 1);
+  const b0 = refined.geometry.part1Blocks[0];
+  const t0 = truth.geometry.part1Blocks[0];
+  assert.ok(Math.abs(b0.u0 - t0.u0) <= 0.005, `u0 drift too big: ${b0.u0} vs ${t0.u0}`);
+  assert.ok(Math.abs(b0.v0 - t0.v0) <= 0.005, `v0 drift too big: ${b0.v0} vs ${t0.v0}`);
+  assert.ok(Math.abs(b0.u1 - t0.u1) <= 0.005, `u1 drift too big: ${b0.u1} vs ${t0.u1}`);
+  assert.ok(Math.abs(b0.v1 - t0.v1) <= 0.005, `v1 drift too big: ${b0.v1} vs ${t0.v1}`);
+});
+
+test('Cloud merge preserves dirty local edits and IndexedDB thumbnails across normalized IDs', async () => {
+  const { mergeExamsLocalAndCloud, mergeTemplatesLocalAndCloud, sanitizeId } = await import(
+    '../utils/cloudMerge'
+  );
+  const { createClassic50Template } = await import('./customTemplates');
+
+  assert.equal(sanitizeId('exam 1/toán@2025'), 'exam_1_to_n_2025');
+
+  const config: ExamConfig = {
+    part1Count: 4,
+    part1PointsPerQ: 2.5,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const keyLocal: AnswerKey = { code: '0101', part1: { 1: 'A', 2: 'B', 3: 'C', 4: 'D' }, part2: {}, part3: {} };
+  const keyCloud: AnswerKey = { code: '0101', part1: { 1: 'B', 2: 'B', 3: 'C', 4: 'D' }, part2: {}, part3: {} };
+
+  const localExam: Exam = {
+    id: 'ex dirty/1',
+    name: 'Đề mới sửa cục bộ',
+    subject: 'Toán',
+    date: '2026-06-01',
+    presetId: 'toan-2025',
+    config,
+    answerKeys: [keyLocal],
+    papers: [],
+  };
+  const staleCloudExam: Exam = {
+    ...localExam,
+    name: 'Tên cũ trên cloud',
+    answerKeys: [keyCloud],
+  };
+  const cleanCloudExam: Exam = {
+    id: 'ex-clean-2',
+    name: 'Đề mới từ máy khác',
+    subject: 'Lý',
+    date: '2026-06-02',
+    presetId: 'ly-2025',
+    config,
+    answerKeys: [keyCloud],
+    papers: [
+      {
+        id: 'paper 9/a',
+        examId: 'ex-clean-2',
+        sbd: '25001122',
+        examCode: '0101',
+        scannedAt: '2026-06-02T09:00:00.000Z',
+        detected: {
+          sbd: '25001122',
+          sbdDigits: [],
+          examCode: '0101',
+          examCodeDigits: [],
+          part1: {},
+          part2: {},
+          part3: {},
+          part3Columns: {},
+          warnings: [],
+          averageConfidence: 0.95,
+        },
+        part4Score: 0,
+        breakdown: gradeSheet(
+          {
+            sbd: '25001122',
+            sbdDigits: [],
+            examCode: '0101',
+            examCodeDigits: [],
+            part1: {},
+            part2: {},
+            part3: {},
+            part3Columns: {},
+            warnings: [],
+            averageConfidence: 0.95,
+          },
+          keyCloud,
+          config,
+          0
+        ),
+      },
+    ],
+  };
+
+  const dirtySet = new Set([sanitizeId(localExam.id)]);
+  const vaultThumbs = { [sanitizeId('paper 9/a')]: 'data:image/jpeg;base64,VAULT_THUMB' };
+
+  const merged = mergeExamsLocalAndCloud(
+    [localExam],
+    [staleCloudExam, cleanCloudExam],
+    vaultThumbs,
+    dirtySet
+  );
+  assert.equal(merged.length, 2);
+  const keptLocal = merged.find((e) => e.id === localExam.id)!;
+  assert.equal(keptLocal.name, 'Đề mới sửa cục bộ');
+  assert.equal(keptLocal.answerKeys[0].part1[1], 'A');
+
+  const pulledClean = merged.find((e) => e.id === 'ex-clean-2')!;
+  assert.equal(pulledClean.papers[0].thumbnailDataUrl, 'data:image/jpeg;base64,VAULT_THUMB');
+
+  const tplLocal = createClassic50Template('tpl custom 1');
+  tplLocal.name = 'Mẫu vừa chỉnh';
+  const tplStaleCloud = createClassic50Template('tpl custom 1');
+  tplStaleCloud.name = 'Mẫu cũ trên cloud';
+  const mergedTpls = mergeTemplatesLocalAndCloud(
+    [tplLocal],
+    [tplStaleCloud],
+    new Set([sanitizeId(tplLocal.id)])
+  );
+  assert.equal(mergedTpls.length, 1);
+  assert.equal(mergedTpls[0].name, 'Mẫu vừa chỉnh');
+});
+
+test('iOS camera helper builds landscape-native constraint ladder and prioritizes iPhone Back Wide lens', async () => {
+  const { buildIosSafeConstraintLadder, sortCameraDevicesForIos } = await import(
+    '../utils/cameraStream'
+  );
+
+  const defaultLadder = buildIosSafeConstraintLadder();
+  assert.ok(defaultLadder.length >= 4);
+  for (const step of defaultLadder) {
+    assert.equal(step.constraints.audio, false);
+    const v = step.constraints.video;
+    if (v && typeof v === 'object') {
+      const w = typeof v.width === 'object' && v.width && 'ideal' in v.width ? Number(v.width.ideal) : 0;
+      const h = typeof v.height === 'object' && v.height && 'ideal' in v.height ? Number(v.height.ideal) : 0;
+      if (w > 0 && h > 0) {
+        assert.ok(w >= h, `iOS constraint ${step.label} must be landscape-native (got ${w}x${h})`);
+      }
+    }
+  }
+  assert.equal(defaultLadder[defaultLadder.length - 1].constraints.video, true);
+
+  const preferredLadder = buildIosSafeConstraintLadder('dev-back-wide');
+  assert.equal(preferredLadder[0].label, 'device-1080p');
+  assert.equal(preferredLadder[1].label, 'device-basic');
+
+  const fakeDevices = [
+    { deviceId: 'front-1', kind: 'videoinput', label: 'Front Camera', groupId: 'g1' },
+    { deviceId: 'back-ultra', kind: 'videoinput', label: 'Back Ultra Wide Camera', groupId: 'g2' },
+    { deviceId: 'back-tele', kind: 'videoinput', label: 'Back Telephoto Camera', groupId: 'g3' },
+    { deviceId: 'back-wide', kind: 'videoinput', label: 'Back Dual Wide Camera', groupId: 'g4' },
+    { deviceId: 'mic-1', kind: 'audioinput', label: 'iPhone Microphone', groupId: 'g5' },
+  ] as unknown as MediaDeviceInfo[];
+
+  const sorted = sortCameraDevicesForIos(fakeDevices);
+  assert.equal(sorted.length, 4);
+  assert.equal(sorted[0].deviceId, 'back-wide');
+  assert.equal(sorted[0].isBack, true);
+  assert.equal(sorted[sorted.length - 1].deviceId, 'front-1');
+  assert.equal(sorted[sorted.length - 1].isBack, false);
+});
+
+test('Grouped-5 per-row snapping aligns non-uniform 2x25 blocks and reads all 50 answers accurately', async () => {
+  const {
+    createClassic50Template,
+    refineCustomTemplateGeometryFromWarpedGray,
+    renderCustomTemplateSampleRgba,
+    warpAndScanWithTemplateAutoDetect,
+  } = await import('./customTemplates');
+  const { warpRgbaPerspective } = await import('./homography');
+  const { rgbaToGrayscale } = await import('./detector');
+
+  // Build a grouped-5 2x25 sheet (extra vertical gap after every 5 rows, like Form_50_VI_NOLABEL)
+  const groupedRowV: number[] = [];
+  let curV = 0.34;
+  for (let r = 0; r < 25; r++) {
+    groupedRowV.push(curV);
+    curV += r % 5 === 4 ? 0.026 : 0.021;
+  }
+
+  const baseTpl = createClassic50Template('tpl-grouped-50');
+  const radiusU = 0.0095;
+  const radiusV = 0.0068;
+  const groupedTpl = {
+    ...baseTpl,
+    geometry: {
+      ...baseTpl.geometry,
+      part1Blocks: [
+        {
+          startQuestion: 1,
+          questionCount: 25,
+          optionsCount: 4,
+          u0: 0.14,
+          u1: 0.35,
+          v0: groupedRowV[0],
+          v1: groupedRowV[24],
+          radiusU,
+          radiusV,
+          rowCoordsV: groupedRowV,
+        },
+        {
+          startQuestion: 26,
+          questionCount: 25,
+          optionsCount: 4,
+          u0: 0.56,
+          u1: 0.77,
+          v0: groupedRowV[0],
+          v1: groupedRowV[24],
+          radiusU,
+          radiusV,
+          rowCoordsV: groupedRowV,
+        },
+      ],
+    },
+  };
+
+  // Render a blank template sheet to test per-row snapping from a slightly shifted uniform guess
+  const blankSheet = renderCustomTemplateSampleRgba(groupedTpl, { width: 960 });
+  const wW = 960;
+  const wH = Math.round(wW * groupedTpl.aspectRatio);
+  const warpedBlank = warpRgbaPerspective(
+    blankSheet.data,
+    blankSheet.width,
+    blankSheet.height,
+    blankSheet.quad,
+    wW,
+    wH,
+    0,
+    0
+  );
+  const blankGray = rgbaToGrayscale(warpedBlank.data, warpedBlank.width, warpedBlank.height);
+
+  // Give the refiner a slightly offset uniform block (no rowCoordsV yet)
+  const roughGeom = {
+    ...groupedTpl.geometry,
+    part1Blocks: groupedTpl.geometry.part1Blocks.map((b) => ({
+      ...b,
+      u0: b.u0 + 0.01,
+      u1: b.u1 + 0.01,
+      v0: b.v0 - 0.008,
+      v1: b.v1 - 0.008,
+      rowCoordsV: undefined,
+    })),
+  };
+  const refined = refineCustomTemplateGeometryFromWarpedGray(
+    blankGray,
+    warpedBlank.width,
+    warpedBlank.height,
+    0,
+    0,
+    warpedBlank.width,
+    warpedBlank.height,
+    roughGeom
+  );
+  const snappedTpl = { ...groupedTpl, geometry: refined.geometry };
+  assert.ok(
+    snappedTpl.geometry.part1Blocks[0].rowCoordsV &&
+      snappedTpl.geometry.part1Blocks[0].rowCoordsV.length === 25
+  );
+
+  // Fill all 50 answers on the true grouped-5 sheet and grade using the snapped template!
+  const answers: Record<number, Part1Choice> = {};
+  const choices: Part1Choice[] = ['A', 'B', 'C', 'D'];
+  for (let q = 1; q <= 50; q++) {
+    answers[q] = choices[(q * 7 + 2) % 4];
+  }
+  const filledSheet = renderCustomTemplateSampleRgba(groupedTpl, {
+    width: 1000,
+    sbd: '240158',
+    examCode: '309',
+    part1Answers: answers,
+  });
+  const scanRes = warpAndScanWithTemplateAutoDetect(
+    filledSheet.data,
+    filledSheet.width,
+    filledSheet.height,
+    filledSheet.quad,
+    {
+      part1Count: 50,
+      part1PointsPerQ: 0.2,
+      part2Count: 0,
+      part2MaxPointsPerQ: 1,
+      part3Count: 0,
+      part3PointsPerQ: 0,
+      includePart4Essay: false,
+      part4MaxPoints: 0,
+    },
+    0.24,
+    [snappedTpl],
+    snappedTpl.id,
+    0
+  );
+
+  assert.equal(scanRes.detected.sbd, '240158');
+  assert.equal(scanRes.detected.examCode, '0309');
+  let exact = 0;
+  for (let q = 1; q <= 50; q++) {
+    if (scanRes.detected.part1[q] === answers[q]) exact++;
+  }
+  assert.equal(exact, 50, `Expected 50/50 exact answers on grouped-5 snapped template, got ${exact}`);
+});
+
+test('Class roster parser handles Excel tabs, STT columns, dashes, commas, and header lines', () => {
+  const raw = [
+    'STT\tSBD\tHọ và tên',
+    '1\t24010001\tNguyễn An Bình',
+    '2\t000245\tTrần Minh Châu',
+    '24010003 - Lê Quốc Dũng',
+    '24010004, Phạm Thu Hà',
+    '24010005 Võ Hoàng Nam',
+  ].join('\n');
+
+  const parsed = parseRosterText(raw);
+  assert.equal(Object.keys(parsed).length, 5);
+  assert.equal(parsed['24010001'], 'Nguyễn An Bình');
+  assert.equal(parsed['000245'], 'Trần Minh Châu');
+  assert.equal(parsed['24010003'], 'Lê Quốc Dũng');
+  assert.equal(parsed['24010004'], 'Phạm Thu Hà');
+  assert.equal(parsed['24010005'], 'Võ Hoàng Nam');
+});
+
+test('Roster progress tracks missing students (leading-zero tolerant) and quick-edit re-grades accurately', () => {
+  const config: ExamConfig = {
+    part1Count: 4,
+    part1PointsPerQ: 0.5,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: true,
+    part4MaxPoints: 8,
+  };
+  const key0101: AnswerKey = {
+    code: '0101',
+    part1: { 1: 'A', 2: 'B', 3: 'C', 4: 'D' },
+    part2: {},
+    part3: {},
+  };
+  const key0102: AnswerKey = {
+    code: '0102',
+    part1: { 1: 'B', 2: 'B', 3: 'A', 4: 'A' },
+    part2: {},
+    part3: {},
+  };
+  const roster: Record<string, string> = {
+    '000101': 'Nguyễn Văn A',
+    '000102': 'Trần Thị B',
+    '000103': 'Lê Văn C',
+  };
+  const detected = {
+    sbd: '00000101',
+    sbdDigits: ['0', '0', '0', '0', '0', '1', '0', '1'],
+    examCode: '0101',
+    examCodeDigits: ['0', '1', '0', '1'],
+    part1: { 1: 'A' as const, 2: 'B' as const, 3: 'C' as const, 4: 'D' as const },
+    part2: {},
+    part3: {},
+    part3Columns: {},
+    warnings: [],
+    averageConfidence: 0.99,
+  };
+  const paper: GradedPaper = {
+    id: 'paper-1',
+    examId: 'exam-1',
+    sbd: '00000101',
+    studentName: 'Nguyễn Văn A',
+    studentNameSource: 'roster',
+    examCode: '0101',
+    scannedAt: '2026-05-15T08:00:00.000Z',
+    detected,
+    part4Score: 5,
+    breakdown: gradeSheet(detected, key0101, config, 5),
+  };
+  const unlistedPaper: GradedPaper = {
+    ...paper,
+    id: 'paper-unlisted',
+    sbd: '99999999',
+    studentName: undefined,
+  };
+  const exam: Exam = {
+    id: 'exam-1',
+    name: 'Kiểm tra 12A1',
+    subject: 'Toán học',
+    date: '2026-05-15',
+    presetId: 'toan-2025',
+    config,
+    roster,
+    answerKeys: [key0101, key0102],
+    papers: [paper, unlistedPaper],
+  };
+
+  // Progress matching ignores leading zeros: 00000101 matches roster 000101
+  const progress = computeRosterProgress(roster, exam.papers);
+  assert.equal(progress.totalStudents, 3);
+  assert.equal(progress.gradedFromRosterCount, 1);
+  assert.deepEqual(
+    progress.missingStudents.map((s) => s.sbd),
+    ['000102', '000103']
+  );
+  assert.equal(progress.unlistedPapers.length, 1);
+  assert.equal(progress.unlistedPapers[0].sbd, '99999999');
+
+  // Initial score with key 0101: 4/4 * 0.5 = 2.0 + 5.0 essay = 7.0
+  assert.equal(paper.breakdown.totalScore, 7);
+
+  // Quick-edit: change examCode to 0102 (only Q2 matches -> 0.5 pts), change SBD to 000102, essay to 6.5
+  const updated = buildUpdatedPaperWithRegrade(paper, exam, {
+    sbd: '000102',
+    examCode: '0102',
+    part4Score: 6.5,
+  });
+  assert.equal(updated.sbd, '000102');
+  assert.equal(updated.studentName, 'Trần Thị B');
+  assert.equal(updated.studentNameSource, 'roster');
+  assert.equal(updated.examCode, '0102');
+  assert.equal(updated.breakdown.part1CorrectCount, 1);
+  assert.equal(updated.breakdown.part1Score, 0.5);
+  assert.equal(updated.breakdown.part4Score, 6.5);
+  assert.equal(updated.breakdown.totalScore, 7);
+});
+
+test('Review audit engine flags duplicate SBDs (leading-zero tolerant), missing exam codes, unlisted SBDs, and scan warnings', () => {
+  const config: ExamConfig = {
+    part1Count: 2,
+    part1PointsPerQ: 0.5,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const key0101: AnswerKey = {
+    code: '0101',
+    part1: { 1: 'A', 2: 'B' },
+    part2: {},
+    part3: {},
+  };
+  const baseDetected = {
+    sbd: '000101',
+    sbdDigits: ['0', '0', '0', '1', '0', '1'],
+    examCode: '0101',
+    examCodeDigits: ['0', '1', '0', '1'],
+    part1: { 1: 'A' as const, 2: 'B' as const },
+    part2: {},
+    part3: {},
+    part3Columns: {},
+    warnings: [],
+    averageConfidence: 0.99,
+  };
+  const makePaper = (
+    id: string,
+    sbd: string,
+    examCode: string,
+    warnings: string[] = []
+  ): GradedPaper => {
+    const det = { ...baseDetected, sbd, examCode, warnings };
+    const matchedKey = examCode === '0101' ? key0101 : null;
+    return {
+      id,
+      examId: 'ex-audit',
+      sbd,
+      examCode,
+      scannedAt: '2026-05-15T08:00:00.000Z',
+      detected: det,
+      part4Score: 0,
+      breakdown: gradeSheet(det, matchedKey, config, 0),
+    };
+  };
+
+  const exam: Exam = {
+    id: 'ex-audit',
+    name: 'Kiểm tra audit',
+    subject: 'Toán học',
+    date: '2026-05-15',
+    presetId: 'toan-2025',
+    config,
+    roster: {
+      '000101': 'Nguyễn Văn A',
+      '000102': 'Trần Thị B',
+    },
+    answerKeys: [key0101],
+    papers: [
+      makePaper('p-dup-1', '000101', '0101'),
+      makePaper('p-dup-2', '00000101', '0101'), // Same canonical SBD as p-dup-1!
+      makePaper('p-bad-key', '000102', '0999'), // Missing answer key 0999
+      makePaper('p-unclear-1', '2401??', '0101'), // Unclear SBD (must NOT be grouped as duplicate!)
+      makePaper('p-unclear-2', '2401??', '0101'),
+      makePaper('p-unlisted-warn', '888888', '0101', ['Câu 2 tô mờ']),
+    ],
+  };
+
+  const summary = auditExamPapers(exam);
+  assert.equal(summary.totalFlagged, 6);
+  assert.equal(summary.countsByType.duplicate_sbd, 2);
+  assert.equal(summary.countsByType.missing_key, 1);
+  assert.equal(summary.countsByType.invalid_sbd, 2);
+  assert.equal(summary.countsByType.unlisted_sbd, 1);
+  assert.equal(summary.countsByType.scan_warning, 1);
+
+  // Duplicate pairs sorted first and adjacent
+  assert.equal(summary.flaggedRecords[0].duplicateGroupSize, 2);
+  assert.equal(summary.flaggedRecords[1].duplicateGroupSize, 2);
+  assert.equal(
+    summary.flaggedRecords[0].canonicalSbd,
+    summary.flaggedRecords[1].canonicalSbd
+  );
+});
+
+test('Per-question post-grading overrides re-grade Part I, Part II (progressive), Part III, and clear warnings', () => {
+  const config: ExamConfig = {
+    part1Count: 2,
+    part1PointsPerQ: 0.5,
+    part2Count: 1,
+    part2MaxPointsPerQ: 1.0,
+    part3Count: 1,
+    part3PointsPerQ: 1.0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const key: AnswerKey = {
+    code: '0101',
+    part1: { 1: 'A', 2: 'C' },
+    part2: { 1: { a: 'D', b: 'S', c: 'D', d: 'S' } },
+    part3: { 1: '-2,5' },
+  };
+  const detected = {
+    sbd: '24010001',
+    sbdDigits: ['2', '4', '0', '1', '0', '0', '0', '1'],
+    examCode: '0101',
+    examCodeDigits: ['0', '1', '0', '1'],
+    part1: { 1: 'A' as const, 2: null }, // Q2 was faint / unread
+    part2: { 1: { a: 'D' as const, b: 'D' as const, c: 'D' as const, d: 'S' as const } }, // 3/4 correct = 0.5đ
+    part3: { 1: '2,5' }, // Missing minus sign -> 0đ
+    part3Columns: { 1: ['2', ',', '5', null] },
+    warnings: ['Câu 2 Phần I tô mờ'],
+    averageConfidence: 0.91,
+  };
+  const paper: GradedPaper = {
+    id: 'p-regrade',
+    examId: 'ex-regrade',
+    sbd: '24010001',
+    examCode: '0101',
+    scannedAt: '2026-05-15T08:00:00.000Z',
+    detected,
+    part4Score: 0,
+    breakdown: gradeSheet(detected, key, config, 0),
+  };
+  const exam: Exam = {
+    id: 'ex-regrade',
+    name: 'Phúc khảo',
+    subject: 'Toán học',
+    date: '2026-05-15',
+    presetId: 'toan-2025',
+    config,
+    answerKeys: [key],
+    papers: [paper],
+  };
+
+  // Before override: P1=0.5, P2=0.5 (3/4), P3=0 -> total 1.0
+  assert.equal(paper.breakdown.totalScore, 1.0);
+
+  // Override Q2->C (+0.5), P2 Q1.b->S (now 4/4 -> +0.5), P3 Q1->'-2,5' (+1.0), clear warnings
+  const updated = buildUpdatedPaperWithRegrade(paper, exam, {
+    part1Overrides: { 2: 'C' },
+    part2Overrides: { 1: { b: 'S' } },
+    part3Overrides: { 1: '-2,5' },
+    clearScanWarnings: true,
+  });
+
+  assert.equal(countAnswerDiffs(paper.detected, updated.detected, config), 3);
+  assert.equal(updated.breakdown.part1Score, 1.0);
+  assert.equal(updated.breakdown.part2Score, 1.0);
+  assert.equal(updated.breakdown.part3Score, 1.0);
+  assert.equal(updated.breakdown.totalScore, 3.0);
+  assert.deepEqual(updated.detected.part3Columns[1], ['-', '2', ',', '5']);
+  assert.equal(updated.detected.warnings.length, 0);
+});
+
+

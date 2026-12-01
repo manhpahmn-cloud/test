@@ -1,0 +1,10 @@
+{
+  "name": "Chấm Thi 2025",
+  "description": "Ứng dụng chấm điểm phiếu trả lời trắc nghiệm Bộ GD 2025 (CV 1239) tối ưu cho iPhone với camera quét OMR chính xác.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

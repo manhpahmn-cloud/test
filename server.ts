@@ -1,0 +1,646 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_BATCH_ITEMS = 10;
+const MAX_BASE64_LENGTH = 700_000; // ~525 KB raw image max per cropped name strip
+
+function createGenAIClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+interface OcrNameInputItem {
+  id: string;
+  mimeType: string;
+  data: string;
+}
+
+interface OcrNameResultItem {
+  id: string;
+  studentName: string;
+  confidence: number;
+}
+
+function validateOcrItems(raw: unknown): { ok: true; items: OcrNameInputItem[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return { ok: false, error: 'Danh sách ảnh cần nhận diện trống.' };
+  }
+  if (raw.length > MAX_BATCH_ITEMS) {
+    return {
+      ok: false,
+      error: `Mỗi lượt nhận diện tối đa ${MAX_BATCH_ITEMS} phiếu để đảm bảo tốc độ ổn định.`,
+    };
+  }
+
+  const items: OcrNameInputItem[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') {
+      return { ok: false, error: `Mục thứ ${i + 1} không hợp lệ.` };
+    }
+    const { id, mimeType, data } = item as Record<string, unknown>;
+    if (typeof id !== 'string' || id.trim().length === 0 || id.length > 100) {
+      return { ok: false, error: `Mã định danh phiếu thứ ${i + 1} không hợp lệ.` };
+    }
+    if (typeof mimeType !== 'string' || !ALLOWED_MIME_TYPES.has(mimeType)) {
+      return {
+        ok: false,
+        error: `Định dạng ảnh không được hỗ trợ cho phiếu ${id} (chỉ hỗ trợ JPG, PNG, WEBP).`,
+      };
+    }
+    if (typeof data !== 'string' || data.length < 32 || data.length > MAX_BASE64_LENGTH) {
+      return {
+        ok: false,
+        error: `Kích thước vùng ảnh họ tên của phiếu ${id} không hợp lệ hoặc quá lớn.`,
+      };
+    }
+    // Verify clean base64 characters only
+    if (!/^[A-Za-z0-9+/=\s]+$/.test(data)) {
+      return { ok: false, error: `Dữ liệu ảnh base64 của phiếu ${id} không hợp lệ.` };
+    }
+    items.push({ id: id.trim(), mimeType, data: data.replace(/\s+/g, '') });
+  }
+
+  return { ok: true, items };
+}
+
+function sanitizeStudentName(raw: string): string {
+  const cleaned = raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/^(4\.?\s*)?(họ\s*và\s*tên(\s*thí\s*sinh)?\s*[:.\-–]?\s*)/i, '')
+    .replace(/\.{2,}/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (cleaned.length < 2 || cleaned.length > 80) return '';
+  // Reject placeholder dots/lines
+  if (/^[._\-\s]+$/.test(cleaned)) return '';
+  return cleaned;
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '6mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      ocrAvailable: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
+  });
+
+  /**
+   * Batch Vietnamese student name OCR endpoint using Gemini Vision (server-side only).
+   * Receives up to 8 tightly cropped "4. Họ và tên thí sinh" image strips from warped CV 1239 sheets.
+   */
+  app.post('/api/ocr/student-names', async (req, res) => {
+    const validated = validateOcrItems(req.body?.items);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    const ai = createGenAIClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Dịch vụ AI đọc chữ viết tay chưa có khóa GEMINI_API_KEY. Hãy cấu hình trong Settings > Secrets để bật tự động đọc Họ và tên.',
+      });
+      return;
+    }
+
+    try {
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+        {
+          text: [
+            'Bạn là hệ thống OCR chuyên đọc Họ và tên thí sinh tiếng Việt trên phiếu trả lời trắc nghiệm Bộ GD 2025 (CV 1239).',
+            'Mỗi ảnh dưới đây là vùng cắt mục "4. Họ và tên thí sinh" tương ứng với một mã phiếu (id).',
+            'Quy tắc nghiêm ngặt:',
+            '1. Đọc chính xác họ và tên viết tay hoặc in trên dòng "4. Họ và tên thí sinh", giữ đầy đủ dấu tiếng Việt và viết hoa chữ cái đầu mỗi từ (ví dụ: "Nguyễn Minh Khôi").',
+            '2. KHÔNG đưa chữ in sẵn của biểu mẫu ("4. Họ và tên thí sinh", "1. Hội đồng thi", dấu chấm "....") vào kết quả.',
+            '3. Nếu dòng họ tên để trống hoặc hoàn toàn không thể đọc được, trả về chuỗi rỗng "" và confidence = 0. TUYỆT ĐỐI KHÔNG tự bịa tên.',
+            '4. Trả về đúng số lượng phần tử và đúng giá trị id như thứ tự đã gửi.',
+          ].join('\n'),
+        },
+      ];
+
+      for (const item of validated.items) {
+        parts.push({ text: `--- Mã phiếu id="${item.id}" ---` });
+        parts.push({
+          inlineData: {
+            mimeType: item.mimeType,
+            data: item.data,
+          },
+        });
+      }
+
+      const callGeminiOcr = () =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                results: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING, description: 'Exact sheet id provided in the prompt.' },
+                      studentName: {
+                        type: Type.STRING,
+                        description:
+                          'Detected Vietnamese full name in Title Case with diacritics, or empty string if blank/unreadable.',
+                      },
+                      confidence: {
+                        type: Type.NUMBER,
+                        description: 'Confidence score from 0 to 1.',
+                      },
+                    },
+                    required: ['id', 'studentName', 'confidence'],
+                  },
+                },
+              },
+              required: ['results'],
+            },
+          },
+        });
+
+      let response;
+      const retryDelays = [600, 1400];
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        try {
+          response = await callGeminiOcr();
+          break;
+        } catch (attemptErr: unknown) {
+          const attemptMsg = attemptErr instanceof Error ? attemptErr.message : String(attemptErr);
+          const isPermanent =
+            attemptMsg.includes('API_KEY_INVALID') ||
+            attemptMsg.includes('PERMISSION_DENIED') ||
+            attemptMsg.includes('403') ||
+            attemptMsg.includes('400');
+          if (isPermanent || attempt === retryDelays.length) {
+            throw attemptErr;
+          }
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        }
+      }
+      if (!response) {
+        throw new Error('Empty OCR response');
+      }
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Dịch vụ AI không trả về dữ liệu nhận diện tên.' });
+        return;
+      }
+
+      let parsed: { results?: OcrNameResultItem[] };
+      try {
+        parsed = JSON.parse(rawText) as { results?: OcrNameResultItem[] };
+      } catch {
+        res.status(502).json({ error: 'Không thể phân tích kết quả JSON từ dịch vụ OCR.' });
+        return;
+      }
+
+      const byId = new Map<string, OcrNameResultItem>();
+      if (Array.isArray(parsed.results)) {
+        for (const r of parsed.results) {
+          if (r && typeof r.id === 'string') {
+            byId.set(r.id.trim(), {
+              id: r.id.trim(),
+              studentName: sanitizeStudentName(typeof r.studentName === 'string' ? r.studentName : ''),
+              confidence:
+                typeof r.confidence === 'number' && Number.isFinite(r.confidence)
+                  ? Math.max(0, Math.min(1, r.confidence))
+                  : 0,
+            });
+          }
+        }
+      }
+
+      const normalizedResults: OcrNameResultItem[] = validated.items.map(
+        (item) =>
+          byId.get(item.id) ?? {
+            id: item.id,
+            studentName: '',
+            confidence: 0,
+          }
+      );
+
+      res.json({ results: normalizedResults });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+        res.status(403).json({
+          error:
+            'Khóa GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại trong Settings > Secrets.',
+        });
+        return;
+      }
+      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+        res.status(429).json({
+          error:
+            'Đã tạm chạm giới hạn lượt gọi AI đọc tên. Hệ thống vẫn giữ nguyên toàn bộ điểm OMR — bạn có thể thử đọc lại tên sau ít phút.',
+        });
+        return;
+      }
+      res.status(500).json({
+        error: 'Không thể nhận diện chữ viết tay lúc này. Điểm trắc nghiệm OMR vẫn được chấm chính xác.',
+      });
+    }
+  });
+
+  /**
+   * Server-side Gemini Vision fallback for scanned/image-only answer-key PDFs
+   * (used when a PDF has no selectable text layer or uses an unusual non-standard table).
+   */
+  app.post('/api/ocr/parse-answer-pdf', async (req, res) => {
+    const rawPages = req.body?.pages;
+    if (!Array.isArray(rawPages) || rawPages.length === 0 || rawPages.length > 8) {
+      res.status(400).json({ error: 'Cần gửi từ 1 đến 8 trang PDF để trích xuất đáp án.' });
+      return;
+    }
+
+    const validatedPages: Array<{ pageNumber: number; mimeType: string; data: string }> = [];
+    for (let i = 0; i < rawPages.length; i++) {
+      const p = rawPages[i] as Record<string, unknown>;
+      if (!p || typeof p !== 'object') {
+        res.status(400).json({ error: `Trang thứ ${i + 1} không hợp lệ.` });
+        return;
+      }
+      const mimeType = typeof p.mimeType === 'string' ? p.mimeType : '';
+      const data = typeof p.data === 'string' ? p.data : '';
+      if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+        res.status(400).json({ error: `Định dạng ảnh trang ${i + 1} không được hỗ trợ.` });
+        return;
+      }
+      if (data.length < 32 || data.length > 900_000 || !/^[A-Za-z0-9+/=\s]+$/.test(data)) {
+        res.status(400).json({ error: `Dữ liệu ảnh trang ${i + 1} không hợp lệ hoặc quá lớn.` });
+        return;
+      }
+      validatedPages.push({
+        pageNumber: Number(p.pageNumber) || i + 1,
+        mimeType,
+        data: data.replace(/\s+/g, ''),
+      });
+    }
+
+    const ai = createGenAIClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'File PDF dạng ảnh scan cần GEMINI_API_KEY để AI đọc bảng đáp án. Hãy cấu hình trong Settings > Secrets hoặc dùng PDF có lớp văn bản gốc.',
+      });
+      return;
+    }
+
+    try {
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+        {
+          text: [
+            'Bạn là hệ thống trích xuất Bảng Đáp Án chuẩn Bộ GD 2025 (CV 1239) từ các trang ảnh PDF đề kiểm tra tiếng Việt.',
+            'Một file PDF có thể chứa 1 hoặc NHIỀU Mã đề khác nhau (ví dụ Mã đề 307, 308, 309...).',
+            'Hãy trích xuất TẤT CẢ các mã đề có trong tài liệu theo đúng định dạng JSON:',
+            '- code: chuỗi chữ số mã đề (ví dụ "307" hoặc "0307"; nếu không thấy để chuỗi rỗng "").',
+            '- part1: danh sách câu Phần I (Trắc nghiệm A/B/C/D): { q: số câu 1..40, answer: "A"|"B"|"C"|"D" }.',
+            '- part2: danh sách câu Phần II (Đúng/Sai): { q: số câu 1..8, a: "D"|"S", b: "D"|"S", c: "D"|"S", d: "D"|"S" } (chỉ dùng "D" cho Đúng và "S" cho Sai).',
+            '- part3: danh sách câu Phần III (Trả lời ngắn): { q: số câu 1..6, answer: giá trị số chuẩn dùng dấu phẩy thập phân, ví dụ "100", "-1,5", "25" }.',
+            'Chỉ trích xuất đáp án có thật trong ảnh, tuyệt đối không bịa thêm câu.',
+          ].join('\n'),
+        },
+      ];
+
+      for (const pg of validatedPages) {
+        parts.push({ text: `--- Trang ${pg.pageNumber} ---` });
+        parts.push({ inlineData: { mimeType: pg.mimeType, data: pg.data } });
+      }
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              keys: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    code: { type: Type.STRING, description: 'Exam code digits, e.g. 307 or 0307' },
+                    part1: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          q: { type: Type.INTEGER },
+                          answer: { type: Type.STRING },
+                        },
+                        required: ['q', 'answer'],
+                      },
+                    },
+                    part2: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          q: { type: Type.INTEGER },
+                          a: { type: Type.STRING },
+                          b: { type: Type.STRING },
+                          c: { type: Type.STRING },
+                          d: { type: Type.STRING },
+                        },
+                        required: ['q'],
+                      },
+                    },
+                    part3: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          q: { type: Type.INTEGER },
+                          answer: { type: Type.STRING },
+                        },
+                        required: ['q', 'answer'],
+                      },
+                    },
+                  },
+                  required: ['code', 'part1', 'part2', 'part3'],
+                },
+              },
+            },
+            required: ['keys'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '').trim();
+      const parsed = JSON.parse(rawText || '{"keys":[]}') as { keys?: unknown[] };
+      res.json({ keys: Array.isArray(parsed.keys) ? parsed.keys : [] });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+        res.status(403).json({
+          error: 'Khóa GEMINI_API_KEY không hợp lệ. Vui lòng kiểm tra trong Settings > Secrets.',
+        });
+        return;
+      }
+      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+        res.status(429).json({
+          error: 'Tạm chạm giới hạn lượt gọi AI đọc PDF scan. Vui lòng thử lại sau ít phút.',
+        });
+        return;
+      }
+      res.status(500).json({
+        error: 'Không thể trích xuất bảng đáp án từ file PDF scan này.',
+      });
+    }
+  });
+
+  /**
+   * Server-side Gemini Vision analyzer for custom imported blank answer sheets.
+   * Detects normalized bounding regions (0..1) of SBD, Exam Code, and Parts I–III bubble grids
+   * so teachers can import any custom multiple-choice sheet once and grade locally thereafter.
+   */
+  app.post('/api/templates/analyze', async (req, res) => {
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
+    const data = typeof req.body?.data === 'string' ? req.body.data : '';
+    const aspectRatio =
+      typeof req.body?.aspectRatio === 'number' && Number.isFinite(req.body.aspectRatio)
+        ? Math.max(0.5, Math.min(2.5, req.body.aspectRatio))
+        : 1.414;
+
+    if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+      res.status(400).json({ error: 'Định dạng ảnh mẫu phiếu không hợp lệ (chỉ hỗ trợ JPG, PNG, WEBP).' });
+      return;
+    }
+    if (data.length < 32 || data.length > 1_600_000 || !/^[A-Za-z0-9+/=\s]+$/.test(data)) {
+      res.status(400).json({ error: 'Kích thước ảnh mẫu phiếu không hợp lệ hoặc quá lớn.' });
+      return;
+    }
+
+    const ai = createGenAIClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Tính năng AI tự phân tích mẫu phiếu mới cần GEMINI_API_KEY trong Settings > Secrets. Bạn vẫn có thể tinh chỉnh vùng lưới thủ công ngay bên dưới.',
+      });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              text: [
+                'Bạn là chuyên gia thị giác máy tính phân tích bố cục Phiếu Trả Lời Trắc Nghiệm (OMR) tiếng Việt hoặc quốc tế.',
+                'Ảnh dưới đây ĐÃ ĐƯỢC NẮN PHẲNG SAO CHO TÂM 4 Ô VUÔNG ĐEN Ở 4 GÓC NẰM TẠI ĐÚNG 4 GÓC ẢNH (0,0), (1,0), (1,1), (0,1).',
+                'Hãy trả về tọa độ chuẩn hóa (0.0 đến 1.0 theo u ngang, v dọc) của ĐÚNG TÂM CÁC Ô TRÒN RỖNG ĐẦU TIÊN VÀ CUỐI CÙNG trong từng khối lưới.',
+                'QUY TẮC BẮT BUỘC (tránh lệch khung):',
+                '1. TUYỆT ĐỐI KHÔNG lấy hàng tiêu đề chữ cái A, B, C, D (hoặc các chấm tròn đen đặc tiêu đề A B C D nằm trên câu 1) vào part1Blocks. v0 phải là tâm ô tròn rỗng của CÂU HỎI ĐẦU TIÊN (câu 1, câu 26...), v1 là tâm ô tròn câu cuối cùng của khối.',
+                '2. TUYỆT ĐỐI KHÔNG lấy cột nhãn số thứ tự câu (1, 2, 3...) hay cột số in sẵn (0..9 bên trái SBD) vào u0. u0 phải là tâm cột ô tròn rỗng ĐẦU TIÊN được tô.',
+                '3. KHÔNG lấy viền khung chữ nhật hoặc ô vuông đen định vị vào tọa độ u0, v0, u1, v1.',
+                'Mô tả các trường:',
+                '- name: tên ngắn gọn mô tả mẫu phiếu (ví dụ: "Phiếu Trắc nghiệm 50 câu A–D", "Phiếu kiểm tra 30 câu").',
+                '- description: mô tả ngắn số câu từng phần và kiểu mốc góc.',
+                '- fiducialStyle: "cv1239_ten_squares" nếu có 10 ô vuông đen dọc 2 cạnh chuẩn Bộ GD 2025, "four_corners_black" nếu có 4 ô vuông đen ở 4 góc, ngược lại "page_frame".',
+                '- sbdRegion (nếu có lưới tô Số báo danh): { u0 (tâm cột tô đầu tiên bên trái), v0 (tâm ô số 0 hàng trên cùng), u1 (tâm cột tô cuối cùng bên phải), v1 (tâm ô số 9 hàng dưới cùng), columns (thường 6 hoặc 8), rows (10) }.',
+                '- examCodeRegion (nếu có lưới tô Mã đề): { u0 (tâm cột tô đầu tiên bên trái), v0 (tâm ô số 0 hàng trên cùng), u1 (tâm cột tô cuối cùng bên phải), v1 (tâm ô số 9 hàng dưới cùng), columns (thường 3 hoặc 4), rows (10) }.',
+                '- part1Blocks: danh sách các khối cột câu hỏi trắc nghiệm A/B/C/D theo thứ tự câu tăng dần (ví dụ 2 khối 25 câu hoặc 4 khối 12-13 câu). Mỗi khối gồm { u0 (ĐÚNG TÂM ô tròn rỗng A), u1 (ĐÚNG TÂM ô tròn rỗng D), v0 (ĐÚNG TÂM ô tròn câu đầu tiên của khối, dưới hàng tiêu đề A B C D), v1 (ĐÚNG TÂM ô tròn câu cuối cùng của khối), startQuestion, questionCount, optionsCount (4) }.',
+                '- part2Blocks (mảng rỗng [] nếu phiếu không có phần Đúng/Sai a,b,c,d): mỗi khối { u0, v0, u1, v1, startQuestion, questionCount, subItems (4) }.',
+                '- part3Blocks (mảng rỗng [] nếu phiếu không có phần Trả lời ngắn tô số): mỗi khối { u0, v0, u1, v1, startQuestion, questionCount, columnsPerQuestion (4) }.',
+                '- nameStripRegion: vùng dòng Họ và tên thí sinh { u0, v0, u1, v1 }.',
+                'Đảm bảo 0 < u0 < u1 < 1 và 0 < v0 < v1 < 1.',
+              ].join('\n'),
+            },
+            {
+              inlineData: {
+                mimeType,
+                data: data.replace(/\s+/g, ''),
+              },
+            },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              name: { type: Type.STRING },
+              description: { type: Type.STRING },
+              fiducialStyle: { type: Type.STRING },
+              hasSbd: { type: Type.BOOLEAN },
+              sbdRegion: {
+                type: Type.OBJECT,
+                properties: {
+                  u0: { type: Type.NUMBER },
+                  v0: { type: Type.NUMBER },
+                  u1: { type: Type.NUMBER },
+                  v1: { type: Type.NUMBER },
+                  columns: { type: Type.INTEGER },
+                  rows: { type: Type.INTEGER },
+                },
+                required: ['u0', 'v0', 'u1', 'v1', 'columns', 'rows'],
+              },
+              hasExamCode: { type: Type.BOOLEAN },
+              examCodeRegion: {
+                type: Type.OBJECT,
+                properties: {
+                  u0: { type: Type.NUMBER },
+                  v0: { type: Type.NUMBER },
+                  u1: { type: Type.NUMBER },
+                  v1: { type: Type.NUMBER },
+                  columns: { type: Type.INTEGER },
+                  rows: { type: Type.INTEGER },
+                },
+                required: ['u0', 'v0', 'u1', 'v1', 'columns', 'rows'],
+              },
+              part1Blocks: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    u0: { type: Type.NUMBER },
+                    v0: { type: Type.NUMBER },
+                    u1: { type: Type.NUMBER },
+                    v1: { type: Type.NUMBER },
+                    startQuestion: { type: Type.INTEGER },
+                    questionCount: { type: Type.INTEGER },
+                    optionsCount: { type: Type.INTEGER },
+                  },
+                  required: ['u0', 'v0', 'u1', 'v1', 'startQuestion', 'questionCount', 'optionsCount'],
+                },
+              },
+              part2Blocks: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    u0: { type: Type.NUMBER },
+                    v0: { type: Type.NUMBER },
+                    u1: { type: Type.NUMBER },
+                    v1: { type: Type.NUMBER },
+                    startQuestion: { type: Type.INTEGER },
+                    questionCount: { type: Type.INTEGER },
+                    subItems: { type: Type.INTEGER },
+                  },
+                  required: ['u0', 'v0', 'u1', 'v1', 'startQuestion', 'questionCount', 'subItems'],
+                },
+              },
+              part3Blocks: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    u0: { type: Type.NUMBER },
+                    v0: { type: Type.NUMBER },
+                    u1: { type: Type.NUMBER },
+                    v1: { type: Type.NUMBER },
+                    startQuestion: { type: Type.INTEGER },
+                    questionCount: { type: Type.INTEGER },
+                    columnsPerQuestion: { type: Type.INTEGER },
+                  },
+                  required: ['u0', 'v0', 'u1', 'v1', 'startQuestion', 'questionCount', 'columnsPerQuestion'],
+                },
+              },
+              nameStripRegion: {
+                type: Type.OBJECT,
+                properties: {
+                  u0: { type: Type.NUMBER },
+                  v0: { type: Type.NUMBER },
+                  u1: { type: Type.NUMBER },
+                  v1: { type: Type.NUMBER },
+                },
+                required: ['u0', 'v0', 'u1', 'v1'],
+              },
+            },
+            required: ['name', 'description', 'fiducialStyle', 'part1Blocks'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '').trim();
+      const parsed = JSON.parse(rawText || '{}') as Record<string, unknown>;
+      res.json({
+        template: {
+          ...parsed,
+          aspectRatio,
+        },
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+        res.status(403).json({
+          error: 'Khóa GEMINI_API_KEY không hợp lệ. Vui lòng kiểm tra trong Settings > Secrets.',
+        });
+        return;
+      }
+      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+        res.status(429).json({
+          error: 'Tạm chạm giới hạn lượt gọi AI phân tích mẫu phiếu. Bạn có thể thử lại sau ít phút hoặc chỉnh lưới thủ công.',
+        });
+        return;
+      }
+      res.status(500).json({
+        error: 'Không thể phân tích mẫu phiếu lúc này. Bạn vẫn có thể cấu hình lưới ô tô thủ công.',
+      });
+    }
+  });
+
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get(/.*/, (_req, res) => {
+      const indexPath = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexPath)) {
+        res.sendFile(indexPath);
+      } else {
+        res.status(404).send('Build output not found. Run npm run build first.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Cham Thi 2025 server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

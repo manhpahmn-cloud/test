@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0D5C63"/>
+  <rect x="86" y="86" width="38" height="38" rx="4" fill="#FFFFFF"/>
+  <rect x="388" y="86" width="38" height="38" rx="4" fill="#FFFFFF"/>
+  <rect x="86" y="388" width="38" height="38" rx="4" fill="#FFFFFF"/>
+  <rect x="388" y="388" width="38" height="38" rx="4" fill="#FFFFFF"/>
+  <circle cx="176" cy="184" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
+  <circle cx="256" cy="184" r="28" fill="#FFFFFF"/>
+  <circle cx="336" cy="184" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
+  <circle cx="176" cy="256" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
+  <circle cx="256" cy="256" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
+  <circle cx="336" cy="256" r="28" fill="#FFFFFF"/>
+  <circle cx="176" cy="328" r="28" fill="#FFFFFF"/>
+  <circle cx="256" cy="328" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
+  <circle cx="336" cy="328" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
+</svg>

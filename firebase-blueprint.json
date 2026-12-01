@@ -1,0 +1,254 @@
+{
+  "entities": {
+    "Exam": {
+      "title": "Exam",
+      "description": "A multiple-choice exam configuration, answer keys, and optional class roster owned by a teacher.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the teacher owning this exam."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Display title of the exam."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Subject name."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "ISO date YYYY-MM-DD."
+        },
+        "presetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Exam scoring preset identifier."
+        },
+        "templateId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Selected sheet template ID or 'auto' for automatic template detection."
+        },
+        "config": {
+          "type": "object",
+          "description": "Question counts and point weights for Parts I–IV."
+        },
+        "answerKeys": {
+          "type": "array",
+          "description": "Bounded list (max 50) of AnswerKey objects keyed by exam code."
+        },
+        "roster": {
+          "type": "object",
+          "description": "Map of normalized SBD string to student full name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "subject",
+        "date",
+        "presetId",
+        "templateId",
+        "config",
+        "answerKeys",
+        "roster",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GradedPaper": {
+      "title": "GradedPaper",
+      "description": "Structured OMR scan result and score breakdown for one student exam sheet.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning teacher."
+        },
+        "examId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent Exam document ID."
+        },
+        "sbd": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Student exam registration number."
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Student full name."
+        },
+        "studentNameSource": {
+          "type": "string",
+          "enum": ["roster", "ai", "manual", "none"],
+          "maxLength": 16,
+          "description": "Origin of the student name."
+        },
+        "examCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Exam code read from bubbles."
+        },
+        "templateIdUsed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Template ID matched during OMR scanning."
+        },
+        "scannedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "ISO timestamp when the sheet was scanned."
+        },
+        "part4Score": {
+          "type": "number",
+          "description": "Optional essay score for Part IV."
+        },
+        "detected": {
+          "type": "object",
+          "description": "Detected bubble answers across SBD, ExamCode, Parts I–III."
+        },
+        "breakdown": {
+          "type": "object",
+          "description": "Computed score breakdown per section and question."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "examId",
+        "sbd",
+        "studentName",
+        "studentNameSource",
+        "examCode",
+        "templateIdUsed",
+        "scannedAt",
+        "part4Score",
+        "detected",
+        "breakdown",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SheetTemplate": {
+      "title": "SheetTemplate",
+      "description": "User-imported custom OMR answer sheet geometry definition.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning teacher."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Template display name."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Brief summary of question counts and layout."
+        },
+        "aspectRatio": {
+          "type": "number",
+          "description": "Canonical height/width ratio of the aligned sheet."
+        },
+        "fiducialStyle": {
+          "type": "string",
+          "enum": ["four_corners_black", "cv1239_ten_squares", "page_frame"],
+          "maxLength": 32,
+          "description": "Alignment marker style for auto-detection."
+        },
+        "geometry": {
+          "type": "object",
+          "description": "Normalized bubble grid regions for SBD, exam code, Parts I–III, and name strip."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "description",
+        "aspectRatio",
+        "fiducialStyle",
+        "geometry",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Exam" },
+      "description": "Teacher-owned exam configurations, answer keys, and optional class rosters scoped to the signed-in user."
+    },
+    "/users/{userId}/exams/{examId}/papers/{paperId}": {
+      "schema": { "$ref": "#/entities/GradedPaper" },
+      "description": "Graded student sheets belonging to a specific user-owned exam."
+    },
+    "/users/{userId}/templates/{templateId}": {
+      "schema": { "$ref": "#/entities/SheetTemplate" },
+      "description": "Custom imported OMR sheet templates owned by the signed-in teacher."
+    }
+  }
+}
