@@ -61,7 +61,7 @@ const P2_SUBS: Part2SubKey[] = ['a', 'b', 'c', 'd'];
 
 type ReviewFilterType = 'all' | PaperIssueCode;
 
-function cyclePart2Choice(current: Part2Choice | null | undefined): Part2Choice | null {
+function cyclePart2Choice(current: Part2Choice | 'MULTI' | null | undefined): Part2Choice | null {
   if (current === 'D') return 'S';
   if (current === 'S') return null;
   return 'D';
@@ -93,9 +93,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const [draftName, setDraftName] = useState('');
   const [draftExamCode, setDraftExamCode] = useState('');
   const [draftPart4, setDraftPart4] = useState('0');
-  const [draftPart1, setDraftPart1] = useState<Record<number, Part1Choice | null>>({});
+  const [draftPart1, setDraftPart1] = useState<Record<number, Part1Choice | 'MULTI' | null>>({});
   const [draftPart2, setDraftPart2] = useState<
-    Record<number, Partial<Record<Part2SubKey, Part2Choice | null>>>
+    Record<number, Partial<Record<Part2SubKey, Part2Choice | 'MULTI' | null>>>
   >({});
   const [draftPart3, setDraftPart3] = useState<Record<number, string>>({});
   const [draftClearWarnings, setDraftClearWarnings] = useState(false);
@@ -113,7 +113,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     setDraftExamCode(paper.examCode);
     setDraftPart4(String(paper.part4Score ?? 0));
     setDraftPart1({ ...(paper.detected.part1 ?? {}) });
-    const clonedP2: Record<number, Partial<Record<Part2SubKey, Part2Choice | null>>> = {};
+    const clonedP2: Record<number, Partial<Record<Part2SubKey, Part2Choice | 'MULTI' | null>>> = {};
     for (const [qStr, subs] of Object.entries(paper.detected.part2 ?? {})) {
       clonedP2[Number(qStr)] = { ...(subs ?? {}) };
     }

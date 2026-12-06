@@ -1035,6 +1035,44 @@ export function detectFiducialCorners(
     const cvSizeRatio = avgBlobSize / Math.max(1, expectedCv1239Size);
     const cvSizeFitness = 1 - Math.min(1, Math.abs(cvSizeRatio - 1) / 0.85);
 
+    const avgCornerHalo = avgHaloContrast + avgContrast * 0; // halo contrast available
+    void avgCornerHalo;
+
+    // Sample 8 points inset 2.5% along all 4 quad edges: true sheet edges lie on bright paper, desk clutter quads cross dark/beige desk
+    const centerX = (quad.tl.x + quad.tr.x + quad.br.x + quad.bl.x) * 0.25;
+    const centerY = (quad.tl.y + quad.tr.y + quad.br.y + quad.bl.y) * 0.25;
+    const insetPt = (p: Point2D) => ({
+      x: p.x + (centerX - p.x) * 0.03,
+      y: p.y + (centerY - p.y) * 0.03,
+    });
+    const iTL = insetPt(quad.tl);
+    const iTR = insetPt(quad.tr);
+    const iBR = insetPt(quad.br);
+    const iBL = insetPt(quad.bl);
+    const edgePairs: Array<[Point2D, Point2D]> = [
+      [iTL, iTR],
+      [iTR, iBR],
+      [iBR, iBL],
+      [iBL, iTL],
+    ];
+    let minEdgePaper = 255;
+    let sumEdgePaper = 0;
+    for (const [pA, pB] of edgePairs) {
+      for (const t of [0.3, 0.7]) {
+        const ex = Math.round(pA.x + (pB.x - pA.x) * t);
+        const ey = Math.round(pA.y + (pB.y - pA.y) * t);
+        const m = queryBoxMean(integral, dw, dh, ex - 3, ey - 3, ex + 3, ey + 3);
+        if (m < minEdgePaper) minEdgePaper = m;
+        sumEdgePaper += m;
+      }
+    }
+    const avgEdgePaper = sumEdgePaper / 8;
+    const offSheetEdgePenalty =
+      minEdgePaper < paperEst * 0.68
+        ? 10 + ((paperEst * 0.68 - minEdgePaper) / Math.max(40, paperEst)) * 12
+        : 0;
+    const sheetPerimeterBonus = Math.min(1, avgEdgePaper / Math.max(120, paperEst)) * 2.2;
+
     const baseGeomScore =
       ratioFitness * 2.2 +
       diagBalanceFitness * 1.2 +
@@ -1043,21 +1081,26 @@ export function detectFiducialCorners(
       fillFitness * 1.4 +
       contrastFitness * 0.6 +
       haloFitness * 1.4 +
+      sheetPerimeterBonus +
       (area / (dw * dh)) * 1.8 -
+      offSheetEdgePenalty -
       (isInferred ? 2.2 : 0);
 
     // Check if strong paper-verified square blobs exist clearly OUTSIDE this quad (meaning quad is an interior sub-quad!)
+    // Require bright paper halo relative to paperEst & sheet edge so medium-bright desk clutter never displaces true corners
     const padOut = Math.max(8, avgBlobSize * 1.4);
     const qMinX = Math.min(quad.tl.x, quad.tr.x, quad.br.x, quad.bl.x) - padOut;
     const qMaxX = Math.max(quad.tl.x, quad.tr.x, quad.br.x, quad.bl.x) + padOut;
     const qMinY = Math.min(quad.tl.y, quad.tr.y, quad.br.y, quad.bl.y) - padOut;
     const qMaxY = Math.max(quad.tl.y, quad.tr.y, quad.br.y, quad.bl.y) + padOut;
+    const outsideHaloFloor = Math.max(paperEst * 0.68, avgEdgePaper * 0.8);
     let strongOutsideOnPaper = 0;
     for (const c of paperCandidates) {
       if (
         c.size >= avgBlobSize * 0.85 &&
         c.fillRatio >= 0.62 &&
         c.halo3Contrast >= 40 &&
+        c.paperHalo3 >= outsideHaloFloor &&
         (c.cx < qMinX || c.cx > qMaxX || c.cy < qMinY || c.cy > qMaxY)
       ) {
         strongOutsideOnPaper++;

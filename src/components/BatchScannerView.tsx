@@ -468,7 +468,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
             detectOptions
           );
           const sensitivity = 0.24;
-          const { warped, detected, templateUsed } = warpAndScanWithTemplateAutoDetect(
+          const { warped, detected, templateUsed, effectiveQuad, wasFlipped180 } = warpAndScanWithTemplateAutoDetect(
             imgData.data,
             canvas.width,
             canvas.height,
@@ -479,12 +479,19 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
             exam.templateId || 'auto',
             cornerRes.verifiedInnerMarkers
           );
+          const alignedCornerInfo: CornerDetectionResult = wasFlipped180
+            ? {
+                ...cornerRes,
+                quad: effectiveQuad,
+                wasRotated180: true,
+              }
+            : cornerRes;
 
           const cleanSbd = detected.sbd.replace(/\?/g, '');
           const cleanCode = detected.examCode.replace(/\?/g, '');
           const matchedKey = exam.answerKeys.find((k) => k.code === cleanCode) ?? null;
           const breakdown = gradeSheet(detected, matchedKey, exam.config, 0);
-          const status = classifyBatchItemStatus(detected, matchedKey, cornerRes);
+          const status = classifyBatchItemStatus(detected, matchedKey, alignedCornerInfo);
 
           // Render compact graded thumbnail
           const tempOverlay = document.createElement('canvas');
@@ -526,8 +533,8 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
             status,
             detected,
             breakdown,
-            cornerInfo: cornerRes,
-            quad: cornerRes.quad,
+            cornerInfo: alignedCornerInfo,
+            quad: effectiveQuad,
             sensitivity,
             part4Score: 0,
             thumbnailDataUrl,
@@ -839,7 +846,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
     const ctx = inspectSourceCanvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
     const imgData = ctx.getImageData(0, 0, inspectSourceCanvas.width, inspectSourceCanvas.height);
-    const { warped, detected, templateUsed } = warpAndScanWithTemplateAutoDetect(
+    const { warped, detected, templateUsed, effectiveQuad, wasFlipped180 } = warpAndScanWithTemplateAutoDetect(
       imgData.data,
       inspectSourceCanvas.width,
       inspectSourceCanvas.height,
@@ -862,11 +869,11 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
     const thumbnailDataUrl = createCompactThumbnail(tempOverlay, 380);
     const strip = cropStudentNameStrip(warped, templateUsed.geometry.nameStripRegion);
     const manualCornerInfo: CornerDetectionResult = {
-      quad: nextQuad,
+      quad: effectiveQuad,
       autoDetected: true,
       foundCount: 4,
       verifiedInnerMarkers: inspectedItem.cornerInfo?.verifiedInnerMarkers ?? 0,
-      wasRotated180: false,
+      wasRotated180: wasFlipped180,
       alignmentQuality: 'excellent',
       confidenceScore: 1,
     };
@@ -881,7 +888,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
               examCode: cleanCode || detected.examCode,
               detected,
               breakdown,
-              quad: nextQuad,
+              quad: effectiveQuad,
               cornerInfo: manualCornerInfo,
               sensitivity: nextSens,
               status: nextStatus,

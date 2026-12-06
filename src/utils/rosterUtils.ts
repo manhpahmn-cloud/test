@@ -301,8 +301,8 @@ export interface PaperQuickEditPatch {
   studentName?: string;
   examCode?: string;
   part4Score?: number;
-  part1Overrides?: Record<number, Part1Choice | null>;
-  part2Overrides?: Record<number, Partial<Record<Part2SubKey, Part2Choice | null>>>;
+  part1Overrides?: Record<number, Part1Choice | 'MULTI' | null>;
+  part2Overrides?: Record<number, Partial<Record<Part2SubKey, Part2Choice | 'MULTI' | null>>>;
   part3Overrides?: Record<number, string>;
   clearScanWarnings?: boolean;
 }
@@ -388,7 +388,7 @@ export function buildUpdatedPaperWithRegrade(
     }
   }
 
-  const nextPart1: Record<number, Part1Choice | null> = {
+  const nextPart1: Record<number, Part1Choice | 'MULTI' | null> = {
     ...(paper.detected.part1 ?? {}),
   };
   if (patch.part1Overrides) {
@@ -400,17 +400,25 @@ export function buildUpdatedPaperWithRegrade(
     }
   }
 
-  const nextPart2: Record<number, Partial<Record<Part2SubKey, Part2Choice | null>>> = {};
+  const nextPart2: Record<number, Record<Part2SubKey, Part2Choice | 'MULTI' | null>> = {};
   for (const [qStr, subs] of Object.entries(paper.detected.part2 ?? {})) {
-    nextPart2[Number(qStr)] = { ...(subs ?? {}) };
+    nextPart2[Number(qStr)] = {
+      a: subs?.a ?? null,
+      b: subs?.b ?? null,
+      c: subs?.c ?? null,
+      d: subs?.d ?? null,
+    };
   }
   if (patch.part2Overrides) {
     for (const [qStr, subs] of Object.entries(patch.part2Overrides)) {
       const q = Number(qStr);
       if (Number.isFinite(q) && q >= 1 && subs) {
+        const cur = nextPart2[q] ?? { a: null, b: null, c: null, d: null };
         nextPart2[q] = {
-          ...(nextPart2[q] ?? {}),
-          ...subs,
+          a: subs.a !== undefined ? subs.a : cur.a,
+          b: subs.b !== undefined ? subs.b : cur.b,
+          c: subs.c !== undefined ? subs.c : cur.c,
+          d: subs.d !== undefined ? subs.d : cur.d,
         };
       }
     }

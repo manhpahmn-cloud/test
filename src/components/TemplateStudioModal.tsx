@@ -29,6 +29,7 @@ import {
   getGridColsU,
   getGridRowsV,
   inferTemplateGeometryFromWarpedGray,
+  reconcileAiAndCvTemplateGeometry,
   refineCustomTemplateGeometryFromWarpedGray,
   refineSingleGridRegionFromGray,
   renderCustomTemplateSampleRgba,
@@ -903,7 +904,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
           }))
         : [];
 
-      const initialGeom: TemplateGeometry = {
+      const aiInitialGeom: TemplateGeometry = {
         sbdRegion:
           aiTpl.hasSbd !== false && aiTpl.sbdRegion
             ? {
@@ -936,6 +937,9 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
         nameStripRegion: aiTpl.nameStripRegion,
       };
 
+      const cvDiscovered = inferTemplateGeometryFromWarpedGray(gray, warped.width, warped.height);
+      const reconciledGeom = reconcileAiAndCvTemplateGeometry(aiInitialGeom, cvDiscovered);
+
       const refined = refineCustomTemplateGeometryFromWarpedGray(
         gray,
         warped.width,
@@ -944,7 +948,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
         0,
         warped.width,
         warped.height,
-        initialGeom
+        reconciledGeom
       );
 
       const totalQ = refined.geometry.part1Blocks.reduce((s, b) => s + b.questionCount, 0);
@@ -1173,9 +1177,10 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
       const ctx = srcCanvas.getContext('2d', { willReadFrequently: true })!;
       const imgData = ctx.getImageData(0, 0, srcCanvas.width, srcCanvas.height);
 
-      const expectedAspect = srcCanvas.height / Math.max(1, srcCanvas.width);
+      const rawAspect = srcCanvas.height / Math.max(1, srcCanvas.width);
+      const expectedAspect = rawAspect >= 1.15 && rawAspect <= 1.85 ? rawAspect : undefined;
       const cornerInfo = detectFiducialCorners(imgData.data, srcCanvas.width, srcCanvas.height, {
-        mode: 'four_corners_black',
+        mode: 'auto',
         allow180Flip: false,
         expectedAspectRatio: expectedAspect,
       });

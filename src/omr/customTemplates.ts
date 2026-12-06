@@ -8,6 +8,7 @@ import {
   type Part2SubKey,
   type SheetTemplate,
   type TemplateGeometry,
+  type TemplatePart1Block,
 } from '../types/exam';
 import {
   EXAM_CODE_COLS_U,
@@ -412,10 +413,128 @@ function sampleCustomBubble(
   return { fillScore, ringContrast };
 }
 
+const RING_RAY_COUNT = 16;
+const RING_RAY_COS = Array.from({ length: RING_RAY_COUNT }, (_, i) =>
+  Math.cos((i * 2 * Math.PI) / RING_RAY_COUNT)
+);
+const RING_RAY_SIN = Array.from({ length: RING_RAY_COUNT }, (_, i) =>
+  Math.sin((i * 2 * Math.PI) / RING_RAY_COUNT)
+);
+const INNER_CORE_COS = [0, ...Array.from({ length: 8 }, (_, i) => Math.cos((i * Math.PI) / 4))];
+const INNER_CORE_SIN = [0, ...Array.from({ length: 8 }, (_, i) => Math.sin((i * Math.PI) / 4))];
+
+interface HollowRingDetail {
+  score: number;
+  innerMin: number;
+  innerMean: number;
+  passRays: number;
+  diagHits: number;
+}
+
 /**
- * Measures how tightly (u, v) is centered on a printed hollow circular bubble ring
- * (bright paper center + dark circular ink perimeter + bright outer paper ring).
- * Strongly rejects solid dark dots (like printed A/B/C/D header icons) or horizontal divider lines.
+ * Evaluates a 16-ray radial hollow-circle operator around (u, v).
+ * Tolerates light-gray printed digits inside SBD/Mã đề bubbles (e.g. 0..9 watermarks) while
+ * strongly rejecting solid dots, bold printed header glyphs (A/B/C/D), text words, and table lines.
+ */
+function measureHollowBubbleRingDetail(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  offsetX: number,
+  offsetY: number,
+  innerW: number,
+  innerH: number,
+  u: number,
+  v: number,
+  ru: number,
+  rv: number
+): HollowRingDetail {
+  const cx = offsetX + u * innerW;
+  const cy = offsetY + v * innerH;
+  const rx = Math.max(3, ru * innerW);
+  const ry = Math.max(3, rv * innerH);
+
+  const icx = Math.round(cx);
+  const icy = Math.round(cy);
+  if (icx < 2 || icy < 2 || icx >= width - 2 || icy >= height - 2) {
+    return { score: 0, innerMin: 255, innerMean: 255, passRays: 0, diagHits: 0 };
+  }
+
+  // Sample inner disk (center + 8 points at 0.42r)
+  let innerSum = 0;
+  let innerMin = 255;
+  let max1 = 0;
+  let max2 = 0;
+  for (let k = 0; k < 9; k++) {
+    const f = k === 0 ? 0 : 0.42;
+    const px = Math.max(0, Math.min(width - 1, Math.round(cx + INNER_CORE_COS[k] * rx * f)));
+    const py = Math.max(0, Math.min(height - 1, Math.round(cy + INNER_CORE_SIN[k] * ry * f)));
+    const val = gray[py * width + px];
+    innerSum += val;
+    if (val < innerMin) innerMin = val;
+    if (val > max1) {
+      max2 = max1;
+      max1 = val;
+    } else if (val > max2) {
+      max2 = val;
+    }
+  }
+
+  const innerMean = innerSum / 9;
+  const innerPaper = max2; // ~80th percentile inside bubble: ignores thin printed 0..9 digit strokes
+  if (innerPaper < 165 || innerMean < 158) {
+    return { score: 0, innerMin, innerMean, passRays: 0, diagHits: 0 };
+  }
+
+  // 16-ray radial contrast check against perimeter ([0.86..1.16]r) and outer clear gap (1.28r, 1.42r)
+  let passRays = 0;
+  let diagHits = 0;
+  let rayContrastSum = 0;
+  let quadMask = 0;
+
+  for (let ray = 0; ray < RING_RAY_COUNT; ray++) {
+    const cosA = RING_RAY_COS[ray];
+    const sinA = RING_RAY_SIN[ray];
+    let ringMin = 255;
+    for (let s = 0; s < 4; s++) {
+      const f = 0.86 + s * 0.1;
+      const px = Math.max(0, Math.min(width - 1, Math.round(cx + cosA * rx * f)));
+      const py = Math.max(0, Math.min(height - 1, Math.round(cy + sinA * ry * f)));
+      const val = gray[py * width + px];
+      if (val < ringMin) ringMin = val;
+    }
+
+    const ox1 = Math.max(0, Math.min(width - 1, Math.round(cx + cosA * rx * 1.28)));
+    const oy1 = Math.max(0, Math.min(height - 1, Math.round(cy + sinA * ry * 1.28)));
+    const ox2 = Math.max(0, Math.min(width - 1, Math.round(cx + cosA * rx * 1.42)));
+    const oy2 = Math.max(0, Math.min(height - 1, Math.round(cy + sinA * ry * 1.42)));
+    const outerBest = Math.max(gray[oy1 * width + ox1], gray[oy2 * width + ox2]);
+
+    const dIn = innerPaper - ringMin;
+    const dOut = outerBest - ringMin;
+    if (dIn >= 13 && dOut >= 9) {
+      passRays++;
+      if ((ray & 3) === 2) diagHits++;
+      rayContrastSum += dIn * 0.62 + dOut * 0.38;
+      quadMask |= 1 << (ray >> 2);
+    }
+  }
+
+  const quadCount =
+    (quadMask & 1) + ((quadMask >> 1) & 1) + ((quadMask >> 2) & 1) + ((quadMask >> 3) & 1);
+  // Require strong perimeter + diagonal hits (rejects square write-in boxes whose 45-deg corners sit at 1.41r)
+  if (passRays < 11 || diagHits < 2 || (quadCount < 4 && passRays < 13)) {
+    return { score: 0, innerMin, innerMean, passRays, diagHits };
+  }
+
+  // Mildly favor clean empty/light-watermark cores over dark printed glyphs if any slip near threshold
+  const coreBonus = innerMean >= 205 ? 1.0 : 0.72 + 0.28 * ((innerMean - 158) / 47);
+  const score = (rayContrastSum / RING_RAY_COUNT) * (passRays / RING_RAY_COUNT) * coreBonus;
+  return { score, innerMin, innerMean, passRays, diagHits };
+}
+
+/**
+ * Measures how tightly (u, v) is centered on a printed hollow circular bubble ring.
  */
 function measureHollowBubbleRingResponse(
   gray: Uint8Array,
@@ -430,60 +549,19 @@ function measureHollowBubbleRingResponse(
   ru: number,
   rv: number
 ): number {
-  const cx = offsetX + u * innerW;
-  const cy = offsetY + v * innerH;
-  const rx = Math.max(3, ru * innerW);
-  const ry = Math.max(3, rv * innerH);
-
-  let innerSum = 0;
-  let innerCount = 0;
-  let borderSum = 0;
-  let borderCount = 0;
-  let outerSum = 0;
-  let outerCount = 0;
-
-  const padX = Math.ceil(rx * 1.75);
-  const padY = Math.ceil(ry * 1.75);
-  const x0 = Math.max(0, Math.floor(cx - padX));
-  const x1 = Math.min(width - 1, Math.ceil(cx + padX));
-  const y0 = Math.max(0, Math.floor(cy - padY));
-  const y1 = Math.min(height - 1, Math.ceil(cy + padY));
-
-  for (let y = y0; y <= y1; y++) {
-    const dy = (y - cy) / ry;
-    const rowOff = y * width;
-    for (let x = x0; x <= x1; x++) {
-      const dx = (x - cx) / rx;
-      const d2 = dx * dx + dy * dy;
-      const val = gray[rowOff + x];
-      if (d2 <= 0.42) {
-        innerSum += val;
-        innerCount++;
-      } else if (d2 >= 0.68 && d2 <= 1.28) {
-        borderSum += val;
-        borderCount++;
-      } else if (d2 >= 1.55 && d2 <= 2.95) {
-        outerSum += val;
-        outerCount++;
-      }
-    }
-  }
-
-  if (innerCount === 0 || borderCount === 0 || outerCount === 0) return 0;
-  const innerMean = innerSum / innerCount;
-  const borderMean = borderSum / borderCount;
-  const outerMean = outerSum / outerCount;
-
-  const outerContrast = Math.max(0, outerMean - borderMean);
-  const innerHoleContrast = Math.max(0, innerMean - borderMean);
-  if (outerContrast < 8) return 0;
-
-  // Reject solid filled dots / dark text blocks where inner core is just as dark as border
-  if (innerHoleContrast < 6 || innerMean < 115) {
-    return 0;
-  }
-
-  return outerContrast * 0.75 + innerHoleContrast * 1.35;
+  return measureHollowBubbleRingDetail(
+    gray,
+    width,
+    height,
+    offsetX,
+    offsetY,
+    innerW,
+    innerH,
+    u,
+    v,
+    ru,
+    rv
+  ).score;
 }
 
 interface RefinedGridResult {
@@ -538,12 +616,18 @@ function refineGridBoundsFromGray(
     return out;
   };
 
-  const sampleCols = pickIndices(safeCols, 6);
-  const sampleRows = pickIndices(safeRows, 8);
+  const sampleCols = pickIndices(safeCols, 8);
+  const sampleRows = pickIndices(safeRows, 10);
   const minSpanU = Math.max(0.014, (safeCols - 1) * ru * 1.35);
   const minSpanV = Math.max(0.018, (safeRows - 1) * rv * 1.35);
   const origSpanU = Math.max(minSpanU, u1 - u0);
   const origSpanV = Math.max(minSpanV, v1 - v0);
+  const origMidU = (u0 + u1) * 0.5;
+  const origMidV = (v0 + v1) * 0.5;
+  const estColStep = safeCols > 1 ? origSpanU / (safeCols - 1) : 0.04;
+  const estRowStep = safeRows > 1 ? origSpanV / (safeRows - 1) : 0.025;
+
+  let allowWideShift = false;
 
   const scoreGrid = (
     candU0: number,
@@ -556,9 +640,21 @@ function refineGridBoundsFromGray(
     const spanU = candU1 - candU0;
     const spanV = candV1 - candV0;
     if (spanU < minSpanU || spanV < minSpanV) return -1;
-    if (spanU < origSpanU * 0.58 || spanU > origSpanU * 1.6) return -1;
-    if (spanV < origSpanV * 0.62 || spanV > origSpanV * 1.55) return -1;
+    if (spanU < origSpanU * 0.72 || spanU > origSpanU * 1.35) return -1;
+    if (spanV < origSpanV * 0.74 || spanV > origSpanV * 1.32) return -1;
     if (candU0 < 0.01 || candU1 > 0.99 || candV0 < 0.01 || candV1 > 0.99) return -1;
+
+    // Guard against hopping horizontally by a full column pitch (e.g. onto adjacent 0..9 label strip)
+    if (!allowWideShift) {
+      const candMidU = (candU0 + candU1) * 0.5;
+      const candMidV = (candV0 + candV1) * 0.5;
+      if (safeCols >= 2 && Math.abs(candMidU - origMidU) > Math.max(0.018, estColStep * 0.52)) {
+        return -1;
+      }
+      if (safeRows >= 4 && Math.abs(candMidV - origMidV) > Math.max(0.022, estRowStep * 0.65)) {
+        return -1;
+      }
+    }
 
     const cols = linspace(candU0, candU1, safeCols);
     const rows = linspace(candV0, candV1, safeRows);
@@ -566,6 +662,8 @@ function refineGridBoundsFromGray(
     let count = 0;
     let activeCols = 0;
     const rowHitCounts = new Int32Array(sampleRows.length);
+    const colHitThreshold = sampleRows.length >= 4 ? Math.max(2, Math.ceil(sampleRows.length * 0.4)) : 1;
+    const rowHitThreshold = sampleCols.length >= 2 ? Math.max(2, Math.ceil(sampleCols.length * 0.6)) : 1;
 
     for (let sColIdx = 0; sColIdx < sampleCols.length; sColIdx++) {
       const ci = sampleCols[sColIdx];
@@ -592,55 +690,95 @@ function refineGridBoundsFromGray(
           rowHitCounts[sRowIdx]++;
         }
       }
-      if (colHits > 0) activeCols++;
+      if (colHits >= colHitThreshold) activeCols++;
     }
 
     let activeRows = 0;
     for (let i = 0; i < rowHitCounts.length; i++) {
-      if (rowHitCounts[i] > 0) activeRows++;
+      if (rowHitCounts[i] >= rowHitThreshold) activeRows++;
     }
 
     const avg = count > 0 ? sum / count : 0;
     const colCoverage = activeCols / Math.max(1, sampleCols.length);
     const rowCoverage = activeRows / Math.max(1, sampleRows.length);
-    const edgeBonus =
-      (rowHitCounts[0] > 0 && rowHitCounts[rowHitCounts.length - 1] > 0 ? 1 : 0.45) *
-      (colCoverage >= 0.99 ? 1 : 0.5);
-    const coverageWeight = (0.35 + 0.65 * colCoverage) * (0.45 + 0.55 * rowCoverage) * edgeBonus;
+    const topOk = rowHitCounts[0] >= rowHitThreshold;
+    const botOk = rowHitCounts[rowHitCounts.length - 1] >= rowHitThreshold;
+    const edgeBonus = (topOk && botOk ? 1 : topOk || botOk ? 0.28 : 0.12) * (colCoverage >= 0.99 ? 1 : 0.35);
+    const coverageWeight = (0.2 + 0.8 * colCoverage) * (0.3 + 0.7 * rowCoverage) * edgeBonus;
     const priorDist =
       Math.abs(candU0 - u0) +
       Math.abs(candU1 - u1) +
       Math.abs(candV0 - v0) +
       Math.abs(candV1 - v1);
 
-    return avg * coverageWeight - priorDist * 14;
+    return avg * coverageWeight - priorDist * 18;
   };
 
   const baseScore = scoreGrid(u0, v0, u1, v1);
+
   let bestU0 = u0;
   let bestV0 = v0;
   let bestU1 = u1;
   let bestV1 = v1;
   let bestScore = baseScore;
 
-  // Step 1A: Coarse translation + span scale search so AI boxes with slight stretch or header offset lock cleanly
-  const estColStep = safeCols > 1 ? origSpanU / (safeCols - 1) : 0.04;
-  const estRowStep = safeRows > 1 ? origSpanV / (safeRows - 1) : 0.025;
-  const maxStepDu = safeCols >= 3 ? Math.min(0.042, Math.max(0.022, estColStep * 0.72)) : 0.048;
-  const maxStepDv = safeRows >= 4 ? Math.min(0.044, Math.max(0.022, estRowStep * 0.8)) : 0.045;
-  const midU = (u0 + u1) * 0.5;
-  const midV = (v0 + v1) * 0.5;
+  // Step 0: Always perform a fine local scale+translation search BEFORE allowing any wide shift
+  const localLimU = safeCols >= 2 ? Math.min(0.016, estColStep * 0.45) : 0.018;
+  const localLimV = safeRows >= 4 ? Math.min(0.016, estRowStep * 0.48) : 0.018;
+  const localStepU = Math.max(0.003, localLimU / 4);
+  const localStepV = Math.max(0.003, localLimV / 4);
+  for (const sU of [0.92, 1.0, 1.08]) {
+    const hU = origSpanU * 0.5 * sU;
+    for (const sV of [0.94, 1.0, 1.06]) {
+      const hV = origSpanV * 0.5 * sV;
+      for (let dv = -localLimV; dv <= localLimV + 1e-6; dv += localStepV) {
+        for (let du = -localLimU; du <= localLimU + 1e-6; du += localStepU) {
+          const s = scoreGrid(origMidU - hU + du, origMidV - hV + dv, origMidU + hU + du, origMidV + hV + dv);
+          if (s > bestScore) {
+            bestScore = s;
+            bestU0 = origMidU - hU + du;
+            bestV0 = origMidV - hV + dv;
+            bestU1 = origMidU + hU + du;
+            bestV1 = origMidV + hV + dv;
+          }
+        }
+      }
+    }
+  }
 
-  for (const sU of [0.88, 1.0, 1.12]) {
+  // Only allow wider column/row shift if even fine local search barely hit anything (< 4)
+  allowWideShift = bestScore < 4;
+
+  // Step 1A: Coarse translation + gentle span scale search
+  const maxStepDu = allowWideShift
+    ? safeCols >= 2
+      ? Math.min(0.045, estColStep * 0.85)
+      : 0.045
+    : safeCols >= 2
+      ? Math.min(0.022, estColStep * 0.46)
+      : 0.032;
+  const maxStepDv = allowWideShift
+    ? safeRows >= 4
+      ? Math.min(0.045, estRowStep * 0.9)
+      : 0.045
+    : safeRows >= 4
+      ? Math.min(0.022, estRowStep * 0.52)
+      : 0.032;
+  const midU = origMidU;
+  const midV = origMidV;
+
+  for (const sU of [0.9, 1.0, 1.1]) {
     const halfSpanU = origSpanU * 0.5 * sU;
     const baseU0s = midU - halfSpanU;
     const baseU1s = midU + halfSpanU;
-    for (const sV of [0.92, 1.0, 1.08]) {
+    for (const sV of [0.93, 1.0, 1.07]) {
       const halfSpanV = origSpanV * 0.5 * sV;
       const baseV0s = midV - halfSpanV;
       const baseV1s = midV + halfSpanV;
-      for (let dv = -maxStepDv; dv <= maxStepDv + 1e-6; dv += 0.006) {
-        for (let du = -maxStepDu; du <= maxStepDu + 1e-6; du += 0.006) {
+      const stepDu = Math.max(0.0035, maxStepDu / 5);
+      const stepDv = Math.max(0.0035, maxStepDv / 5);
+      for (let dv = -maxStepDv; dv <= maxStepDv + 1e-6; dv += stepDv) {
+        for (let du = -maxStepDu; du <= maxStepDu + 1e-6; du += stepDu) {
           const s = scoreGrid(baseU0s + du, baseV0s + dv, baseU1s + du, baseV1s + dv);
           if (s > bestScore) {
             bestScore = s;
@@ -654,13 +792,13 @@ function refineGridBoundsFromGray(
     }
   }
 
-  // Step 1B: Medium translation polish (±0.012 around Step 1A peak)
+  // Step 1B: Medium translation polish (±0.010 around Step 1A peak)
   const medU0 = bestU0;
   const medV0 = bestV0;
   const medU1 = bestU1;
   const medV1 = bestV1;
-  for (let dv = -0.012; dv <= 0.0121; dv += 0.002) {
-    for (let du = -0.012; du <= 0.0121; du += 0.002) {
+  for (let dv = -0.01; dv <= 0.0101; dv += 0.002) {
+    for (let du = -0.01; du <= 0.0101; du += 0.002) {
       const s = scoreGrid(medU0 + du, medV0 + dv, medU1 + du, medV1 + dv);
       if (s > bestScore) {
         bestScore = s;
@@ -672,14 +810,16 @@ function refineGridBoundsFromGray(
     }
   }
 
-  // Step 2: Independent left/right & top/bottom edge refinement (±0.024)
+  // Step 2: Independent left/right & top/bottom edge refinement (±0.018)
   const step2BaseU0 = bestU0;
   const step2BaseV0 = bestV0;
   const step2BaseU1 = bestU1;
   const step2BaseV1 = bestV1;
+  const edgeLimitU = Math.min(0.018, estColStep * 0.45);
+  const edgeLimitV = Math.min(0.02, estRowStep * 0.55);
 
-  for (let du0 = -0.024; du0 <= 0.0241; du0 += 0.003) {
-    for (let du1 = -0.024; du1 <= 0.0241; du1 += 0.003) {
+  for (let du0 = -edgeLimitU; du0 <= edgeLimitU + 1e-6; du0 += 0.0025) {
+    for (let du1 = -edgeLimitU; du1 <= edgeLimitU + 1e-6; du1 += 0.0025) {
       const s = scoreGrid(step2BaseU0 + du0, bestV0, step2BaseU1 + du1, bestV1);
       if (s > bestScore) {
         bestScore = s;
@@ -691,8 +831,8 @@ function refineGridBoundsFromGray(
 
   const refinedU0 = bestU0;
   const refinedU1 = bestU1;
-  for (let dv0 = -0.024; dv0 <= 0.0241; dv0 += 0.003) {
-    for (let dv1 = -0.024; dv1 <= 0.0241; dv1 += 0.003) {
+  for (let dv0 = -edgeLimitV; dv0 <= edgeLimitV + 1e-6; dv0 += 0.0025) {
+    for (let dv1 = -edgeLimitV; dv1 <= edgeLimitV + 1e-6; dv1 += 0.0025) {
       const s = scoreGrid(refinedU0, step2BaseV0 + dv0, refinedU1, step2BaseV1 + dv1);
       if (s > bestScore) {
         bestScore = s;
@@ -702,7 +842,7 @@ function refineGridBoundsFromGray(
     }
   }
 
-  // Step 3: Fine sub-pixel edge polish (±0.003 in 0.0008 increments)
+  // Step 3: Fine sub-pixel edge polish (±0.0032 in 0.0008 increments)
   const fineBaseU0 = bestU0;
   const fineBaseU1 = bestU1;
   const fineBaseV0 = bestV0;
@@ -731,39 +871,58 @@ function refineGridBoundsFromGray(
     }
   }
 
-  // Step 4: Local bubble radius estimation (0.85x..1.25x)
+  // Step 4: Local bubble radius estimation (0.85x..1.35x)
   let bestRu = ru;
   let bestRv = rv;
   let radiusScore = bestScore;
-  for (const rScale of [0.85, 1.0, 1.15, 1.25]) {
-    const s = scoreGrid(bestU0, bestV0, bestU1, bestV1, ru * rScale, rv * rScale);
-    if (s > radiusScore * 1.08) {
+  for (const rScale of [0.85, 1.0, 1.15, 1.3]) {
+    const candRu = Math.max(0.006, Math.min(0.019, ru * rScale));
+    const candRv = Math.max(0.0045, Math.min(0.015, rv * rScale));
+    const s = scoreGrid(bestU0, bestV0, bestU1, bestV1, candRu, candRv);
+    if (s > radiusScore * 1.07) {
       radiusScore = s;
-      bestRu = round4(ru * rScale);
-      bestRv = round4(rv * rScale);
+      bestRu = round4(candRu);
+      bestRv = round4(candRv);
     }
   }
 
-  const boundsGain = bestScore > baseScore * 1.04 + 0.8 || (baseScore < 14 && bestScore > 20);
+  const boundsGain = bestScore > baseScore * 1.03 + 0.6 || (baseScore < 10 && bestScore > 14);
   const lockedU0 = boundsGain ? bestU0 : u0;
   const lockedV0 = boundsGain ? bestV0 : v0;
   const lockedU1 = boundsGain ? bestU1 : u1;
   const lockedV1 = boundsGain ? bestV1 : v1;
 
-  // Step 5: Per-column (colCoordsU) and Per-row (rowCoordsV) individual snapping!
-  // Handles 5-question grouped spacing gaps & uneven Mã đề columns cleanly.
+  // Step 5: Per-column (colCoordsU) and Per-row (rowCoordsV) individual snapping with noise rejection
   const baseCols = linspace(lockedU0, lockedU1, safeCols);
   const baseRows = linspace(lockedV0, lockedV1, safeRows);
   const colStep = safeCols > 1 ? (lockedU1 - lockedU0) / (safeCols - 1) : 0.03;
   const rowStep = safeRows > 1 ? (lockedV1 - lockedV0) / (safeRows - 1) : 0.025;
 
-  const colSearch = Math.min(0.014, colStep * 0.34);
-  const rowSearch = Math.min(0.016, rowStep * 0.42);
+  const colSearch = Math.min(0.01, colStep * 0.28);
+  const rowSearch = Math.min(0.012, rowStep * 0.34);
 
   let colShiftSum = 0;
   const snappedColsRaw = baseCols.map((cu) => {
+    let baseAvg = 0;
+    for (const ri of sampleRows) {
+      baseAvg += measureHollowBubbleRingResponse(
+        gray,
+        width,
+        height,
+        offsetX,
+        offsetY,
+        innerW,
+        innerH,
+        cu,
+        baseRows[ri],
+        bestRu,
+        bestRv
+      );
+    }
+    baseAvg /= Math.max(1, sampleRows.length);
+
     let bestC = cu;
-    let bestRowAvg = -Infinity;
+    let bestRowAvg = baseAvg;
     for (let du = -colSearch; du <= colSearch + 1e-6; du += 0.0008) {
       const testU = cu + du;
       if (testU < 0.01 || testU > 0.99) continue;
@@ -783,9 +942,10 @@ function refineGridBoundsFromGray(
           bestRv
         );
       }
-      const avg = sum / Math.max(1, sampleRows.length) - Math.abs(du) * 140;
-      if (avg > bestRowAvg) {
-        bestRowAvg = avg;
+      const rawAvg = sum / Math.max(1, sampleRows.length);
+      const regAvg = rawAvg - Math.abs(du) * 180;
+      if (rawAvg >= 8 && regAvg > bestRowAvg + 0.8) {
+        bestRowAvg = regAvg;
         bestC = testU;
       }
     }
@@ -797,8 +957,26 @@ function refineGridBoundsFromGray(
 
   let rowShiftSum = 0;
   const snappedRowsRaw = baseRows.map((rvPos) => {
+    let baseAvg = 0;
+    for (let ci = 0; ci < snappedCols.length; ci++) {
+      baseAvg += measureHollowBubbleRingResponse(
+        gray,
+        width,
+        height,
+        offsetX,
+        offsetY,
+        innerW,
+        innerH,
+        snappedCols[ci],
+        rvPos,
+        bestRu,
+        bestRv
+      );
+    }
+    baseAvg /= Math.max(1, snappedCols.length);
+
     let bestR = rvPos;
-    let bestColAvg = -Infinity;
+    let bestColAvg = baseAvg;
     for (let dv = -rowSearch; dv <= rowSearch + 1e-6; dv += 0.0007) {
       const testV = rvPos + dv;
       if (testV < 0.01 || testV > 0.99) continue;
@@ -818,9 +996,10 @@ function refineGridBoundsFromGray(
           bestRv
         );
       }
-      const avg = sum / Math.max(1, snappedCols.length) - Math.abs(dv) * 120;
-      if (avg > bestColAvg) {
-        bestColAvg = avg;
+      const rawAvg = sum / Math.max(1, snappedCols.length);
+      const regAvg = rawAvg - Math.abs(dv) * 160;
+      if (rawAvg >= 8 && regAvg > bestColAvg + 0.8) {
+        bestColAvg = regAvg;
         bestR = testV;
       }
     }
@@ -829,14 +1008,8 @@ function refineGridBoundsFromGray(
   });
 
   const snappedRows = snapMonotonicCoords(snappedRowsRaw, bestRv * 1.25);
-  const colMaxDev = Math.max(
-    0,
-    ...snappedCols.map((c, idx) => Math.abs(c - baseCols[idx]))
-  );
-  const rowMaxDev = Math.max(
-    0,
-    ...snappedRows.map((r, idx) => Math.abs(r - baseRows[idx]))
-  );
+  const colMaxDev = Math.max(0, ...snappedCols.map((c, idx) => Math.abs(c - baseCols[idx])));
+  const rowMaxDev = Math.max(0, ...snappedRows.map((r, idx) => Math.abs(r - baseRows[idx])));
   const hasPerCol = safeCols >= 2 && colMaxDev >= 0.0008 && colShiftSum > 0.001;
   const hasPerRow = safeRows >= 3 && rowMaxDev >= 0.0008 && rowShiftSum > 0.0015;
 
@@ -1111,23 +1284,258 @@ export function refineSingleGridRegionFromGray(
   );
 }
 
+interface DetectedHollowCircle {
+  u: number;
+  v: number;
+  ru: number;
+  rv: number;
+  score: number;
+  innerMin: number;
+  innerMean: number;
+  passRays: number;
+  diagHits: number;
+}
+
 /**
- * Pure-TS Computer Vision layout auto-discovery from a warped blank answer sheet.
- * Extracts all hollow circular bubbles (ignoring solid dots, text, and boxes) and clusters them
- * into SBD, Exam Code, and Part I question-column blocks automatically even without AI.
+ * Extracts hollow circular bubbles across the warped sheet using BOTH:
+ *  1) A fast multi-scale 16-ray radial hollow-circle detector (works even inside table cells touching borders), and
+ *  2) An 8-connected stroke component pass (handles ovals & thin light-gray strokes).
  */
-export function inferTemplateGeometryFromWarpedGray(
+function extractHollowCirclesFromWarpedGray(
   gray: Uint8Array,
   width: number,
   height: number,
-  offsetX = 0,
-  offsetY = 0,
-  innerW = width,
-  innerH = height
-): TemplateGeometry | null {
-  if (width < 120 || height < 120) return null;
+  offsetX: number,
+  offsetY: number,
+  innerW: number,
+  innerH: number
+): DetectedHollowCircle[] {
+  const circles: DetectedHollowCircle[] = [];
 
-  // Build integral image to threshold local dark strokes reliably under any paper tint
+  // --- Pass 1: Fast multi-scale radial ring detector on ~450px normalized buffer ---
+  const targetDsW = Math.min(width, 460);
+  const dsScale = targetDsW / width;
+  const dw = Math.max(80, Math.round(width * dsScale));
+  const dh = Math.max(80, Math.round(height * dsScale));
+  const dgray = new Uint8Array(dw * dh);
+
+  if (dw === width && dh === height) {
+    dgray.set(gray);
+  } else {
+    const inv = 1 / dsScale;
+    for (let y = 0; y < dh; y++) {
+      const sy0 = Math.min(height - 1, Math.floor(y * inv));
+      const sy1 = Math.min(height - 1, Math.floor((y + 0.5) * inv));
+      const dstRow = y * dw;
+      for (let x = 0; x < dw; x++) {
+        const sx0 = Math.min(width - 1, Math.floor(x * inv));
+        const sx1 = Math.min(width - 1, Math.floor((x + 0.5) * inv));
+        dgray[dstRow + x] =
+          (gray[sy0 * width + sx0] +
+            gray[sy0 * width + sx1] +
+            gray[sy1 * width + sx0] +
+            gray[sy1 * width + sx1]) >>
+          2;
+      }
+    }
+  }
+
+  const dInnerW = innerW * dsScale;
+  const baseRadiiNorm = [0.0086, 0.0102, 0.012, 0.014, 0.0165];
+
+  const rTables = baseRadiiNorm
+    .map((ruNorm) => {
+      const rx = Math.max(3.2, ruNorm * dInnerW);
+      const ry = rx; // bubbles are geometrically circular in physical sheet pixels
+      const inOff: number[] = [];
+      for (let k = 0; k < 9; k++) {
+        const f = k === 0 ? 0 : 0.42;
+        inOff.push(Math.round(INNER_CORE_SIN[k] * ry * f) * dw + Math.round(INNER_CORE_COS[k] * rx * f));
+      }
+      const ringOffs: number[][] = [];
+      const outOffs: number[] = [];
+      for (let ray = 0; ray < RING_RAY_COUNT; ray++) {
+        const rayOffs: number[] = [];
+        for (const f of [0.86, 1.0, 1.14]) {
+          rayOffs.push(
+            Math.round(RING_RAY_SIN[ray] * ry * f) * dw + Math.round(RING_RAY_COS[ray] * rx * f)
+          );
+        }
+        ringOffs.push(rayOffs);
+        outOffs.push(
+          Math.round(RING_RAY_SIN[ray] * ry * 1.32) * dw + Math.round(RING_RAY_COS[ray] * rx * 1.32)
+        );
+      }
+      const card: number[] = [
+        Math.round(rx),
+        -Math.round(rx),
+        Math.round(ry) * dw,
+        -Math.round(ry) * dw,
+      ];
+      return { ruNorm, rx, inOff, ringOffs, outOffs, card };
+    })
+    .filter((t) => t.rx >= 3.2 && t.rx <= 14);
+
+  const pad = 11;
+  if (dw > pad * 2 + 4 && dh > pad * 2 + 4 && rTables.length > 0) {
+    const bestResp = new Float32Array(dw * dh);
+    const bestRadNorm = new Float32Array(dw * dh);
+
+    for (let y = pad; y < dh - pad; y++) {
+      for (let x = pad; x < dw - pad; x++) {
+        const idx = y * dw + x;
+        if (dgray[idx] < 95) continue;
+
+        let maxScore = 0;
+        let winRu = 0;
+
+        for (let ti = 0; ti < rTables.length; ti++) {
+          const t = rTables[ti];
+          let cardHits = 0;
+          if (dgray[idx + t.card[0]] < 230) cardHits++;
+          if (dgray[idx + t.card[1]] < 230) cardHits++;
+          if (dgray[idx + t.card[2]] < 230) cardHits++;
+          if (dgray[idx + t.card[3]] < 230) cardHits++;
+          if (cardHits < 1) continue;
+
+          let innerSum = 0;
+          let max1 = 0;
+          let max2 = 0;
+          for (let k = 0; k < 9; k++) {
+            const v = dgray[idx + t.inOff[k]];
+            innerSum += v;
+            if (v > max1) {
+              max2 = max1;
+              max1 = v;
+            } else if (v > max2) {
+              max2 = v;
+            }
+          }
+          const innerPaper = max2;
+          if (innerPaper < 155 || innerSum / 9 < 135) continue;
+
+          let passRays = 0;
+          let diagHits = 0;
+          let contrastSum = 0;
+          for (let ray = 0; ray < RING_RAY_COUNT; ray++) {
+            const ro = t.ringOffs[ray];
+            const rMin = Math.min(dgray[idx + ro[0]], dgray[idx + ro[1]], dgray[idx + ro[2]]);
+            const outVal = dgray[idx + t.outOffs[ray]];
+            const dIn = innerPaper - rMin;
+            const dOut = outVal - rMin;
+            if (dIn >= 13 && dOut >= 9) {
+              passRays++;
+              if ((ray & 3) === 2) diagHits++;
+              contrastSum += dIn * 0.6 + dOut * 0.4;
+            }
+          }
+
+          if (passRays >= 11 && diagHits >= 2) {
+            const sc = (contrastSum / RING_RAY_COUNT) * (passRays / RING_RAY_COUNT);
+            if (sc > maxScore) {
+              maxScore = sc;
+              winRu = t.ruNorm;
+            }
+          }
+        }
+
+        if (maxScore > 0) {
+          bestResp[idx] = maxScore;
+          bestRadNorm[idx] = winRu;
+        }
+      }
+    }
+
+    // NMS + full-res sub-pixel verification
+    const ratioAspect = innerW / Math.max(1, innerH);
+    for (let y = pad; y < dh - pad; y++) {
+      for (let x = pad; x < dw - pad; x++) {
+        const idx = y * dw + x;
+        const sc = bestResp[idx];
+        if (sc < 12) continue;
+
+        const ruApprox = bestRadNorm[idx];
+        const nmsRad = Math.max(4, Math.round(Math.max(ruApprox, 0.012) * dInnerW * 0.9));
+        let isMax = true;
+        for (let dy = -nmsRad; dy <= nmsRad && isMax; dy++) {
+          for (let dx = -nmsRad; dx <= nmsRad; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const ny = y + dy;
+            const nx = x + dx;
+            if (ny < 0 || nx < 0 || ny >= dh || nx >= dw) continue;
+            const nsc = bestResp[ny * dw + nx];
+            if (nsc > sc || (nsc === sc && (dy < 0 || (dy === 0 && dx < 0)))) {
+              isMax = false;
+              break;
+            }
+          }
+        }
+        if (!isMax) continue;
+
+        const baseFx = (x + 0.5) / dsScale;
+        const baseFy = (y + 0.5) / dsScale;
+        const baseU = (baseFx - offsetX) / innerW;
+        const baseV = (baseFy - offsetY) / innerH;
+        if (baseU < 0.02 || baseU > 0.985 || baseV < 0.02 || baseV > 0.985) continue;
+
+        // Refine center (±1.5px) and radius (0.92x..1.1x) at full warped resolution
+        let bestDet: HollowRingDetail = { score: 0, innerMin: 255, innerMean: 255, passRays: 0, diagHits: 0 };
+        let bestU = baseU;
+        let bestV = baseV;
+        let bestRu = ruApprox;
+        let bestRv = ruApprox * ratioAspect;
+
+        const shiftU = 1.5 / innerW;
+        const shiftV = 1.5 / innerH;
+        for (const rMul of [0.92, 1.0, 1.1]) {
+          const testRu = ruApprox * rMul;
+          const testRv = testRu * ratioAspect;
+          for (let oy = -1; oy <= 1; oy++) {
+            for (let ox = -1; ox <= 1; ox++) {
+              const tu = baseU + ox * shiftU;
+              const tv = baseV + oy * shiftV;
+              const det = measureHollowBubbleRingDetail(
+                gray,
+                width,
+                height,
+                offsetX,
+                offsetY,
+                innerW,
+                innerH,
+                tu,
+                tv,
+                testRu,
+                testRv
+              );
+              if (det.score > bestDet.score) {
+                bestDet = det;
+                bestU = tu;
+                bestV = tv;
+                bestRu = testRu;
+                bestRv = testRv;
+              }
+            }
+          }
+        }
+
+        if (bestDet.score >= 14 && bestDet.innerMean >= 168 && bestDet.diagHits >= 3) {
+          circles.push({
+            u: bestU,
+            v: bestV,
+            ru: bestRu,
+            rv: bestRv,
+            score: bestDet.score,
+            innerMin: bestDet.innerMin,
+            innerMean: bestDet.innerMean,
+            passRays: bestDet.passRays,
+            diagHits: bestDet.diagHits,
+          });
+        }
+      }
+    }
+  }
+
+  // --- Pass 2: 8-connected stroke components (captures synthetic/elliptical bubbles cleanly) ---
   const stride = width + 1;
   const integral = new Float64Array((width + 1) * (height + 1));
   for (let y = 0; y < height; y++) {
@@ -1159,25 +1567,16 @@ export function inferTemplateGeometryFromWarpedGray(
     const rowOff = y * width;
     for (let x = 0; x < width; x++) {
       const val = gray[rowOff + x];
-      if (val >= 205) continue;
+      if (val >= 220) continue;
       const lm = boxMean(x - halfWin, y - halfWin, x + halfWin, y + halfWin);
-      if (val < lm - 16) binary[rowOff + x] = 1;
+      if (val < lm - 11) binary[rowOff + x] = 1;
     }
   }
 
   const visited = new Uint8Array(width * height);
   const queue = new Int32Array(width * height);
-  const minDia = Math.max(6, Math.round(innerW * 0.011));
-  const maxDia = Math.max(14, Math.round(innerW * 0.036));
-
-  interface DetectedCircle {
-    u: number;
-    v: number;
-    ru: number;
-    rv: number;
-    score: number;
-  }
-  const circles: DetectedCircle[] = [];
+  const minDia = Math.max(6, Math.round(innerW * 0.012));
+  const maxDia = Math.max(16, Math.round(innerW * 0.04));
 
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
@@ -1200,21 +1599,21 @@ export function inferTemplateGeometryFromWarpedGray(
         if (cx > maxX) maxX = cx;
         if (cy < minY) minY = cy;
         if (cy > maxY) maxY = cy;
-        if (cx > 0 && binary[cur - 1] && !visited[cur - 1]) {
-          visited[cur - 1] = 1;
-          queue[qt++] = cur - 1;
-        }
-        if (cx + 1 < width && binary[cur + 1] && !visited[cur + 1]) {
-          visited[cur + 1] = 1;
-          queue[qt++] = cur + 1;
-        }
-        if (cy > 0 && binary[cur - width] && !visited[cur - width]) {
-          visited[cur - width] = 1;
-          queue[qt++] = cur - width;
-        }
-        if (cy + 1 < height && binary[cur + width] && !visited[cur + width]) {
-          visited[cur + width] = 1;
-          queue[qt++] = cur + width;
+
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = cy + dy;
+          if (ny < 0 || ny >= height) continue;
+          const nRow = ny * width;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = cx + dx;
+            if (nx < 0 || nx >= width) continue;
+            const ni = nRow + nx;
+            if (binary[ni] && !visited[ni]) {
+              visited[ni] = 1;
+              queue[qt++] = ni;
+            }
+          }
         }
       }
 
@@ -1230,7 +1629,7 @@ export function inferTemplateGeometryFromWarpedGray(
 
       const ru = (bw * 0.5) / innerW;
       const rv = (bh * 0.5) / innerH;
-      const score = measureHollowBubbleRingResponse(
+      const det = measureHollowBubbleRingDetail(
         gray,
         width,
         height,
@@ -1243,212 +1642,675 @@ export function inferTemplateGeometryFromWarpedGray(
         ru,
         rv
       );
-      if (score >= 18) {
-        circles.push({ u, v, ru, rv, score });
+      if (det.score >= 13 && det.innerMean >= 168 && det.diagHits >= 3) {
+        circles.push({
+          u,
+          v,
+          ru,
+          rv,
+          score: det.score,
+          innerMin: det.innerMin,
+          innerMean: det.innerMean,
+          passRays: det.passRays,
+          diagHits: det.diagHits,
+        });
       }
     }
   }
 
+  // --- Non-overlapping 2D NMS deduplication across Pass 1 & Pass 2 ---
+  circles.sort((a, b) => b.score - a.score);
+  const kept: DetectedHollowCircle[] = [];
+  for (let i = 0; i < circles.length; i++) {
+    const c = circles[i];
+    let overlap = false;
+    for (let j = 0; j < kept.length; j++) {
+      const k = kept[j];
+      const tolU = Math.max(0.013, Math.max(c.ru, k.ru) * 1.45);
+      const tolV = Math.max(0.01, Math.max(c.rv, k.rv) * 1.45);
+      if (Math.abs(c.u - k.u) < tolU && Math.abs(c.v - k.v) < tolV) {
+        overlap = true;
+        break;
+      }
+    }
+    if (!overlap) kept.push(c);
+  }
+
+  return kept;
+}
+
+/**
+ * Pure-TS Computer Vision layout auto-discovery from a warped blank answer sheet.
+ * Uses Row-Tuple -> 2D Rectangular Lattice Grid clustering so isolated text/headers never
+ * merge separate vertical bands or tear aligned multi-column blocks apart.
+ */
+export function inferTemplateGeometryFromWarpedGray(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  offsetX = 0,
+  offsetY = 0,
+  innerW = width,
+  innerH = height
+): TemplateGeometry | null {
+  if (width < 120 || height < 120) return null;
+
+  const circles = extractHollowCirclesFromWarpedGray(
+    gray,
+    width,
+    height,
+    offsetX,
+    offsetY,
+    innerW,
+    innerH
+  );
   if (circles.length < 24) return null;
 
-  // Compute median circle radius
   const ruList = circles.map((c) => c.ru).sort((a, b) => a - b);
   const rvList = circles.map((c) => c.rv).sort((a, b) => a - b);
-  const medRu = round4(Math.max(0.006, Math.min(0.016, ruList[Math.floor(ruList.length * 0.5)])));
-  const medRv = round4(Math.max(0.0045, Math.min(0.012, rvList[Math.floor(rvList.length * 0.5)])));
+  const medRu = round4(Math.max(0.006, Math.min(0.018, ruList[Math.floor(ruList.length * 0.5)])));
+  const medRv = round4(Math.max(0.0045, Math.min(0.014, rvList[Math.floor(rvList.length * 0.5)])));
 
-  const cluster1D = <T,>(
-    items: T[],
-    getVal: (t: T) => number,
-    tol: number
-  ): Array<{ center: number; items: T[] }> => {
-    const sorted = [...items].sort((a, b) => getVal(a) - getVal(b));
-    const clusters: Array<{ center: number; items: T[] }> = [];
-    for (const item of sorted) {
-      const val = getVal(item);
-      const last = clusters[clusters.length - 1];
-      if (last && Math.abs(val - last.center) <= tol) {
-        last.items.push(item);
-        last.center = last.items.reduce((s, x) => s + getVal(x), 0) / last.items.length;
-      } else {
-        clusters.push({ center: val, items: [item] });
-      }
-    }
-    return clusters;
-  };
-
-  // --- 1. Detect Part I Blocks (aligned columns of hollow circles below header) ---
-  const lowerCircles = circles.filter((c) => c.v >= 0.28);
-  const lowerColClusters = cluster1D(lowerCircles, (c) => c.u, Math.max(0.009, medRu * 1.1)).filter(
-    (cl) => cl.items.length >= 4
-  );
-
-  // Split lower columns into contiguous blocks where consecutive columns belong together
-  const colGroups: Array<typeof lowerColClusters> = [];
-  for (const col of lowerColClusters) {
-    const lastGroup = colGroups[colGroups.length - 1];
-    if (!lastGroup) {
-      colGroups.push([col]);
-      continue;
-    }
-    const prevCol = lastGroup[lastGroup.length - 1];
-    const gap = col.center - prevCol.center;
-    if (gap <= 0.092) {
-      lastGroup.push(col);
+  // --- 1. Group circles into horizontal row-bands (fixed-seed tolerance avoids cluster drift) ---
+  const rowTolV = Math.max(0.007, medRv * 1.12);
+  const sortedByV = [...circles].sort((a, b) => a.v - b.v || a.u - b.u);
+  const rowBands: Array<{ v: number; circles: DetectedHollowCircle[] }> = [];
+  for (const c of sortedByV) {
+    const last = rowBands[rowBands.length - 1];
+    if (last && Math.abs(c.v - last.v) <= rowTolV) {
+      last.circles.push(c);
+      last.v = last.circles.reduce((s, x) => s + x.v, 0) / last.circles.length;
     } else {
-      colGroups.push([col]);
+      rowBands.push({ v: c.v, circles: [c] });
     }
   }
 
-  // Normalize column groups to 4-option blocks
-  const p1BlocksRaw: Array<{
-    u0: number;
-    u1: number;
-    v0: number;
-    v1: number;
-    questionCount: number;
+  // --- 2. Split each row band into regular-pitch horizontal tuples (separates SBD/Mã đề/Blocks!) ---
+  interface HorizontalTuple {
+    v: number;
+    cols: number;
     colCoordsU: number[];
-    rowCoordsV: number[];
+    circles: DetectedHollowCircle[];
+  }
+
+  const tuples: HorizontalTuple[] = [];
+  const pushCleanTuple = (seq: DetectedHollowCircle[]) => {
+    if (seq.length < 2) return;
+    // Check if the leftmost circle is an isolated (0)..(9) or question-number label with wider gap or dark inner
+    let startIdx = 0;
+    if (seq.length >= 3) {
+      const gaps: number[] = [];
+      for (let i = 1; i < seq.length; i++) gaps.push(seq[i].u - seq[i - 1].u);
+      const medGap = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length * 0.5)];
+      if (
+        gaps[0] > medGap * 1.24 ||
+        (seq[0].innerMean < seq[1].innerMean - 28 && gaps[0] > medGap * 1.12)
+      ) {
+        startIdx = 1;
+      }
+    }
+    const clean = seq.slice(startIdx);
+    if (clean.length < 2) return;
+    const avgV = clean.reduce((s, x) => s + x.v, 0) / clean.length;
+    tuples.push({
+      v: avgV,
+      cols: clean.length,
+      colCoordsU: clean.map((c) => c.u),
+      circles: clean,
+    });
+  };
+
+  for (const band of rowBands) {
+    if (band.circles.length < 2) continue;
+    const rowSorted = [...band.circles].sort((a, b) => a.u - b.u);
+    // Deduplicate vertically overlapping circles inside same row band
+    const rowCircles: DetectedHollowCircle[] = [];
+    for (const c of rowSorted) {
+      const prev = rowCircles[rowCircles.length - 1];
+      if (prev && c.u - prev.u < Math.max(0.012, medRu * 1.25)) {
+        if (c.score > prev.score) rowCircles[rowCircles.length - 1] = c;
+      } else {
+        rowCircles.push(c);
+      }
+    }
+    if (rowCircles.length < 2) continue;
+
+    let curSeq: DetectedHollowCircle[] = [rowCircles[0]];
+    for (let i = 1; i < rowCircles.length; i++) {
+      const c = rowCircles[i];
+      const prev = curSeq[curSeq.length - 1];
+      const gap = c.u - prev.u;
+      let split = gap > 0.082 || gap < 0.013;
+
+      if (!split && curSeq.length >= 2) {
+        const gaps: number[] = [];
+        for (let g = 1; g < curSeq.length; g++) gaps.push(curSeq[g].u - curSeq[g - 1].u);
+        const refGap = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length * 0.5)];
+        if (gap > refGap * 1.35 || gap < refGap * 0.65) {
+          split = true;
+        }
+      } else if (!split && curSeq.length === 1 && i + 1 < rowCircles.length) {
+        const nextGap = rowCircles[i + 1].u - c.u;
+        if (gap > nextGap * 1.28 && nextGap >= 0.013 && nextGap <= 0.082) {
+          // curSeq[0] sits too far left to belong to the upcoming uniform block
+          curSeq = [c];
+          continue;
+        }
+      }
+
+      if (split) {
+        pushCleanTuple(curSeq);
+        curSeq = [c];
+      } else {
+        curSeq.push(c);
+      }
+    }
+    pushCleanTuple(curSeq);
+  }
+
+  if (tuples.length < 4) return null;
+
+  // --- 3. Cluster tuples into canonical column signatures (cols + aligned colCoordsU) ---
+  interface ColumnSignature {
+    cols: number;
+    colCoordsU: number[];
+    rowMatches: Array<{ v: number; circles: DetectedHollowCircle[] }>;
+  }
+
+  const signatures: Array<{
+    cols: number;
+    sumU: number[];
+    count: number;
+    rowV: number[];
   }> = [];
 
-  for (const grp of colGroups) {
-    // Split multiples of 4 if two blocks sit unusually close together
-    const chunkSize = grp.length >= 8 && grp.length % 4 === 0 ? 4 : grp.length;
-    for (let i = 0; i < grp.length; i += chunkSize) {
-      const sub = grp.slice(i, i + chunkSize);
-      if (sub.length !== 4) continue;
-      const allPts = sub.flatMap((c) => c.items);
-      const rowClusters = cluster1D(allPts, (c) => c.v, Math.max(0.008, medRv * 1.15)).filter(
-        (rc) => rc.items.length >= 3
-      );
-      if (rowClusters.length < 4) continue;
-      const colCoordsU = sub.map((c) => round4(c.center));
-      const rowCoordsV = rowClusters.map((r) => round4(r.center));
-      p1BlocksRaw.push({
-        u0: colCoordsU[0],
-        u1: colCoordsU[colCoordsU.length - 1],
-        v0: rowCoordsV[0],
-        v1: rowCoordsV[rowCoordsV.length - 1],
-        questionCount: rowCoordsV.length,
-        colCoordsU,
-        rowCoordsV,
+  for (const t of tuples) {
+    const colSpanTol = Math.max(0.012, medRu * 1.25);
+    let matchedSig = signatures.find((sig) => {
+      if (sig.cols !== t.cols) return false;
+      for (let k = 0; k < sig.cols; k++) {
+        if (Math.abs(t.colCoordsU[k] - sig.sumU[k] / sig.count) > colSpanTol) return false;
+      }
+      return true;
+    });
+
+    if (matchedSig) {
+      matchedSig.count++;
+      for (let k = 0; k < t.cols; k++) matchedSig.sumU[k] += t.colCoordsU[k];
+      matchedSig.rowV.push(t.v);
+    } else {
+      signatures.push({
+        cols: t.cols,
+        sumU: [...t.colCoordsU],
+        count: 1,
+        rowV: [t.v],
       });
     }
   }
 
-  if (p1BlocksRaw.length === 0) return null;
+  // Keep strong column signatures (>= 4 matching full rows) and expand 8/12-col Part I pairs if applicable
+  const strongSigs: ColumnSignature[] = [];
+  for (const s of signatures) {
+    if (s.count < 4) continue;
+    const coordsU = s.sumU.map((x) => x / s.count);
+    const minRowV = Math.min(...s.rowV);
+    // Only split 8+ multi-block signatures into 4-col blocks when NOT an upper 10-row SBD digit grid
+    if (s.cols >= 8 && s.cols % 4 === 0 && !(s.rowV.length === 10 && minRowV < 0.35)) {
+      for (let k = 0; k < s.cols; k += 4) {
+        strongSigs.push({
+          cols: 4,
+          colCoordsU: coordsU.slice(k, k + 4),
+          rowMatches: [],
+        });
+      }
+    } else {
+      strongSigs.push({
+        cols: s.cols,
+        colCoordsU: coordsU,
+        rowMatches: [],
+      });
+    }
+  }
+
+  if (strongSigs.length === 0) return null;
+
+  // Assign each row band's matching circles to each column signature (tolerates 1 filled/missed bubble per row!)
+  const colAssignTol = Math.max(0.012, medRu * 1.25);
+  for (const sig of strongSigs) {
+    const minColsPresent =
+      sig.cols >= 4 ? Math.max(3, Math.ceil(sig.cols * 0.65)) : sig.cols === 3 ? 2 : sig.cols;
+    for (const band of rowBands) {
+      const matched: DetectedHollowCircle[] = [];
+      for (const targetU of sig.colCoordsU) {
+        let bestC: DetectedHollowCircle | null = null;
+        let bestDist = colAssignTol;
+        for (const c of band.circles) {
+          const d = Math.abs(c.u - targetU);
+          if (d <= bestDist) {
+            bestDist = d;
+            bestC = c;
+          }
+        }
+        if (bestC) matched.push(bestC);
+      }
+      if (matched.length >= minColsPresent) {
+        const rowV = matched.reduce((s, x) => s + x.v, 0) / matched.length;
+        sig.rowMatches.push({ v: rowV, circles: matched });
+      }
+    }
+  }
+
+  // --- 4. Split each signature vertically into separate band blocks (e.g. Form_40 upper vs lower!) ---
+  interface GridBlock2D {
+    u0: number;
+    u1: number;
+    v0: number;
+    v1: number;
+    cols: number;
+    rows: number;
+    rowStep: number;
+    colStep: number;
+    radiusU: number;
+    radiusV: number;
+    colCoordsU: number[];
+    rowCoordsV: number[];
+    avgInnerMin: number;
+    avgScore: number;
+    avgPassRays: number;
+    occupancy: number;
+  }
+
+  const blocks2D: GridBlock2D[] = [];
+
+  for (const sig of strongSigs) {
+    if (sig.rowMatches.length < 4) continue;
+    const rowsSorted = [...sig.rowMatches].sort((a, b) => a.v - b.v);
+    // Deduplicate accidental near-coincident row bands
+    const cleanBandRows: typeof rowsSorted = [];
+    for (const r of rowsSorted) {
+      const prev = cleanBandRows[cleanBandRows.length - 1];
+      if (prev && r.v - prev.v < Math.max(0.011, medRv * 1.2)) {
+        if (r.circles.length > prev.circles.length) cleanBandRows[cleanBandRows.length - 1] = r;
+      } else {
+        cleanBandRows.push(r);
+      }
+    }
+    if (cleanBandRows.length < 4) continue;
+
+    const denseGaps: number[] = [];
+    for (let i = 1; i < cleanBandRows.length; i++) {
+      const g = cleanBandRows[i].v - cleanBandRows[i - 1].v;
+      if (g >= 0.012 && g <= 0.048) denseGaps.push(g);
+    }
+    denseGaps.sort((a, b) => a - b);
+    const localStep = denseGaps.length > 0 ? denseGaps[Math.floor(denseGaps.length * 0.35)] : 0.026;
+    const splitThresh = Math.max(0.044, localStep * 1.75);
+
+    const verticalSegments: Array<typeof cleanBandRows> = [[cleanBandRows[0]]];
+    for (let i = 1; i < cleanBandRows.length; i++) {
+      const gap = cleanBandRows[i].v - cleanBandRows[i - 1].v;
+      if (gap > splitThresh) {
+        verticalSegments.push([cleanBandRows[i]]);
+      } else {
+        verticalSegments[verticalSegments.length - 1].push(cleanBandRows[i]);
+      }
+    }
+
+    for (const seg of verticalSegments) {
+      if (seg.length < 4) continue;
+
+      // Trim header row / write-in square box rows cleanly
+      let trimmed = seg;
+      if (trimmed.length >= 5) {
+        const rowInnerMin = (row: (typeof seg)[number]) =>
+          row.circles.reduce((a, x) => a + x.innerMin, 0) / row.circles.length;
+        const rowPass = (row: (typeof seg)[number]) =>
+          row.circles.reduce((a, x) => a + x.passRays, 0) / row.circles.length;
+        const rowScore = (row: (typeof seg)[number]) =>
+          row.circles.reduce((a, x) => a + x.score, 0) / row.circles.length;
+
+        // Case A: Upper non-4-col digit grid with extra top header/write-in box rows (e.g. Form_50 SBD 11..13 -> best 10 rows)
+        if (sig.cols !== 4 && trimmed.length >= 11 && trimmed.length <= 13 && trimmed[0].v < 0.25) {
+          let bestStart = 0;
+          let bestWinScore = -Infinity;
+          for (let s = 0; s <= trimmed.length - 10; s++) {
+            let ws = 0;
+            for (let r = 0; r < 10; r++) {
+              const row = trimmed[s + r];
+              const pr = rowPass(row);
+              const im = rowInnerMin(row);
+              const sc = rowScore(row);
+              ws += sc + (pr >= 14.2 ? 35 : pr >= 13.5 ? 10 : -45) - (im < 130 ? 60 : 0);
+            }
+            // Mildly favor bottom-aligned 10 rows since header & write-in box sit ABOVE 0..9 bubbles
+            ws += s * 4;
+            if (ws > bestWinScore) {
+              bestWinScore = ws;
+              bestStart = s;
+            }
+          }
+          trimmed = trimmed.slice(bestStart, bestStart + 10);
+        } else {
+          // Case B: Printed (A)(B)(C)(D) header row (dark glyph innerMin or wider gap)
+          const r0Min = rowInnerMin(trimmed[0]);
+          const restMin =
+            trimmed.slice(1).reduce((s, r) => s + rowInnerMin(r), 0) / (trimmed.length - 1);
+          if (r0Min < 160 && restMin > 210) {
+            trimmed = trimmed.slice(1);
+          } else if (
+            trimmed.length === 11 ||
+            trimmed.length === 16 ||
+            trimmed.length === 21 ||
+            trimmed.length === 26
+          ) {
+            const rGaps: number[] = [];
+            for (let i = 1; i < trimmed.length; i++) rGaps.push(trimmed[i].v - trimmed[i - 1].v);
+            const medGap = [...rGaps].sort((a, b) => a - b)[Math.floor(rGaps.length * 0.5)];
+            const r0Pass = rowPass(trimmed[0]);
+            const restPass =
+              trimmed.slice(1).reduce((s, r) => s + rowPass(r), 0) / (trimmed.length - 1);
+            if (rGaps[0] > medGap * 1.14 || r0Pass < restPass - 1.2) {
+              trimmed = trimmed.slice(1);
+            }
+          }
+        }
+      }
+
+      if (trimmed.length < 4) continue;
+
+      const allPts = trimmed.flatMap((r) => r.circles);
+
+      // Verify per-column occupancy inside THIS segment (drops phantom columns or sparse question-label cols)
+      const colBuckets = sig.colCoordsU.map((targetU) =>
+        allPts.filter((p) => Math.abs(p.u - targetU) <= colAssignTol)
+      );
+      const minOcc = Math.max(2, Math.ceil(trimmed.length * 0.55));
+      let activeColIndices = colBuckets
+        .map((pts, idx) => ({ idx, count: pts.length }))
+        .filter((x) => x.count >= minOcc)
+        .map((x) => x.idx);
+
+      // Trim leading column if it is a much sparser or darker question-number/digit-label strip
+      if (activeColIndices.length >= 3) {
+        const c0Pts = colBuckets[activeColIndices[0]];
+        const c1Pts = colBuckets[activeColIndices[1]];
+        const c0Min = c0Pts.reduce((s, p) => s + p.innerMin, 0) / Math.max(1, c0Pts.length);
+        const c1Min = c1Pts.reduce((s, p) => s + p.innerMin, 0) / Math.max(1, c1Pts.length);
+        if (c0Pts.length < c1Pts.length * 0.72 || (c0Min < 145 && c1Min > 210)) {
+          activeColIndices = activeColIndices.slice(1);
+        }
+      }
+
+      if (activeColIndices.length < 2) continue;
+
+      const activePts = activeColIndices.flatMap((ci) => colBuckets[ci]);
+      const localRuSorted = activePts.map((p) => p.ru).sort((a, b) => a - b);
+      const localRvSorted = activePts.map((p) => p.rv).sort((a, b) => a - b);
+      const bRu = round4(
+        Math.max(0.006, Math.min(0.018, localRuSorted[Math.floor(localRuSorted.length * 0.5)]))
+      );
+      const bRv = round4(
+        Math.max(0.0045, Math.min(0.014, localRvSorted[Math.floor(localRvSorted.length * 0.5)]))
+      );
+
+      const colCoordsU = activeColIndices.map((ci) => {
+        const pts = colBuckets[ci];
+        return round4(pts.reduce((s, p) => s + p.u, 0) / pts.length);
+      });
+      const rowCoordsV = trimmed.map((r) => round4(r.v));
+      const u0 = colCoordsU[0];
+      const u1 = colCoordsU[colCoordsU.length - 1];
+      const v0 = rowCoordsV[0];
+      const v1 = rowCoordsV[rowCoordsV.length - 1];
+      const avgInnerMin =
+        activePts.reduce((s, x) => s + x.innerMin, 0) / Math.max(1, activePts.length);
+      const avgScore = activePts.reduce((s, x) => s + x.score, 0) / Math.max(1, activePts.length);
+      const avgPassRays =
+        activePts.reduce((s, x) => s + x.passRays, 0) / Math.max(1, activePts.length);
+      const occupancy = activePts.length / (colCoordsU.length * rowCoordsV.length);
+
+      if (occupancy < 0.72) continue;
+
+      blocks2D.push({
+        u0,
+        u1,
+        v0,
+        v1,
+        cols: colCoordsU.length,
+        rows: rowCoordsV.length,
+        rowStep: (v1 - v0) / Math.max(1, rowCoordsV.length - 1),
+        colStep: (u1 - u0) / Math.max(1, colCoordsU.length - 1),
+        radiusU: bRu,
+        radiusV: bRv,
+        colCoordsU,
+        rowCoordsV,
+        avgInnerMin,
+        avgScore,
+        avgPassRays,
+        occupancy,
+      });
+    }
+  }
+
+  if (blocks2D.length === 0) return null;
+
+  // --- 5. Non-overlapping 2D Block NMS (eliminates column-subset ghosts like 3x25 inside 4x25 or 4x10 inside 6x10 SBD!) ---
+  const rankBlock = (b: GridBlock2D): number => {
+    const isUniformCols = (() => {
+      if (b.colCoordsU.length < 3) return true;
+      const gaps: number[] = [];
+      for (let i = 1; i < b.colCoordsU.length; i++) {
+        gaps.push(b.colCoordsU[i] - b.colCoordsU[i - 1]);
+      }
+      const minG = Math.min(...gaps);
+      const maxG = Math.max(...gaps);
+      return minG > 0.01 && maxG / minG <= 1.26;
+    })();
+    const typeBonus =
+      b.rows === 10 && b.cols >= 5 && b.v0 < 0.48 && isUniformCols && b.occupancy >= 0.8
+        ? 480
+        : b.cols === 4 && b.rows >= 5
+          ? 400
+          : b.rows === 10 && b.cols >= 2 && b.cols <= 3 && b.v0 < 0.48
+            ? 320
+            : 100;
+    return typeBonus + b.cols * b.rows * b.occupancy + b.avgPassRays * 4;
+  };
+
+  const rankedBlocks = [...blocks2D].sort((a, b) => rankBlock(b) - rankBlock(a));
+  const cleanBlocks2D: GridBlock2D[] = [];
+  for (const cand of rankedBlocks) {
+    const overlapsExisting = cleanBlocks2D.some((kept) => {
+      const ovU = Math.min(cand.u1, kept.u1) - Math.max(cand.u0, kept.u0);
+      const ovV = Math.min(cand.v1, kept.v1) - Math.max(cand.v0, kept.v0);
+      if (ovU < -0.005 || ovV < 0.025) return false;
+      // Same horizontal columns & vertical span overlap
+      let sharedCols = 0;
+      for (const cu of cand.colCoordsU) {
+        if (kept.colCoordsU.some((ku) => Math.abs(cu - ku) <= Math.max(0.014, cand.radiusU * 1.3))) {
+          sharedCols++;
+        }
+      }
+      return sharedCols >= 2;
+    });
+    if (!overlapsExisting) {
+      cleanBlocks2D.push(cand);
+    }
+  }
+
+  // --- 6. Classify clean 2D blocks into SBD, Mã đề, and Part I blocks ---
+  const fourColBlocks = cleanBlocks2D.filter((b) => b.cols === 4 && b.rows >= 5);
+  const nonFourUpperDigitBlocks = cleanBlocks2D.filter(
+    (b) => b.cols !== 4 && (b.rows === 10 || b.rows === 9) && b.v0 < 0.48
+  );
+
+  let sbdBlock: GridBlock2D | undefined;
+  let examCodeBlock: GridBlock2D | undefined;
+
+  // Identify SBD (>=5 cols, ~10 rows, upper half)
+  const sbdCandidates = nonFourUpperDigitBlocks.filter((b) => b.cols >= 5);
+  if (sbdCandidates.length > 0) {
+    sbdCandidates.sort((a, b) => (b.rows === 10 ? 1 : 0) - (a.rows === 10 ? 1 : 0) || b.cols - a.cols || a.u0 - b.u0);
+    sbdBlock = sbdCandidates[0];
+  }
+
+  // Identify Mã đề (2..3 cols, ~10 rows, upper half)
+  const codeCandidates23 = nonFourUpperDigitBlocks.filter(
+    (b) => b !== sbdBlock && b.cols >= 2 && b.cols <= 3
+  );
+  if (codeCandidates23.length > 0) {
+    codeCandidates23.sort((a, b) => (b.rows === 10 ? 1 : 0) - (a.rows === 10 ? 1 : 0) || b.u1 - a.u1);
+    examCodeBlock = codeCandidates23[0];
+  }
+
+  // If ExamCode/SBD got 9 rows due to 1 noisy row while peer has 10 rows at same [v0, v1], align 10 rows cleanly!
+  if (sbdBlock && sbdBlock.rows === 10 && examCodeBlock && examCodeBlock.rows === 9) {
+    if (Math.abs(examCodeBlock.v0 - sbdBlock.v0) <= 0.035 && examCodeBlock.v1 < sbdBlock.v1 - 0.012) {
+      examCodeBlock = {
+        ...examCodeBlock,
+        rows: 10,
+        v0: sbdBlock.v0,
+        v1: sbdBlock.v1,
+        rowCoordsV: [...sbdBlock.rowCoordsV],
+      };
+    }
+  } else if (examCodeBlock && examCodeBlock.rows === 9) {
+    examCodeBlock = {
+      ...examCodeBlock,
+      rows: 10,
+      v1: round4(examCodeBlock.v1 + examCodeBlock.rowStep),
+      rowCoordsV: [...examCodeBlock.rowCoordsV, round4(examCodeBlock.v1 + examCodeBlock.rowStep)],
+    };
+  }
+
+  // Handle 4-col 10-row upper block ambiguity (e.g. CV 1239 4-col Exam Code vs Form_40 4-col Q1-10!)
+  const p1BlocksChosen: GridBlock2D[] = [];
+  for (const b of fourColBlocks) {
+    const isUpperRightTenRows = b.rows === 10 && b.v0 < 0.35 && b.u0 > 0.72;
+    const hasPeerP1BelowSameU = fourColBlocks.some(
+      (other) =>
+        other !== b &&
+        other.v0 > b.v1 - 0.02 &&
+        Math.abs(other.u0 - b.u0) < 0.03 &&
+        Math.abs(other.u1 - b.u1) < 0.03
+    );
+    const hasLowerP1Only =
+      fourColBlocks.filter((other) => other !== b && other.v0 >= b.v1 - 0.01).length >= 2 &&
+      !hasPeerP1BelowSameU;
+
+    if (!examCodeBlock && sbdBlock && isUpperRightTenRows && hasLowerP1Only && Math.abs(b.v0 - sbdBlock.v0) < 0.04) {
+      examCodeBlock = b;
+    } else {
+      p1BlocksChosen.push(b);
+    }
+  }
+
+  // Fallback if SBD has 4 columns and isn't Part I
+  if (!sbdBlock && nonFourUpperDigitBlocks.length > 0) {
+    const leftDigit = nonFourUpperDigitBlocks.find((b) => b !== examCodeBlock && b.cols >= 3);
+    if (leftDigit) sbdBlock = leftDigit;
+  }
+
+  if (p1BlocksChosen.length === 0) return null;
+
+  // Group Part I blocks by horizontal row-bands (top band left-to-right, then bottom band left-to-right)
+  const p1Bands: Array<{ avgV0: number; blocks: GridBlock2D[] }> = [];
+  const sortedP1 = [...p1BlocksChosen].sort((a, b) => a.v0 - b.v0 || a.u0 - b.u0);
+  for (const blk of sortedP1) {
+    const matchBand = p1Bands.find(
+      (band) =>
+        Math.max(band.blocks[0].v0, blk.v0) <=
+        Math.min(band.blocks[0].v1, blk.v1) - 0.025
+    );
+    if (matchBand) {
+      matchBand.blocks.push(blk);
+      matchBand.avgV0 =
+        matchBand.blocks.reduce((s, x) => s + x.v0, 0) / matchBand.blocks.length;
+    } else {
+      p1Bands.push({ avgV0: blk.v0, blocks: [blk] });
+    }
+  }
+  p1Bands.sort((a, b) => a.avgV0 - b.avgV0);
+
+  // If a Part I band has mixed 25-row and 26-row blocks where row 0 of the 26-row block is an (A)(B)(C)(D) header, trim it!
+  for (const band of p1Bands) {
+    if (band.blocks.length >= 2) {
+      const minRows = Math.min(...band.blocks.map((x) => x.rows));
+      const peerMatch = band.blocks.find((x) => x.rows === minRows);
+      if (peerMatch) {
+        band.blocks = band.blocks.map((blk) => {
+          if (
+            blk.rows === minRows + 1 &&
+            blk.rowCoordsV.length >= 2 &&
+            Math.abs(blk.rowCoordsV[1] - peerMatch.v0) <= 0.012 &&
+            Math.abs(blk.v1 - peerMatch.v1) <= 0.012
+          ) {
+            const nextRows = blk.rowCoordsV.slice(1);
+            return {
+              ...blk,
+              rows: minRows,
+              v0: nextRows[0],
+              rowCoordsV: nextRows,
+            };
+          }
+          return blk;
+        });
+      }
+    }
+  }
+
+  const orderedP1 = p1Bands.flatMap((band) =>
+    [...band.blocks].sort((a, b) => a.u0 - b.u0)
+  );
 
   let nextQ = 1;
-  const part1Blocks = p1BlocksRaw.map((b) => {
+  const part1Blocks = orderedP1.map((b) => {
     const blk = {
       u0: b.u0,
       u1: b.u1,
       v0: b.v0,
       v1: b.v1,
       startQuestion: nextQ,
-      questionCount: b.questionCount,
+      questionCount: b.rows,
       optionsCount: 4,
-      radiusU: medRu,
-      radiusV: medRv,
+      radiusU: b.radiusU,
+      radiusV: b.radiusV,
       colCoordsU: b.colCoordsU,
       rowCoordsV: b.rowCoordsV,
     };
-    nextQ += b.questionCount;
+    nextQ += b.rows;
     return blk;
   });
 
-  // --- 2. Detect SBD & Mã đề digit grids (10-row clusters in upper zone) ---
-  const minP1Top = Math.min(...part1Blocks.map((b) => b.v0));
-  const upperCutoff = Math.min(0.36, minP1Top - 0.015);
-  const upperCircles = circles.filter((c) => c.v < upperCutoff);
-  const upperCols = cluster1D(upperCircles, (c) => c.u, Math.max(0.007, medRu * 0.95)).filter(
-    (cl) => cl.items.length >= 8
-  );
-
-  // Separate printed 1-column label strips from true multi-column digit grids using spacing consistency
-  const digitGroups: Array<typeof upperCols> = [];
-  for (let idx = 0; idx < upperCols.length; idx++) {
-    const col = upperCols[idx];
-    const curGroup = digitGroups[digitGroups.length - 1];
-    if (!curGroup) {
-      digitGroups.push([col]);
-      continue;
-    }
-    const prevCol = curGroup[curGroup.length - 1];
-    const gap = col.center - prevCol.center;
-    if (gap <= 0.045) {
-      // Check if previous group already has >= 2 cols with tight internal spacing and new gap is noticeably wider (e.g. label column gap)
-      if (curGroup.length >= 2) {
-        const internalGaps: number[] = [];
-        for (let g = 1; g < curGroup.length; g++) {
-          internalGaps.push(curGroup[g].center - curGroup[g - 1].center);
-        }
-        const avgInt = internalGaps.reduce((s, x) => s + x, 0) / internalGaps.length;
-        if (gap > avgInt * 1.24) {
-          digitGroups.push([col]);
-          continue;
-        }
-      } else {
-        // Group currently has 1 col (potential 0..9 label column!): check lookahead gap to next col
-        const nextCol = upperCols[idx + 1];
-        if (nextCol) {
-          const nextGap = nextCol.center - col.center;
-          if (gap > nextGap * 1.22) {
-            // Drop single isolated label col and start fresh at `col`
-            digitGroups[digitGroups.length - 1] = [col];
-            continue;
-          }
-        }
+  const sbdRegion = sbdBlock
+    ? {
+        u0: sbdBlock.u0,
+        u1: sbdBlock.u1,
+        v0: sbdBlock.v0,
+        v1: sbdBlock.v1,
+        columns: sbdBlock.cols,
+        rows: 10,
+        radiusU: sbdBlock.radiusU,
+        radiusV: sbdBlock.radiusV,
+        colCoordsU: sbdBlock.colCoordsU,
+        rowCoordsV: sbdBlock.rowCoordsV,
       }
-      curGroup.push(col);
-    } else {
-      digitGroups.push([col]);
-    }
-  }
+    : undefined;
 
-  const validDigitGrids = digitGroups
-    .filter((g) => g.length >= 2 && g.length <= 10)
-    .map((g) => {
-      const pts = g.flatMap((c) => c.items);
-      const rClusters = cluster1D(pts, (c) => c.v, Math.max(0.006, medRv * 1.1)).filter(
-        (rc) => rc.items.length >= Math.max(2, Math.floor(g.length * 0.5))
-      );
-      // If 11 rows caught (e.g. a top header circle), drop outlier row by largest gap or keep bottom 10
-      let chosenRows = rClusters;
-      if (chosenRows.length > 10) {
-        chosenRows = chosenRows.slice(chosenRows.length - 10);
+  const examCodeRegion = examCodeBlock
+    ? {
+        u0: examCodeBlock.u0,
+        u1: examCodeBlock.u1,
+        v0: examCodeBlock.v0,
+        v1: examCodeBlock.v1,
+        columns: examCodeBlock.cols,
+        rows: 10,
+        radiusU: examCodeBlock.radiusU,
+        radiusV: examCodeBlock.radiusV,
+        colCoordsU: examCodeBlock.colCoordsU,
+        rowCoordsV: examCodeBlock.rowCoordsV,
       }
-      const colCoordsU = g.map((c) => round4(c.center));
-      const rowCoordsV = chosenRows.map((r) => round4(r.center));
-      return {
-        u0: colCoordsU[0],
-        u1: colCoordsU[colCoordsU.length - 1],
-        v0: rowCoordsV[0] ?? 0.07,
-        v1: rowCoordsV[rowCoordsV.length - 1] ?? 0.27,
-        columns: colCoordsU.length,
-        rows: chosenRows.length === 10 ? 10 : Math.max(10, chosenRows.length),
-        radiusU: medRu,
-        radiusV: medRv,
-        colCoordsU,
-        rowCoordsV: chosenRows.length === 10 ? rowCoordsV : undefined,
-      };
-    })
-    .filter((g) => g.rows === 10);
-
-  // Pick widest/leftmost >= 4 cols as SBD and rightmost 2..4 cols as Mã đề
-  validDigitGrids.sort((a, b) => a.u0 - b.u0);
-  let sbdRegion = validDigitGrids.find((g) => g.columns >= 4);
-  let examCodeRegion = [...validDigitGrids]
-    .reverse()
-    .find((g) => g !== sbdRegion && g.columns >= 2 && g.columns <= 5);
-
-  if (!sbdRegion && validDigitGrids.length === 1) {
-    sbdRegion = validDigitGrids[0];
-  }
-  if (!examCodeRegion && validDigitGrids.length >= 2) {
-    examCodeRegion = validDigitGrids[validDigitGrids.length - 1];
-    if (examCodeRegion === sbdRegion) examCodeRegion = undefined;
-  }
+    : undefined;
 
   return {
     sbdRegion,
@@ -1457,6 +2319,137 @@ export function inferTemplateGeometryFromWarpedGray(
     part2Blocks: [],
     part3Blocks: [],
     nameStripRegion: { u0: 0.22, u1: 0.68, v0: 0.12, v1: 0.24 },
+  };
+}
+
+function boxesOverlapFrac(
+  a: { u0: number; v0: number; u1: number; v1: number },
+  b: { u0: number; v0: number; u1: number; v1: number }
+): number {
+  const iu = Math.max(0, Math.min(a.u1, b.u1) - Math.max(a.u0, b.u0));
+  const iv = Math.max(0, Math.min(a.v1, b.v1) - Math.max(a.v0, b.v0));
+  const inter = iu * iv;
+  const minArea = Math.max(1e-6, Math.min((a.u1 - a.u0) * (a.v1 - a.v0), (b.u1 - b.u0) * (b.v1 - b.v0)));
+  return inter / minArea;
+}
+
+/**
+ * Reconciles Gemini Vision semantic layout (`aiGeom`) with deterministic Computer Vision
+ * hollow-circle grid discovery (`cvGeom`).
+ *
+ * AI provides Part II / Part III blocks and fallback regions when bubbles are obscured, while CV
+ * prevents classic AI errors: merging multi-band Part I columns (e.g. Form_40 Q1-10 vs Q11-40),
+ * including printed `(0)..(9)` label strips, `[ ]` write-in digit boxes, or `(A)(B)(C)(D)` headers.
+ */
+export function reconcileAiAndCvTemplateGeometry(
+  aiGeom: TemplateGeometry,
+  cvGeom: TemplateGeometry | null
+): TemplateGeometry {
+  if (!cvGeom || cvGeom.part1Blocks.length === 0) {
+    return aiGeom;
+  }
+
+  // 1. SBD region: prefer CV when it resolved a full 10-row grid with >= 4 cols
+  // (avoids AI including top [ ] write-in box row or left (0)..(9) label column)
+  let nextSbd = aiGeom.sbdRegion;
+  if (cvGeom.sbdRegion && cvGeom.sbdRegion.rows === 10 && cvGeom.sbdRegion.columns >= 4) {
+    if (
+      !aiGeom.sbdRegion ||
+      boxesOverlapFrac(aiGeom.sbdRegion, cvGeom.sbdRegion) >= 0.35 ||
+      (cvGeom.sbdRegion.columns >= 5 && aiGeom.sbdRegion.v0 < 0.45)
+    ) {
+      nextSbd = cvGeom.sbdRegion;
+    }
+  }
+
+  // 2. Exam code region: prefer CV when it resolved a 10-row 2..4-col grid
+  let nextExamCode = aiGeom.examCodeRegion;
+  if (
+    cvGeom.examCodeRegion &&
+    cvGeom.examCodeRegion.rows === 10 &&
+    cvGeom.examCodeRegion.columns >= 2 &&
+    cvGeom.examCodeRegion.columns <= 4
+  ) {
+    if (
+      !aiGeom.examCodeRegion ||
+      boxesOverlapFrac(aiGeom.examCodeRegion, cvGeom.examCodeRegion) >= 0.35 ||
+      aiGeom.examCodeRegion.v0 < 0.45
+    ) {
+      nextExamCode = cvGeom.examCodeRegion;
+    }
+  }
+
+  // 3. Part I blocks: reconcile block splitting & header exclusion
+  const aiTotalQ = aiGeom.part1Blocks.reduce((s, b) => s + b.questionCount, 0);
+  const cvTotalQ = cvGeom.part1Blocks.reduce((s, b) => s + b.questionCount, 0);
+
+  let nextPart1: TemplatePart1Block[];
+  if (
+    aiGeom.part1Blocks.length === 0 ||
+    (cvGeom.part1Blocks.length >= aiGeom.part1Blocks.length &&
+      cvTotalQ >= Math.max(8, Math.round(aiTotalQ * 0.72))) ||
+    (cvTotalQ >= 20 && Math.abs(cvTotalQ - aiTotalQ) <= cvGeom.part1Blocks.length)
+  ) {
+    // CV resolved equal/more blocks (e.g. split multi-band Form_40) and matched expected scale
+    // while excluding (A)(B)(C)(D) header rows
+    nextPart1 = cvGeom.part1Blocks;
+  } else {
+    // Hybrid per-block snap: keep AI block topology if CV missed an entire distant block,
+    // but upgrade any AI block that matches a CV block with exact hollow-circle bounds
+    nextPart1 = aiGeom.part1Blocks.map((aiBlk) => {
+      const matchedCv = cvGeom.part1Blocks.find((cvBlk) => {
+        const horizOverlap =
+          Math.min(aiBlk.u1, cvBlk.u1) - Math.max(aiBlk.u0, cvBlk.u0) >=
+          Math.min(aiBlk.u1 - aiBlk.u0, cvBlk.u1 - cvBlk.u0) * 0.55;
+        const vertOverlap =
+          Math.min(aiBlk.v1, cvBlk.v1) - Math.max(aiBlk.v0, cvBlk.v0) >=
+          Math.min(aiBlk.v1 - aiBlk.v0, cvBlk.v1 - cvBlk.v0) * 0.65;
+        return (
+          horizOverlap &&
+          vertOverlap &&
+          Math.abs(cvBlk.questionCount - aiBlk.questionCount) <= 2
+        );
+      });
+      if (!matchedCv) return aiBlk;
+      return {
+        ...aiBlk,
+        u0: matchedCv.u0,
+        u1: matchedCv.u1,
+        v0: matchedCv.v0,
+        v1: matchedCv.v1,
+        questionCount: matchedCv.questionCount,
+        optionsCount: matchedCv.optionsCount,
+        radiusU: matchedCv.radiusU,
+        radiusV: matchedCv.radiusV,
+        colCoordsU: matchedCv.colCoordsU,
+        rowCoordsV: matchedCv.rowCoordsV,
+      };
+    });
+  }
+
+  // Ensure Part I question numbering stays strictly contiguous from 1
+  let runningQ = 1;
+  nextPart1 = nextPart1.map((blk) => {
+    const out = { ...blk, startQuestion: runningQ };
+    runningQ += blk.questionCount;
+    return out;
+  });
+
+  // Keep Part II / Part III from AI only if they don't collide heavily with confirmed Part I blocks
+  const nextPart2 = (aiGeom.part2Blocks ?? []).filter(
+    (p2) => !nextPart1.some((p1) => boxesOverlapFrac(p2, p1) >= 0.45)
+  );
+  const nextPart3 = (aiGeom.part3Blocks ?? []).filter(
+    (p3) => !nextPart1.some((p1) => boxesOverlapFrac(p3, p1) >= 0.45)
+  );
+
+  return {
+    sbdRegion: nextSbd,
+    examCodeRegion: nextExamCode,
+    part1Blocks: nextPart1,
+    part2Blocks: nextPart2,
+    part3Blocks: nextPart3,
+    nameStripRegion: aiGeom.nameStripRegion ?? cvGeom.nameStripRegion,
   };
 }
 
@@ -1510,15 +2503,18 @@ export function scanWarpedCustomTemplate(
     return res.fillScore;
   };
 
-  // 1. SBD
+  // 1. SBD (with column baseline subtraction for forms that print 0..9 digits inside bubbles)
   const sbdDigits: (string | null)[] = [];
   if (geom.sbdRegion) {
     const r = geom.sbdRegion;
     const cols = getGridColsU(r.u0, r.u1, r.columns, r.colCoordsU);
     const rows = getGridRowsV(r.v0, r.v1, r.rows, r.rowCoordsV);
     for (let c = 0; c < cols.length; c++) {
-      const scores = rows.map((rv) => sample(cols[c], rv, r.radiusU, r.radiusV));
-      const picked = pickFromScores(scores, sensitivity);
+      const rawScores = rows.map((rv) => sample(cols[c], rv, r.radiusU, r.radiusV));
+      const sorted = [...rawScores].sort((a, b) => a - b);
+      const baseline = sorted[Math.floor(sorted.length * 0.4)] ?? 0;
+      const adjusted = rawScores.map((s) => Math.max(0, s - baseline * 0.85));
+      const picked = pickFromScores(adjusted, sensitivity);
       confidences.push(picked.confidence);
       if (picked.multi || picked.index === null) {
         sbdDigits.push(null);
@@ -1532,15 +2528,18 @@ export function scanWarpedCustomTemplate(
     warnings.push(`Số báo danh đọc chưa đủ chữ số (${sbd}).`);
   }
 
-  // 2. Exam Code
+  // 2. Exam Code (with column baseline subtraction for printed digit watermarks)
   const examCodeDigits: (string | null)[] = [];
   if (geom.examCodeRegion) {
     const r = geom.examCodeRegion;
     const cols = getGridColsU(r.u0, r.u1, r.columns, r.colCoordsU);
     const rows = getGridRowsV(r.v0, r.v1, r.rows, r.rowCoordsV);
     for (let c = 0; c < cols.length; c++) {
-      const scores = rows.map((rv) => sample(cols[c], rv, r.radiusU, r.radiusV));
-      const picked = pickFromScores(scores, sensitivity);
+      const rawScores = rows.map((rv) => sample(cols[c], rv, r.radiusU, r.radiusV));
+      const sorted = [...rawScores].sort((a, b) => a - b);
+      const baseline = sorted[Math.floor(sorted.length * 0.4)] ?? 0;
+      const adjusted = rawScores.map((s) => Math.max(0, s - baseline * 0.85));
+      const picked = pickFromScores(adjusted, sensitivity);
       confidences.push(picked.confidence);
       if (picked.multi || picked.index === null) {
         examCodeDigits.push(null);
@@ -1668,6 +2667,103 @@ export function scanWarpedCustomTemplate(
   };
 }
 
+function measureTemplateGridFitOnWarpedGray(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  offsetX: number,
+  offsetY: number,
+  innerW: number,
+  innerH: number,
+  template: SheetTemplate,
+  sensitivity: number
+): number {
+  const geom = template.geometry;
+  const points: Array<{ u: number; v: number; ru: number; rv: number }> = [];
+
+  const pickIdx = (len: number, maxCount: number): number[] => {
+    if (len <= maxCount) return Array.from({ length: len }, (_, i) => i);
+    const out: number[] = [];
+    for (let i = 0; i < maxCount; i++) {
+      out.push(Math.round((i * (len - 1)) / (maxCount - 1)));
+    }
+    return out;
+  };
+
+  if (geom.sbdRegion) {
+    const r = geom.sbdRegion;
+    const cols = getGridColsU(r.u0, r.u1, r.columns, r.colCoordsU);
+    const rows = getGridRowsV(r.v0, r.v1, r.rows, r.rowCoordsV);
+    for (const ci of pickIdx(cols.length, 3)) {
+      for (const ri of pickIdx(rows.length, 4)) {
+        points.push({ u: cols[ci], v: rows[ri], ru: r.radiusU, rv: r.radiusV });
+      }
+    }
+  }
+
+  if (geom.examCodeRegion) {
+    const r = geom.examCodeRegion;
+    const cols = getGridColsU(r.u0, r.u1, r.columns, r.colCoordsU);
+    const rows = getGridRowsV(r.v0, r.v1, r.rows, r.rowCoordsV);
+    for (const ci of pickIdx(cols.length, 3)) {
+      for (const ri of pickIdx(rows.length, 4)) {
+        points.push({ u: cols[ci], v: rows[ri], ru: r.radiusU, rv: r.radiusV });
+      }
+    }
+  }
+
+  for (const blk of geom.part1Blocks) {
+    const cols = getGridColsU(blk.u0, blk.u1, Math.max(2, Math.min(4, blk.optionsCount)), blk.colCoordsU);
+    const rows = getGridRowsV(blk.v0, blk.v1, blk.questionCount, blk.rowCoordsV);
+    for (const ri of pickIdx(rows.length, 5)) {
+      for (let ci = 0; ci < cols.length; ci++) {
+        points.push({ u: cols[ci], v: rows[ri], ru: blk.radiusU, rv: blk.radiusV });
+      }
+    }
+  }
+
+  if (points.length === 0) return 0;
+
+  let hits = 0;
+  for (const pt of points) {
+    const ring = measureHollowBubbleRingDetail(
+      gray,
+      width,
+      height,
+      offsetX,
+      offsetY,
+      innerW,
+      innerH,
+      pt.u,
+      pt.v,
+      pt.ru,
+      pt.rv
+    );
+    if (ring.score >= 7.5) {
+      hits++;
+      continue;
+    }
+    const fill = sampleCustomBubble(
+      gray,
+      width,
+      height,
+      offsetX,
+      offsetY,
+      innerW,
+      innerH,
+      pt.u,
+      pt.v,
+      pt.ru,
+      pt.rv
+    ).fillScore;
+    if (fill >= Math.max(0.25, sensitivity)) {
+      hits++;
+    }
+  }
+
+  return hits / points.length;
+}
+
 export interface WarpAndScanTemplateResult {
   warped: {
     data: Uint8ClampedArray;
@@ -1681,6 +2777,8 @@ export interface WarpAndScanTemplateResult {
   detected: DetectedSheetData;
   templateUsed: SheetTemplate;
   matchScore: number;
+  effectiveQuad: CornerQuad;
+  wasFlipped180: boolean;
 }
 
 /**
@@ -1701,20 +2799,24 @@ export function warpAndScanWithTemplateAutoDetect(
   const templates =
     allTemplates.length > 0 ? allTemplates : [CV1239_BUILT_IN_TEMPLATE];
 
-  const runSingleTemplate = (tpl: SheetTemplate): WarpAndScanTemplateResult => {
+  const runSingleTemplate = (
+    tpl: SheetTemplate,
+    useQuad: CornerQuad,
+    flipped180: boolean
+  ): WarpAndScanTemplateResult & { gridHitRate: number } => {
     if (tpl.id === BUILT_IN_CV1239_TEMPLATE_ID) {
-      const res = warpAndScanSheetRgba(rgba, srcW, srcH, quad, config, sensitivity);
+      const res = warpAndScanSheetRgba(rgba, srcW, srcH, useQuad, config, sensitivity);
       const answeredP1 = Object.values(res.detected.part1).filter((v) => v && v !== 'MULTI').length;
       const cleanSbd = !res.detected.sbd.includes('?') ? 0.12 : 0;
       const cleanCode = !res.detected.examCode.includes('?') ? 0.12 : 0;
       const markerBonus =
-        verifiedCv1239InnerMarkers >= 2 ? Math.min(0.35, verifiedCv1239InnerMarkers * 0.06) : -0.15;
+        verifiedCv1239InnerMarkers >= 2 ? Math.min(0.4, verifiedCv1239InnerMarkers * 0.07) : -0.18;
       const answerRatio = config.part1Count > 0 ? answeredP1 / Math.max(1, Math.min(config.part1Count, 40)) : 0.4;
       const matchScore = Math.max(
         0,
         Math.min(
           1,
-          res.detected.averageConfidence * 0.42 + answerRatio * 0.25 + cleanSbd + cleanCode + markerBonus
+          res.detected.averageConfidence * 0.4 + answerRatio * 0.22 + cleanSbd + cleanCode + markerBonus
         )
       );
       return {
@@ -1726,22 +2828,37 @@ export function warpAndScanWithTemplateAutoDetect(
         },
         templateUsed: tpl,
         matchScore,
+        effectiveQuad: useQuad,
+        wasFlipped180: flipped180,
+        gridHitRate: verifiedCv1239InnerMarkers >= 2 ? 0.88 : 0.45,
       };
     }
 
     const innerW = WARP_WIDTH;
     const innerH = Math.max(600, Math.min(2000, Math.round(innerW * tpl.aspectRatio)));
 
-    const warped = warpRgbaPerspective(rgba, srcW, srcH, quad, innerW, innerH, 0.05, 0.035);
+    const warped = warpRgbaPerspective(rgba, srcW, srcH, useQuad, innerW, innerH, 0.05, 0.035);
     const gray = rgbaToGrayscale(warped.data, warped.width, warped.height);
 
     // Quad physical aspect ratio check
-    const topW = Math.hypot(quad.tr.x - quad.tl.x, quad.tr.y - quad.tl.y);
-    const botW = Math.hypot(quad.br.x - quad.bl.x, quad.br.y - quad.bl.y);
-    const leftH = Math.hypot(quad.bl.x - quad.tl.x, quad.bl.y - quad.tl.y);
-    const rightH = Math.hypot(quad.br.x - quad.tr.x, quad.br.y - quad.tr.y);
+    const topW = Math.hypot(useQuad.tr.x - useQuad.tl.x, useQuad.tr.y - useQuad.tl.y);
+    const botW = Math.hypot(useQuad.br.x - useQuad.bl.x, useQuad.br.y - useQuad.bl.y);
+    const leftH = Math.hypot(useQuad.bl.x - useQuad.tl.x, useQuad.bl.y - useQuad.tl.y);
+    const rightH = Math.hypot(useQuad.br.x - useQuad.tr.x, useQuad.br.y - useQuad.tr.y);
     const measuredAspect = (leftH + rightH) / Math.max(1, topW + botW);
     const aspectPenalty = Math.min(0.25, Math.abs(measuredAspect - tpl.aspectRatio) * 0.4);
+
+    const gridHitRate = measureTemplateGridFitOnWarpedGray(
+      gray,
+      warped.width,
+      warped.height,
+      warped.offsetX,
+      warped.offsetY,
+      warped.innerW,
+      warped.innerH,
+      tpl,
+      sensitivity
+    );
 
     const { detected, alignmentSignal } = scanWarpedCustomTemplate(
       gray,
@@ -1760,20 +2877,23 @@ export function warpAndScanWithTemplateAutoDetect(
     const totalTplP1 = tpl.geometry.part1Blocks.reduce((s, b) => s + b.questionCount, 0);
     const targetP1 = Math.max(1, Math.min(config.part1Count || totalTplP1, totalTplP1));
     const answerRatio = Math.min(1, answeredP1 / targetP1);
-    const cleanSbd = detected.sbd && !detected.sbd.includes('?') ? 0.14 : 0;
-    const cleanCode = detected.examCode && !detected.examCode.includes('?') ? 0.14 : 0;
+    const cleanSbd = detected.sbd && !detected.sbd.includes('?') ? 0.1 : 0;
+    const cleanCode = detected.examCode && !detected.examCode.includes('?') ? 0.1 : 0;
+    const configTieBreak = config.part1Count > 0 && totalTplP1 === config.part1Count ? 0.03 : 0;
     const fourCornerBonus =
-      verifiedCv1239InnerMarkers === 0 && alignmentSignal > 0.1 ? 0.16 : 0;
+      verifiedCv1239InnerMarkers === 0 && gridHitRate >= 0.5 ? 0.12 : 0;
     const matchScore = Math.max(
       0,
       Math.min(
         1,
-        alignmentSignal * 0.55 +
-          detected.averageConfidence * 0.22 +
-          answerRatio * 0.25 +
+        gridHitRate * 0.42 +
+          alignmentSignal * 0.25 +
+          detected.averageConfidence * 0.18 +
+          answerRatio * 0.16 +
           cleanSbd +
           cleanCode +
-          fourCornerBonus -
+          fourCornerBonus +
+          configTieBreak -
           aspectPenalty
       )
     );
@@ -1783,31 +2903,59 @@ export function warpAndScanWithTemplateAutoDetect(
       detected,
       templateUsed: tpl,
       matchScore,
+      effectiveQuad: useQuad,
+      wasFlipped180: flipped180,
+      gridHitRate,
     };
   };
 
-  // Explicit template selected
-  if (preferredTemplateId && preferredTemplateId !== 'auto') {
-    const chosen = templates.find((t) => t.id === preferredTemplateId);
-    if (chosen) {
-      return runSingleTemplate(chosen);
+  const evaluateTemplates = (useQuad: CornerQuad, flipped180: boolean) => {
+    if (preferredTemplateId && preferredTemplateId !== 'auto') {
+      const chosen = templates.find((t) => t.id === preferredTemplateId);
+      if (chosen) {
+        return runSingleTemplate(chosen, useQuad, flipped180);
+      }
+    }
+    if (templates.length === 1) {
+      return runSingleTemplate(templates[0], useQuad, flipped180);
+    }
+    let bestCandidate: (WarpAndScanTemplateResult & { gridHitRate: number }) | null = null;
+    for (const tpl of templates) {
+      const candidate = runSingleTemplate(tpl, useQuad, flipped180);
+      if (!bestCandidate || candidate.matchScore > bestCandidate.matchScore) {
+        bestCandidate = candidate;
+      }
+    }
+    return bestCandidate!;
+  };
+
+  const best = evaluateTemplates(quad, false);
+
+  // Automatic 180-deg flip recovery for 4-corner custom templates when held upside down
+  const canTryFlip180 =
+    verifiedCv1239InnerMarkers === 0 &&
+    templates.some((t) => t.id !== BUILT_IN_CV1239_TEMPLATE_ID) &&
+    best.gridHitRate < 0.55;
+
+  if (canTryFlip180) {
+    const flippedQuad: CornerQuad = {
+      tl: quad.br,
+      tr: quad.bl,
+      br: quad.tl,
+      bl: quad.tr,
+    };
+    const flippedBest = evaluateTemplates(flippedQuad, true);
+    if (
+      flippedBest.gridHitRate >= best.gridHitRate + 0.2 &&
+      flippedBest.matchScore > best.matchScore + 0.1
+    ) {
+      const { gridHitRate: _g, ...cleanFlipped } = flippedBest;
+      return cleanFlipped;
     }
   }
 
-  // Auto-detect across all templates (built-in CV 1239 + custom templates)
-  if (templates.length === 1) {
-    return runSingleTemplate(templates[0]);
-  }
-
-  let best: WarpAndScanTemplateResult | null = null;
-  for (const tpl of templates) {
-    const candidate = runSingleTemplate(tpl);
-    if (!best || candidate.matchScore > best.matchScore) {
-      best = candidate;
-    }
-  }
-
-  return best!;
+  const { gridHitRate: _g, ...cleanBest } = best;
+  return cleanBest;
 }
 
 /**

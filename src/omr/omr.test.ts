@@ -2002,4 +2002,423 @@ test('Per-question post-grading overrides re-grade Part I, Part II (progressive)
   assert.equal(updated.detected.warnings.length, 0);
 });
 
+test('Offline CV discovers two-band 40-question layout with watermarked digits and auto-recovers 180-deg flip', async () => {
+  const {
+    CV1239_BUILT_IN_TEMPLATE,
+    createClassic50Template,
+    inferTemplateGeometryFromWarpedGray,
+    warpAndScanWithTemplateAutoDetect,
+  } = await import('./customTemplates');
+  const { rgbaToGrayscale } = await import('./detector');
+  const { warpRgbaPerspective } = await import('./homography');
+
+  const aspect = 1.4776;
+  const imgW = 900;
+  const imgH = Math.round(imgW * aspect);
+
+  const marginX = imgW * 0.05;
+  const marginY = imgH * 0.04;
+  const innerW = imgW - marginX * 2;
+  const innerH = imgH - marginY * 2;
+  const quad = {
+    tl: { x: marginX, y: marginY },
+    tr: { x: imgW - marginX, y: marginY },
+    br: { x: imgW - marginX, y: imgH - marginY },
+    bl: { x: marginX, y: imgH - marginY },
+  };
+  const toX = (u: number) => marginX + u * innerW;
+  const toY = (v: number) => marginY + v * innerH;
+
+  const upperRowsV = Array.from({ length: 10 }, (_, r) => 0.295 + r * 0.032);
+  const lowerRowsV = Array.from({ length: 10 }, (_, r) => 0.647 + r * 0.032);
+  const sbdCols = [0.135, 0.175, 0.215, 0.255, 0.295, 0.335];
+  const codeCols = [0.425, 0.465, 0.505];
+  const targetSbd = '305812';
+  const targetCode = '429';
+  const targetAns: Record<number, Part1Choice> = {};
+  const choices: Part1Choice[] = ['A', 'B', 'C', 'D'];
+  for (let q = 1; q <= 40; q++) {
+    targetAns[q] = choices[(q * 3 + 1) % 4];
+  }
+
+  const p1ColsSet = [
+    [0.72, 0.76, 0.8, 0.84],
+    [0.14, 0.18, 0.22, 0.26],
+    [0.42, 0.46, 0.5, 0.54],
+    [0.72, 0.76, 0.8, 0.84],
+  ];
+  const p1RowsSet = [upperRowsV, lowerRowsV, lowerRowsV, lowerRowsV];
+
+  const renderForm40Sheet = (isFilled: boolean) => {
+    const buf = new Uint8ClampedArray(imgW * imgH * 4).fill(255);
+    const setBufPx = (x: number, y: number, g: number) => {
+      const ix = Math.round(x);
+      const iy = Math.round(y);
+      if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) return;
+      const p = (iy * imgW + ix) * 4;
+      buf[p] = buf[p + 1] = buf[p + 2] = g;
+      buf[p + 3] = 255;
+    };
+    const drawSq = (cx: number, cy: number, half: number, g = 14) => {
+      for (let y = Math.floor(cy - half); y <= Math.ceil(cy + half); y++) {
+        for (let x = Math.floor(cx - half); x <= Math.ceil(cx + half); x++) {
+          setBufPx(x, y, g);
+        }
+      }
+    };
+    const drawBub = (cx: number, cy: number, rx: number, ry: number, filled: boolean, wm: boolean) => {
+      for (let y = Math.floor(cy - ry - 2); y <= Math.ceil(cy + ry + 2); y++) {
+        for (let x = Math.floor(cx - rx - 2); x <= Math.ceil(cx + rx + 2); x++) {
+          const dx = (x - cx) / rx;
+          const dy = (y - cy) / ry;
+          const d2 = dx * dx + dy * dy;
+          if (filled && d2 <= 0.88) {
+            setBufPx(x, y, 24);
+          } else if (d2 >= 0.76 && d2 <= 1.18) {
+            setBufPx(x, y, 75);
+          } else if (wm && d2 <= 0.3 && Math.abs(dx) < 0.25) {
+            setBufPx(x, y, 185);
+          }
+        }
+      }
+    };
+
+    const sq = 11;
+    drawSq(quad.tl.x, quad.tl.y, sq);
+    drawSq(quad.tr.x, quad.tr.y, sq);
+    drawSq(quad.br.x, quad.br.y, sq);
+    drawSq(quad.bl.x, quad.bl.y, sq);
+    drawSq(quad.tl.x, toY(0.5), sq);
+    drawSq(quad.tr.x, toY(0.5), sq);
+
+    const ru = 0.01;
+    const rv = 0.007;
+    for (let c = 0; c < sbdCols.length; c++) {
+      for (let r = 0; r < 10; r++) {
+        drawBub(
+          toX(sbdCols[c]),
+          toY(upperRowsV[r]),
+          ru * innerW,
+          rv * innerH,
+          isFilled && targetSbd[c] === String(r),
+          true
+        );
+      }
+    }
+    for (let c = 0; c < codeCols.length; c++) {
+      for (let r = 0; r < 10; r++) {
+        drawBub(
+          toX(codeCols[c]),
+          toY(upperRowsV[r]),
+          ru * innerW,
+          rv * innerH,
+          isFilled && targetCode[c] === String(r),
+          true
+        );
+      }
+    }
+    for (let b = 0; b < 4; b++) {
+      for (let qi = 0; qi < 10; qi++) {
+        const qNum = b * 10 + qi + 1;
+        for (let ci = 0; ci < 4; ci++) {
+          drawBub(
+            toX(p1ColsSet[b][ci]),
+            toY(p1RowsSet[b][qi]),
+            ru * innerW,
+            rv * innerH,
+            isFilled && targetAns[qNum] === choices[ci],
+            false
+          );
+        }
+      }
+    }
+    return buf;
+  };
+
+  // Run CV inference on blank watermarked sheet
+  const blankRgba = renderForm40Sheet(false);
+  const warped = warpRgbaPerspective(blankRgba, imgW, imgH, quad, 900, Math.round(900 * aspect), 0, 0);
+  const gray = rgbaToGrayscale(warped.data, warped.width, warped.height);
+  const inferred = inferTemplateGeometryFromWarpedGray(gray, warped.width, warped.height);
+  assert.ok(inferred, 'Expected Form40-style layout to be inferred');
+  assert.equal(inferred.sbdRegion?.columns, 6);
+  assert.equal(inferred.examCodeRegion?.columns, 3);
+  assert.equal(inferred.part1Blocks.length, 4);
+  assert.deepEqual(
+    inferred.part1Blocks.map((b) => [b.startQuestion, b.questionCount]),
+    [
+      [1, 10],
+      [11, 10],
+      [21, 10],
+      [31, 10],
+    ]
+  );
+
+  const filledRgba = renderForm40Sheet(true);
+
+  const form40Tpl = {
+    id: 'tpl-form40-reg',
+    name: 'Phiếu 40 câu 2 tầng',
+    description: 'Regression 40Q',
+    isBuiltIn: false,
+    aspectRatio: aspect,
+    fiducialStyle: 'four_corners_black' as const,
+    geometry: inferred,
+  };
+  const classic50 = createClassic50Template('tpl-classic50-reg');
+  const mismatchedCfg: ExamConfig = {
+    part1Count: 50,
+    part1PointsPerQ: 0.25,
+    part2Count: 0,
+    part2MaxPointsPerQ: 0,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+
+  // Auto-select correct Form40 template even with mismatched part1Count=50 AND upside-down quad!
+  const upsideDownQuad = { tl: quad.br, tr: quad.bl, br: quad.tl, bl: quad.tr };
+  const autoScan = warpAndScanWithTemplateAutoDetect(
+    filledRgba,
+    imgW,
+    imgH,
+    upsideDownQuad,
+    mismatchedCfg,
+    0.24,
+    [CV1239_BUILT_IN_TEMPLATE, classic50, form40Tpl],
+    'auto',
+    0
+  );
+  assert.equal(autoScan.templateUsed.id, form40Tpl.id);
+  assert.equal(autoScan.wasFlipped180, true);
+  assert.equal(autoScan.detected.sbd, targetSbd);
+  assert.equal(autoScan.detected.examCode, `0${targetCode}`);
+  for (let q = 1; q <= 40; q++) {
+    assert.equal(autoScan.detected.part1[q], targetAns[q], `Mismatch at Q${q}`);
+  }
+});
+
+test('CV excludes table write-in boxes, label strips, and header circles, resists snap-hop, and reconciles AI layout', async () => {
+  const {
+    inferTemplateGeometryFromWarpedGray,
+    reconcileAiAndCvTemplateGeometry,
+    refineCustomTemplateGeometryFromWarpedGray,
+  } = await import('./customTemplates');
+  const { rgbaToGrayscale } = await import('./detector');
+
+  const w = 900;
+  const h = 1330;
+  const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+
+  const setPx = (x: number, y: number, g: number) => {
+    const ix = Math.round(x);
+    const iy = Math.round(y);
+    if (ix < 0 || ix >= w || iy < 0 || iy >= h) return;
+    const p = (iy * w + ix) * 4;
+    rgba[p] = rgba[p + 1] = rgba[p + 2] = g;
+    rgba[p + 3] = 255;
+  };
+  const drawHollowCircle = (u: number, v: number, solidCenter = false) => {
+    const cx = u * w;
+    const cy = v * h;
+    const rx = 0.0085 * w;
+    const ry = 0.0058 * h;
+    for (let y = Math.floor(cy - ry - 2); y <= Math.ceil(cy + ry + 2); y++) {
+      for (let x = Math.floor(cx - rx - 2); x <= Math.ceil(cx + rx + 2); x++) {
+        const dx = (x - cx) / rx;
+        const dy = (y - cy) / ry;
+        const d2 = dx * dx + dy * dy;
+        if (solidCenter && d2 <= 0.55) setPx(x, y, 30);
+        else if (d2 >= 0.74 && d2 <= 1.18) setPx(x, y, 50);
+      }
+    }
+  };
+  const drawSquareBox = (u: number, v: number) => {
+    const cx = Math.round(u * w);
+    const cy = Math.round(v * h);
+    const hw = Math.round(0.008 * w);
+    const hh = Math.round(0.008 * h);
+    for (let x = cx - hw; x <= cx + hw; x++) {
+      setPx(x, cy - hh, 40);
+      setPx(x, cy + hh, 40);
+    }
+    for (let y = cy - hh; y <= cy + hh; y++) {
+      setPx(cx - hw, y, 40);
+      setPx(cx + hw, y, 40);
+    }
+  };
+
+  // SBD 6x10 + left (0)..(9) label strip + top square write-in boxes + vertical table grid lines
+  const sbdCols = [0.767, 0.788, 0.809, 0.83, 0.851, 0.872];
+  const digitRows = Array.from({ length: 10 }, (_, r) => 0.076 + r * 0.0215);
+  for (const cu of sbdCols) {
+    drawSquareBox(cu, 0.032);
+    drawSquareBox(cu, 0.053);
+    for (const rv of digitRows) {
+      drawHollowCircle(cu, rv, false);
+    }
+  }
+  // Left (0)..(9) dark label glyphs next to SBD
+  for (const rv of digitRows) {
+    drawHollowCircle(0.743, rv, true);
+  }
+  // Mã đề 3x10 + write-in boxes
+  const codeCols = [0.928, 0.95, 0.972];
+  for (const cu of codeCols) {
+    drawSquareBox(cu, 0.032);
+    drawSquareBox(cu, 0.053);
+    for (const rv of digitRows) {
+      drawHollowCircle(cu, rv, false);
+    }
+  }
+
+  // 2x25 Part I blocks with bold dark (A)(B)(C)(D) header circles directly above Q1 and Q26
+  const p1Left = [0.16, 0.21, 0.26, 0.31];
+  const p1Right = [0.58, 0.63, 0.68, 0.73];
+  const p1Rows = Array.from({ length: 25 }, (_, r) => 0.382 + r * 0.0235 + Math.floor(r / 5) * 0.004);
+  for (const cols of [p1Left, p1Right]) {
+    for (const cu of cols) {
+      drawHollowCircle(cu, 0.357, true); // Bold printed header circle (must be excluded!)
+      for (const rv of p1Rows) {
+        drawHollowCircle(cu, rv, false);
+      }
+    }
+  }
+
+  const gray = rgbaToGrayscale(rgba, w, h);
+  const cvGeom = inferTemplateGeometryFromWarpedGray(gray, w, h);
+  assert.ok(cvGeom, 'Expected 50Q form geometry to be inferred');
+  assert.equal(cvGeom.sbdRegion?.columns, 6);
+  assert.ok(cvGeom.sbdRegion!.v0 > 0.068 && cvGeom.sbdRegion!.v0 < 0.085, `SBD v0 hopped onto box row: ${cvGeom.sbdRegion!.v0}`);
+  assert.ok(cvGeom.sbdRegion!.u0 > 0.758 && cvGeom.sbdRegion!.u0 < 0.775, `SBD u0 hopped onto label strip: ${cvGeom.sbdRegion!.u0}`);
+  assert.equal(cvGeom.examCodeRegion?.columns, 3);
+  assert.equal(cvGeom.part1Blocks.length, 2);
+  assert.equal(cvGeom.part1Blocks[0].questionCount, 25);
+  assert.equal(cvGeom.part1Blocks[1].questionCount, 25);
+  assert.ok(cvGeom.part1Blocks[0].v0 > 0.372, `Part I v0 hopped onto header row: ${cvGeom.part1Blocks[0].v0}`);
+
+  // Perturb true bounds (simulate AI slightly stretched/shifted box): refiner must NOT hop onto label col or header!
+  const perturbed = {
+    ...cvGeom,
+    sbdRegion: {
+      ...cvGeom.sbdRegion!,
+      u0: cvGeom.sbdRegion!.u0 - 0.008,
+      u1: cvGeom.sbdRegion!.u1 + 0.006,
+      v0: cvGeom.sbdRegion!.v0 - 0.006,
+      v1: cvGeom.sbdRegion!.v1 + 0.006,
+      colCoordsU: undefined,
+      rowCoordsV: undefined,
+    },
+  };
+  const snapped = refineCustomTemplateGeometryFromWarpedGray(gray, w, h, 0, 0, w, h, perturbed).geometry;
+  assert.ok(Math.abs(snapped.sbdRegion!.u0 - 0.767) < 0.004, `Refiner u0 drifted: ${snapped.sbdRegion!.u0}`);
+  assert.ok(Math.abs(snapped.sbdRegion!.v0 - 0.076) < 0.004, `Refiner v0 drifted: ${snapped.sbdRegion!.v0}`);
+
+  // AI+CV reconciliation repairs bad AI guesses (7 SBD cols, v0 on [ ] box, 26-row header-included Part I)
+  const flawedAi = {
+    sbdRegion: { u0: 0.742, u1: 0.873, v0: 0.032, v1: 0.27, columns: 7, rows: 10, radiusU: 0.0085, radiusV: 0.006 },
+    examCodeRegion: { u0: 0.925, u1: 0.975, v0: 0.05, v1: 0.27, columns: 3, rows: 10, radiusU: 0.0085, radiusV: 0.006 },
+    part1Blocks: [
+      { u0: 0.16, u1: 0.31, v0: 0.357, v1: 0.96, startQuestion: 1, questionCount: 26, optionsCount: 4, radiusU: 0.009, radiusV: 0.0065 },
+      { u0: 0.58, u1: 0.73, v0: 0.357, v1: 0.96, startQuestion: 27, questionCount: 26, optionsCount: 4, radiusU: 0.009, radiusV: 0.0065 },
+    ],
+    part2Blocks: [],
+    part3Blocks: [],
+    nameStripRegion: { u0: 0.12, u1: 0.55, v0: 0.12, v1: 0.22 },
+  };
+  const reconciled = reconcileAiAndCvTemplateGeometry(flawedAi, cvGeom);
+  assert.equal(reconciled.sbdRegion?.columns, 6);
+  assert.ok(reconciled.sbdRegion!.v0 > 0.07);
+  assert.equal(reconciled.part1Blocks[0].questionCount, 25);
+  assert.equal(reconciled.part1Blocks[1].startQuestion, 26);
+  assert.deepEqual(reconciled.nameStripRegion, flawedAi.nameStripRegion);
+});
+
+test('Four-corner fiducial lock stays sub-2.5px accurate on light beige desk with dark clutter', () => {
+  const deskW = 1000;
+  const deskH = 1400;
+  const rgba = new Uint8ClampedArray(deskW * deskH * 4);
+  // Light beige desk background RGB(168, 160, 148)
+  for (let i = 0; i < deskW * deskH; i++) {
+    rgba[i * 4] = 168;
+    rgba[i * 4 + 1] = 160;
+    rgba[i * 4 + 2] = 148;
+    rgba[i * 4 + 3] = 255;
+  }
+
+  const trueQuad = {
+    tl: { x: 118, y: 94 },
+    tr: { x: 874, y: 112 },
+    br: { x: 896, y: 1304 },
+    bl: { x: 96, y: 1288 },
+  };
+  const H = computeRectToQuadHomography(1000, 1480, trueQuad);
+
+  // Fill perspective-warped white paper interior with soft top-to-bottom illumination gradient
+  const poly = [trueQuad.tl, trueQuad.tr, trueQuad.br, trueQuad.bl];
+  const pointInPoly = (x: number, y: number) => {
+    let inside = false;
+    for (let i = 0, j = 3; i < 4; j = i++) {
+      const xi = poly[i].x, yi = poly[i].y;
+      const xj = poly[j].x, yj = poly[j].y;
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+  for (let y = 70; y < 1330; y++) {
+    for (let x = 70; x < 920; x++) {
+      if (pointInPoly(x, y)) {
+        const shade = Math.round(248 - (y / deskH) * 28);
+        const p = (y * deskW + x) * 4;
+        rgba[p] = rgba[p + 1] = rgba[p + 2] = shade;
+      }
+    }
+  }
+
+  // Draw 4 outer fiducial black squares inside true paper margin + 2 inner timing squares + desk clutter
+  const drawQuadRect = (cx: number, cy: number, half: number) => {
+    for (let y = Math.floor(cy - half); y <= Math.ceil(cy + half); y++) {
+      if (y < 0 || y >= deskH) continue;
+      for (let x = Math.floor(cx - half); x <= Math.ceil(cx + half); x++) {
+        if (x < 0 || x >= deskW) continue;
+        const p = (y * deskW + x) * 4;
+        rgba[p] = rgba[p + 1] = rgba[p + 2] = 16;
+      }
+    }
+  };
+  const margin = 12;
+  const fTL = applyHomography(H, margin, margin);
+  const fTR = applyHomography(H, 1000 - margin, margin);
+  const fBR = applyHomography(H, 1000 - margin, 1480 - margin);
+  const fBL = applyHomography(H, margin, 1480 - margin);
+  for (const pt of [fTL, fTR, fBR, fBL]) {
+    drawQuadRect(pt.x, pt.y, 11);
+  }
+  // Extra internal squares along middle edges (like Form_40)
+  drawQuadRect(applyHomography(H, 30, 740).x, applyHomography(H, 30, 740).y, 10);
+  drawQuadRect(applyHomography(H, 970, 740).x, applyHomography(H, 970, 740).y, 10);
+
+  // Add dark desk clutter squares outside the sheet on all 4 margins
+  for (const c of [
+    { x: 35, y: 38 },
+    { x: 960, y: 42 },
+    { x: 38, y: 1360 },
+    { x: 958, y: 1358 },
+  ]) {
+    drawQuadRect(c.x, c.y, 14);
+  }
+
+  const res = detectFiducialCorners(rgba, deskW, deskH, { mode: 'auto', allow180Flip: false });
+  assert.equal(res.autoDetected, true);
+  assert.equal(res.foundCount, 4);
+  assert.ok(Math.hypot(res.quad.tl.x - fTL.x, res.quad.tl.y - fTL.y) < 2.5);
+  assert.ok(Math.hypot(res.quad.tr.x - fTR.x, res.quad.tr.y - fTR.y) < 2.5);
+  assert.ok(Math.hypot(res.quad.br.x - fBR.x, res.quad.br.y - fBR.y) < 2.5);
+  assert.ok(Math.hypot(res.quad.bl.x - fBL.x, res.quad.bl.y - fBL.y) < 2.5);
+});
+
+
 

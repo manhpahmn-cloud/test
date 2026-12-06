@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   CornerUpLeft,
   Crosshair,
   Flashlight,
@@ -21,6 +22,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   SwitchCamera,
+  Timer,
   Undo2,
   Volume2,
   VolumeX,
@@ -111,6 +113,55 @@ interface ContinuousSavedCard {
 const P1_CHOICES: Part1Choice[] = ['A', 'B', 'C', 'D'];
 const P2_SUBS: Part2SubKey[] = ['a', 'b', 'c', 'd'];
 
+const AUTO_CAPTURE_DELAY_STORAGE_KEY = 'omr_auto_capture_delay_ms';
+const CONTINUOUS_SWAP_DELAY_STORAGE_KEY = 'omr_continuous_swap_delay_ms';
+
+const AUTO_CAPTURE_DELAY_OPTIONS = [
+  { ms: 800, label: '0.8s' },
+  { ms: 1500, label: '1.5s' },
+  { ms: 2000, label: '2s' },
+  { ms: 3000, label: '3s' },
+] as const;
+
+const CONTINUOUS_SWAP_DELAY_OPTIONS = [
+  { ms: 1500, label: '1.5s' },
+  { ms: 2500, label: '2.5s' },
+  { ms: 3500, label: '3.5s' },
+  { ms: 5000, label: '5s' },
+] as const;
+
+const DEFAULT_AUTO_CAPTURE_DELAY_MS = 1500;
+const DEFAULT_CONTINUOUS_SWAP_DELAY_MS = 2500;
+const CAMERA_START_GRACE_MS = 600;
+const QUAD_STEP_STABILITY_PX = 14;
+const QUAD_ANCHOR_STABILITY_PX = 24;
+
+function loadStoredDelayMs(key: string, fallback: number, allowed: readonly number[]): number {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed) && allowed.includes(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors in private mode
+  }
+  return fallback;
+}
+
+function quadMaxCornerDelta(a: CornerQuad, b: CornerQuad): number {
+  const corners: Array<keyof CornerQuad> = ['tl', 'tr', 'br', 'bl'];
+  let maxDist = 0;
+  for (const key of corners) {
+    const dx = a[key].x - b[key].x;
+    const dy = a[key].y - b[key].y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxDist) maxDist = dist;
+  }
+  return maxDist;
+}
+
 function computeCenterSignature16x16(rgba: Uint8ClampedArray, w: number, h: number): Uint8Array {
   const sig = new Uint8Array(256);
   const startX = Math.floor(w * 0.2);
@@ -156,13 +207,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const stableFramesRef = useRef<number>(0);
+  const lockStartAtRef = useRef<number | null>(null);
+  const lockAnchorQuadRef = useRef<CornerQuad | null>(null);
+  const prevLockedQuadRef = useRef<CornerQuad | null>(null);
+  const cameraReadyAtRef = useRef<number>(0);
   const cameraSessionIdRef = useRef<number>(0);
 
   // Continuous rapid scan refs
   const continuousStageRef = useRef<'ready' | 'awaiting_swap'>('ready');
   const lastSwapLumaRef = useRef<Uint8Array | null>(null);
   const missingSheetTicksRef = useRef<number>(0);
+  const swapCooldownUntilRef = useRef<number>(0);
+  const swapDetectedRef = useRef<boolean>(false);
   const lastSavedFingerprintRef = useRef<string>('');
   const continuousBusyRef = useRef<boolean>(false);
 
@@ -175,18 +231,59 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [autoCapture, setAutoCapture] = useState(true);
+  const [autoCaptureDelayMs, setAutoCaptureDelayMs] = useState<number>(() =>
+    loadStoredDelayMs(
+      AUTO_CAPTURE_DELAY_STORAGE_KEY,
+      DEFAULT_AUTO_CAPTURE_DELAY_MS,
+      AUTO_CAPTURE_DELAY_OPTIONS.map((o) => o.ms)
+    )
+  );
   const [continuousMode, setContinuousMode] = useState(false);
+  const [continuousSwapDelayMs, setContinuousSwapDelayMs] = useState<number>(() =>
+    loadStoredDelayMs(
+      CONTINUOUS_SWAP_DELAY_STORAGE_KEY,
+      DEFAULT_CONTINUOUS_SWAP_DELAY_MS,
+      CONTINUOUS_SWAP_DELAY_OPTIONS.map((o) => o.ms)
+    )
+  );
   const [pauseOnWarning, setPauseOnWarning] = useState(true);
   const [continuousStage, setContinuousStage] = useState<'ready' | 'awaiting_swap'>('ready');
   const [continuousCount, setContinuousCount] = useState(0);
   const [continuousLastCard, setContinuousLastCard] = useState<ContinuousSavedCard | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(exam.templateId || 'auto');
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [liveStatus, setLiveStatus] = useState<'searching' | 'locking' | 'locked'>('searching');
+  const [liveStatus, setLiveStatus] = useState<'searching' | 'aligning' | 'locking' | 'locked'>('searching');
   const [liveMarkersFound, setLiveMarkersFound] = useState<number>(0);
   const [liveIsFourCorner, setLiveIsFourCorner] = useState<boolean>(false);
+  const [captureCountdownSec, setCaptureCountdownSec] = useState<number | null>(null);
+  const [captureProgress, setCaptureProgress] = useState<number>(0);
+  const [swapCooldownSec, setSwapCooldownSec] = useState<number>(0);
+  const [swapDetected, setSwapDetected] = useState<boolean>(false);
   const [showScanOptions, setShowScanOptions] = useState<boolean>(false);
   const [showSampleTests, setShowSampleTests] = useState<boolean>(false);
+
+  const handleSelectAutoCaptureDelay = useCallback((ms: number) => {
+    setAutoCaptureDelayMs(ms);
+    lockStartAtRef.current = null;
+    lockAnchorQuadRef.current = null;
+    prevLockedQuadRef.current = null;
+    setCaptureCountdownSec(null);
+    setCaptureProgress(0);
+    try {
+      window.localStorage.setItem(AUTO_CAPTURE_DELAY_STORAGE_KEY, String(ms));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, []);
+
+  const handleSelectContinuousSwapDelay = useCallback((ms: number) => {
+    setContinuousSwapDelayMs(ms);
+    try {
+      window.localStorage.setItem(CONTINUOUS_SWAP_DELAY_STORAGE_KEY, String(ms));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, []);
 
   const detectOptions = useMemo(
     () => buildDetectFiducialOptions(selectedTemplateId, templates),
@@ -245,10 +342,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     if (overlay) {
       overlay.getContext('2d')?.clearRect(0, 0, overlay.width, overlay.height);
     }
-    stableFramesRef.current = 0;
+    lockStartAtRef.current = null;
+    lockAnchorQuadRef.current = null;
+    prevLockedQuadRef.current = null;
+    cameraReadyAtRef.current = 0;
     continuousStageRef.current = 'ready';
     lastSwapLumaRef.current = null;
     missingSheetTicksRef.current = 0;
+    swapCooldownUntilRef.current = 0;
+    swapDetectedRef.current = false;
     continuousBusyRef.current = false;
     setContinuousStage('ready');
     setCameraActive(false);
@@ -258,6 +360,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     setTorchSupported(false);
     setLiveStatus('searching');
     setLiveMarkersFound(0);
+    setCaptureCountdownSec(null);
+    setCaptureProgress(0);
+    setSwapCooldownSec(0);
+    setSwapDetected(false);
   }, []);
 
   // Ensure iOS WebKit attributes (playsinline + webkit-playsinline + muted) are set on mount
@@ -284,7 +390,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       const ctx = src.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
       const imgData = ctx.getImageData(0, 0, src.width, src.height);
-      const { warped, detected: det } = warpAndScanWithTemplateAutoDetect(
+      const { warped, detected: det, effectiveQuad, wasFlipped180 } = warpAndScanWithTemplateAutoDetect(
         imgData.data,
         src.width,
         src.height,
@@ -295,6 +401,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         overrideTemplateId ?? selectedTemplateId,
         verifiedInnerMarkers
       );
+      if (wasFlipped180) {
+        setQuad(effectiveQuad);
+      }
       setWarpedBuffer(warped);
       setDetected(det);
       const cleanSbd = det.sbd.replace(/\?/g, '');
@@ -442,9 +551,20 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         const fingerprint = `${cleanSbd || det.sbd}|${cleanCode || det.examCode}|${p1Sig}`;
         if (fingerprint === lastSavedFingerprintRef.current) {
           // Same paper held steady — enter swap-cooldown without duplicate save
+          const duplicateCooldown = Math.min(1500, continuousSwapDelayMs);
           lastSwapLumaRef.current = frameSignature;
+          missingSheetTicksRef.current = 0;
+          swapCooldownUntilRef.current = Date.now() + duplicateCooldown;
+          swapDetectedRef.current = false;
+          lockStartAtRef.current = null;
+          lockAnchorQuadRef.current = null;
+          prevLockedQuadRef.current = null;
           continuousStageRef.current = 'awaiting_swap';
           setContinuousStage('awaiting_swap');
+          setSwapDetected(false);
+          setSwapCooldownSec(duplicateCooldown / 1000);
+          setCaptureCountdownSec(null);
+          setCaptureProgress(0);
           return;
         }
 
@@ -492,9 +612,17 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         lastSavedFingerprintRef.current = fingerprint;
         lastSwapLumaRef.current = frameSignature;
         missingSheetTicksRef.current = 0;
+        swapCooldownUntilRef.current = Date.now() + continuousSwapDelayMs;
+        swapDetectedRef.current = false;
+        lockStartAtRef.current = null;
+        lockAnchorQuadRef.current = null;
+        prevLockedQuadRef.current = null;
         continuousStageRef.current = 'awaiting_swap';
         setContinuousStage('awaiting_swap');
-        stableFramesRef.current = 0;
+        setSwapDetected(false);
+        setSwapCooldownSec(continuousSwapDelayMs / 1000);
+        setCaptureCountdownSec(null);
+        setCaptureProgress(0);
 
         setContinuousCount((prev) => {
           const nextOrder = prev + 1;
@@ -516,6 +644,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       }
     },
     [
+      continuousSwapDelayMs,
       detectOptions,
       exam.answerKeys,
       exam.config,
@@ -540,6 +669,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       const overlay = trackingCanvasRef.current;
       if (!video || !overlay || video.readyState < 2 || !video.videoWidth) return;
 
+      const now = Date.now();
       const vw = video.videoWidth;
       const vh = video.videoHeight;
       const targetW = 420;
@@ -613,9 +743,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       setLiveIsFourCorner(isFourCornerOnly);
       const displayCount = isFourCornerOnly ? res.foundCount : 4 + res.verifiedInnerMarkers;
 
-      // Continuous rapid scan state machine (sheet swap cooldown prevents double-saving same sheet)
-      if (continuousMode && scanMode === 'grade') {
-        const frameSig = computeCenterSignature16x16(frameData.data, targetW, targetH);
+      const isContinuousGrading = continuousMode && scanMode === 'grade';
+      let continuousFrameSig: Uint8Array | null = null;
+
+      // Continuous rapid scan state machine: enforce both real sheet swap AND configurable cooldown delay
+      if (isContinuousGrading) {
+        continuousFrameSig = computeCenterSignature16x16(frameData.data, targetW, targetH);
         if (continuousStageRef.current === 'awaiting_swap') {
           if (!isSheetLocked) {
             missingSheetTicksRef.current += 1;
@@ -623,59 +756,123 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             missingSheetTicksRef.current = 0;
           }
           const diff = lastSwapLumaRef.current
-            ? signatureMeanAbsDiff(frameSig, lastSwapLumaRef.current)
+            ? signatureMeanAbsDiff(continuousFrameSig, lastSwapLumaRef.current)
             : 99;
           if (diff > 18 || missingSheetTicksRef.current >= 2) {
+            swapDetectedRef.current = true;
+            setSwapDetected(true);
+          }
+
+          const cooldownLeftMs = Math.max(0, swapCooldownUntilRef.current - now);
+          setSwapCooldownSec(cooldownLeftMs > 0 ? cooldownLeftMs / 1000 : 0);
+
+          if (cooldownLeftMs <= 0 && swapDetectedRef.current) {
             continuousStageRef.current = 'ready';
             setContinuousStage('ready');
             lastSwapLumaRef.current = null;
             missingSheetTicksRef.current = 0;
-            stableFramesRef.current = 0;
-          } else {
-            setLiveStatus('locked');
-            setLiveMarkersFound(displayCount);
+            swapDetectedRef.current = false;
+            setSwapDetected(false);
+            setSwapCooldownSec(0);
+            lockStartAtRef.current = null;
+            lockAnchorQuadRef.current = null;
+            prevLockedQuadRef.current = null;
+            setCaptureCountdownSec(null);
+            setCaptureProgress(0);
+            setLiveStatus('searching');
             return;
           }
-        }
 
-        if (isSheetLocked) {
-          stableFramesRef.current += 1;
+          setLiveStatus('locked');
           setLiveMarkersFound(displayCount);
-          if (stableFramesRef.current >= 2) {
-            setLiveStatus('locked');
-            captureAndSaveContinuous(frameSig);
-          } else {
-            setLiveStatus('locking');
-          }
-        } else {
-          stableFramesRef.current = 0;
-          setLiveStatus('searching');
-          setLiveMarkersFound(res.foundCount);
+          return;
         }
+      }
+
+      if (!isSheetLocked) {
+        lockStartAtRef.current = null;
+        lockAnchorQuadRef.current = null;
+        prevLockedQuadRef.current = null;
+        setCaptureCountdownSec(null);
+        setCaptureProgress(0);
+        setLiveStatus('searching');
+        setLiveMarkersFound(res.foundCount);
         return;
       }
 
-      if (isSheetLocked) {
-        stableFramesRef.current += 1;
-        setLiveMarkersFound(displayCount);
-        if (stableFramesRef.current >= 2) {
-          setLiveStatus('locked');
-          if (autoCapture) {
-            captureFromCamera();
-          }
+      setLiveMarkersFound(displayCount);
+
+      // Manual capture mode (auto-capture disabled and not in continuous mode)
+      if (!isContinuousGrading && !autoCapture) {
+        lockStartAtRef.current = null;
+        lockAnchorQuadRef.current = null;
+        prevLockedQuadRef.current = null;
+        setCaptureCountdownSec(null);
+        setCaptureProgress(0);
+        setLiveStatus('locked');
+        return;
+      }
+
+      // Brief grace period right after starting camera so teacher can raise & frame the sheet
+      if (now < cameraReadyAtRef.current) {
+        lockStartAtRef.current = null;
+        lockAnchorQuadRef.current = null;
+        prevLockedQuadRef.current = null;
+        setCaptureCountdownSec(autoCaptureDelayMs / 1000);
+        setCaptureProgress(0);
+        setLiveStatus('aligning');
+        return;
+      }
+
+      // Start stability-verified countdown before auto-capturing
+      if (!lockStartAtRef.current || !lockAnchorQuadRef.current || !prevLockedQuadRef.current) {
+        lockStartAtRef.current = now;
+        lockAnchorQuadRef.current = res.quad;
+        prevLockedQuadRef.current = res.quad;
+        setCaptureCountdownSec(autoCaptureDelayMs / 1000);
+        setCaptureProgress(0);
+        setLiveStatus('locking');
+        return;
+      }
+
+      const stepMove = quadMaxCornerDelta(res.quad, prevLockedQuadRef.current);
+      const anchorDrift = quadMaxCornerDelta(res.quad, lockAnchorQuadRef.current);
+      prevLockedQuadRef.current = res.quad;
+
+      // If user is still moving/aligning the phone or sheet, reset countdown until steady
+      if (stepMove > QUAD_STEP_STABILITY_PX || anchorDrift > QUAD_ANCHOR_STABILITY_PX) {
+        lockStartAtRef.current = now;
+        lockAnchorQuadRef.current = res.quad;
+        setCaptureCountdownSec(autoCaptureDelayMs / 1000);
+        setCaptureProgress(0);
+        setLiveStatus('aligning');
+        return;
+      }
+
+      const elapsedMs = now - lockStartAtRef.current;
+      const remainingMs = Math.max(0, autoCaptureDelayMs - elapsedMs);
+      const progress = Math.min(1, elapsedMs / Math.max(1, autoCaptureDelayMs));
+
+      if (remainingMs <= 0) {
+        setLiveStatus('locked');
+        setCaptureCountdownSec(0);
+        setCaptureProgress(1);
+        if (isContinuousGrading && continuousFrameSig) {
+          captureAndSaveContinuous(continuousFrameSig);
         } else {
-          setLiveStatus('locking');
+          captureFromCamera();
         }
       } else {
-        stableFramesRef.current = 0;
-        setLiveStatus('searching');
-        setLiveMarkersFound(res.foundCount);
+        setLiveStatus('locking');
+        setCaptureCountdownSec(remainingMs / 1000);
+        setCaptureProgress(progress);
       }
-    }, 240);
+    }, 200);
 
     return () => window.clearInterval(timer);
   }, [
     autoCapture,
+    autoCaptureDelayMs,
     cameraActive,
     captureAndSaveContinuous,
     captureFromCamera,
@@ -736,7 +933,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       }
 
       streamRef.current = result.stream;
-      stableFramesRef.current = 0;
+      lockStartAtRef.current = null;
+      lockAnchorQuadRef.current = null;
+      prevLockedQuadRef.current = null;
+      cameraReadyAtRef.current = Date.now() + CAMERA_START_GRACE_MS;
+      swapCooldownUntilRef.current = 0;
+      swapDetectedRef.current = false;
+      setCaptureCountdownSec(null);
+      setCaptureProgress(0);
+      setSwapCooldownSec(0);
+      setSwapDetected(false);
       setCameraActive(true);
       setNeedsTapToPlay(result.needsUserTapToPlay);
       setActiveDeviceId(result.usedDeviceId || '');
@@ -1325,31 +1531,70 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   )}
 
                   <div className="absolute bottom-3 inset-x-4 z-10 flex justify-center">
-                    <span
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium backdrop-blur-md ${
+                    <div
+                      className={`relative overflow-hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium backdrop-blur-md shadow-sm ${
                         continuousMode && continuousStage === 'awaiting_swap'
                           ? 'bg-amber-600/95 text-white'
                           : liveStatus === 'locked'
                             ? 'bg-emerald-600/90 text-white'
                             : liveStatus === 'locking'
-                              ? 'bg-[#0D5C63]/90 text-white'
-                              : 'bg-slate-950/75 text-slate-100'
+                              ? 'bg-[#0D5C63]/95 text-white'
+                              : liveStatus === 'aligning'
+                                ? 'bg-sky-700/90 text-white'
+                                : 'bg-slate-950/75 text-slate-100'
                       }`}
                     >
-                      {continuousMode && continuousStage === 'awaiting_swap'
-                        ? `Đã lưu bài #${continuousCount} — Đổi sang tờ tiếp theo...`
-                        : liveStatus === 'locked'
-                          ? continuousMode
-                            ? `Đã khóa góc — Đang chấm & lưu bài #${continuousCount + 1}...`
-                            : liveIsFourCorner
-                              ? 'Đã khóa 4/4 góc — Đang chụp...'
-                              : `Đã khóa ${liveMarkersFound}/10 mốc — Đang chụp...`
-                          : liveStatus === 'locking'
-                            ? liveIsFourCorner
-                              ? `Tìm thấy ${liveMarkersFound}/4 góc — Giữ nhẹ tay...`
-                              : `Tìm thấy ${liveMarkersFound}/10 mốc — Giữ nhẹ tay...`
-                            : 'Đưa trọn tờ phiếu vào khung hình'}
-                    </span>
+                      <span className="relative z-10 tabular-nums">
+                        {continuousMode && continuousStage === 'awaiting_swap'
+                          ? swapCooldownSec > 0
+                            ? swapDetected
+                              ? `Đã đổi tờ — Bắt đầu căn sau ${swapCooldownSec.toFixed(1)}s`
+                              : `Đã lưu bài #${continuousCount} — Đổi tờ mới (${swapCooldownSec.toFixed(1)}s)`
+                            : `Đã lưu bài #${continuousCount} — Rút tờ cũ và đặt tờ tiếp theo`
+                          : liveStatus === 'locked'
+                            ? !continuousMode && !autoCapture
+                              ? 'Đã khóa góc — Bấm "Chụp & chấm ngay"'
+                              : continuousMode
+                                ? `Đã khóa góc — Đang chấm & lưu bài #${continuousCount + 1}...`
+                                : liveIsFourCorner
+                                  ? 'Đã khóa 4/4 góc — Đang chụp...'
+                                  : `Đã khóa ${liveMarkersFound}/10 mốc — Đang chụp...`
+                            : liveStatus === 'aligning'
+                              ? 'Đang căn chỉnh — Giữ yên tay...'
+                              : liveStatus === 'locking'
+                                ? captureCountdownSec !== null
+                                  ? continuousMode
+                                    ? `Giữ yên — Tự quét bài #${continuousCount + 1} sau ${captureCountdownSec.toFixed(1)}s`
+                                    : `Giữ yên — Tự chụp sau ${captureCountdownSec.toFixed(1)}s`
+                                  : liveIsFourCorner
+                                    ? `Tìm thấy ${liveMarkersFound}/4 góc — Giữ yên tay...`
+                                    : `Tìm thấy ${liveMarkersFound}/10 mốc — Giữ yên tay...`
+                                : 'Đưa trọn tờ phiếu vào khung hình'}
+                      </span>
+
+                      {continuousMode && continuousStage === 'awaiting_swap' && swapCooldownSec > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute bottom-0 left-0 h-1 bg-amber-200/95 transition-all duration-150"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round(((swapCooldownSec * 1000) / Math.max(1, continuousSwapDelayMs)) * 100)
+                            )}%`,
+                          }}
+                        />
+                      )}
+
+                      {!(continuousMode && continuousStage === 'awaiting_swap') &&
+                        liveStatus === 'locking' &&
+                        captureProgress > 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute bottom-0 left-0 h-1 bg-emerald-300/95 transition-all duration-150"
+                            style={{ width: `${Math.round(captureProgress * 100)}%` }}
+                          />
+                        )}
+                    </div>
                   </div>
                 </>
               ) : (
@@ -1425,6 +1670,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       setContinuousLastCard(null);
                       setContinuousCount((c) => Math.max(0, c - 1));
                       lastSavedFingerprintRef.current = '';
+                      swapCooldownUntilRef.current = Date.now() + 1500;
+                      swapDetectedRef.current = false;
+                      setSwapDetected(false);
+                      setSwapCooldownSec(1.5);
                     }}
                     className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-white border border-rose-200 hover:bg-rose-50 rounded-lg transition whitespace-nowrap"
                   >
@@ -1594,7 +1843,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           const next = !v;
                           if (next) setAutoCapture(true);
                           continuousStageRef.current = 'ready';
+                          swapCooldownUntilRef.current = 0;
+                          swapDetectedRef.current = false;
+                          lockStartAtRef.current = null;
+                          lockAnchorQuadRef.current = null;
+                          prevLockedQuadRef.current = null;
                           setContinuousStage('ready');
+                          setSwapDetected(false);
+                          setSwapCooldownSec(0);
+                          setCaptureCountdownSec(null);
+                          setCaptureProgress(0);
                           return next;
                         });
                       }}
@@ -1625,6 +1883,67 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* Delay Controls for Auto-Capture & Continuous Sheet Swap */}
+              {(autoCapture || (continuousMode && scanMode === 'grade')) && (
+                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 pt-2.5 border-t border-slate-100/80 text-xs">
+                  <div
+                    data-testid="auto-capture-delay-group"
+                    className="flex items-center justify-between sm:justify-start gap-2"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium whitespace-nowrap">
+                      <Clock className="w-3.5 h-3.5 text-[#0D5C63] shrink-0" aria-hidden="true" />
+                      <span>Độ trễ tự chụp:</span>
+                    </span>
+                    <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg">
+                      {AUTO_CAPTURE_DELAY_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.ms}
+                          type="button"
+                          onClick={() => handleSelectAutoCaptureDelay(opt.ms)}
+                          aria-pressed={autoCaptureDelayMs === opt.ms}
+                          className={`min-h-[30px] px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-semibold transition ${
+                            autoCaptureDelayMs === opt.ms
+                              ? 'bg-[#0D5C63] text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {continuousMode && scanMode === 'grade' && (
+                    <div
+                      data-testid="continuous-swap-delay-group"
+                      className="flex items-center justify-between sm:justify-start gap-2 sm:pl-2.5 sm:border-l sm:border-slate-200"
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium whitespace-nowrap">
+                        <Timer className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+                        <span>Chờ đổi tờ mới:</span>
+                      </span>
+                      <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg">
+                        {CONTINUOUS_SWAP_DELAY_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.ms}
+                            type="button"
+                            onClick={() => handleSelectContinuousSwapDelay(opt.ms)}
+                            aria-pressed={continuousSwapDelayMs === opt.ms}
+                            className={`min-h-[30px] px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-semibold transition ${
+                              continuousSwapDelayMs === opt.ms
+                                ? 'bg-amber-600 text-white shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {showScanOptions && (
                 <div className="flex flex-wrap items-center gap-2 pt-2">
@@ -1925,7 +2244,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    runWarpAndScan(sourceCanvas, quad, sensitivity);
+                    runWarpAndScan(sourceCanvas, quad, sensitivity, cornerInfo?.verifiedInnerMarkers ?? 0);
                     setAlignMode(false);
                   }}
                   className="w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-[#0D5C63] rounded-xl"
@@ -1980,7 +2299,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   onChange={(e) => {
                     const next = Number(e.target.value);
                     setSensitivity(next);
-                    runWarpAndScan(sourceCanvas, quad, next);
+                    runWarpAndScan(sourceCanvas, quad, next, cornerInfo?.verifiedInnerMarkers ?? 0);
                   }}
                   className="w-full accent-[#0D5C63]"
                 />
