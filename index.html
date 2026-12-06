@@ -28,8 +28,26 @@
       href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var saved = window.localStorage.getItem('chamthi2025_theme_v1');
+          var theme =
+            saved === 'dark' || saved === 'light'
+              ? saved
+              : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
+          document.documentElement.setAttribute('data-theme', theme);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute('content', theme === 'dark' ? '#0B1215' : '#0D5C63');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#F6F7F9] text-slate-900 antialiased selection:bg-[#0D5C63]/15 selection:text-[#0D5C63]">
+  <body class="bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased selection:bg-[#0D5C63]/15 selection:text-[#0D5C63] dark:selection:bg-[#2DD4BF]/20 dark:selection:text-[#2DD4BF]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

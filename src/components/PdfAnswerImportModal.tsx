@@ -7,7 +7,6 @@ import {
   Loader2,
   Sparkles,
   Trash2,
-  X,
 } from 'lucide-react';
 import type { AnswerKey, Exam, ExamConfig, Part2SubKey } from '../types/exam';
 import type { ParsedPdfAnswerKey } from '../omr/pdfAnswerParser';
@@ -15,6 +14,10 @@ import {
   fetchSampleAnswerPdfFile,
   importAnswerKeysFromPdfFiles,
 } from '../utils/pdfAnswerImporter';
+import { ModalSheet } from './ui/ModalSheet';
+import { Button } from './ui/Button';
+import { StatusBadge } from './ui/StatusBadge';
+import { SkeletonBlock } from './ui/SkeletonBlock';
 
 interface PdfAnswerImportModalProps {
   exam: Exam;
@@ -223,306 +226,17 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="pdf-import-modal-title"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 p-0 sm:p-4"
-    >
-      <div className="bg-white w-full sm:max-w-3xl max-h-[92vh] sm:max-h-[88vh] rounded-t-2xl sm:rounded-2xl shadow-xl border border-slate-200 flex flex-col overflow-hidden">
-        {/* Modal Header */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
-          <div>
-            <h2 id="pdf-import-modal-title" className="text-lg font-bold text-slate-900">
-              Import đáp án từ file PDF
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              Hỗ trợ tải nhiều file PDF cùng lúc và tự tách nhiều Mã đề trong cùng 1 file (Phần I, II, III).
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Đóng cửa sổ import PDF"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition shrink-0"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {/* Upload Dropzone */}
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragActive(true);
-            }}
-            onDragLeave={() => setDragActive(false)}
-            onDrop={handleDrop}
-            className={`rounded-2xl border-2 border-dashed p-5 text-center transition ${
-              dragActive
-                ? 'border-[#0D5C63] bg-[#0D5C63]/5'
-                : 'border-slate-300 bg-slate-50/70 hover:border-slate-400'
-            }`}
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,application/pdf"
-              multiple
-              onChange={handleFileChange}
-              data-testid="pdf-answer-file-input"
-              className="hidden"
-              aria-label="Chọn một hoặc nhiều file PDF đáp án"
-            />
-            <div className="w-11 h-11 rounded-xl bg-[#0D5C63]/10 text-[#0D5C63] mx-auto flex items-center justify-center">
-              {loading ? (
-                <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
-              ) : (
-                <FileUp className="w-5 h-5" aria-hidden="true" />
-              )}
-            </div>
-            <p className="mt-2.5 text-sm font-semibold text-slate-900">
-              {loading
-                ? progressLabel || 'Đang phân tích file PDF...'
-                : 'Chọn hoặc kéo thả một hay nhiều file PDF bảng đáp án'}
-            </p>
-            <p className="mt-1 text-xs text-slate-500 max-w-lg mx-auto leading-relaxed">
-              Đọc trực tiếp bảng đáp án Phần I (A/B/C/D), Phần II (Đúng/Sai), Phần III (Trả lời ngắn) và lời giải chi tiết; tự dùng AI nếu là PDF ảnh scan.
-            </p>
-
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] disabled:opacity-50 rounded-xl transition whitespace-nowrap"
-              >
-                <FileUp className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{items.length > 0 ? 'Thêm file PDF khác' : 'Chọn nhiều file PDF'}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={loading}
-                data-testid="try-sample-answer-pdf"
-                onClick={handleTrySamplePdf}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 text-sm font-medium text-[#0D5C63] bg-white border border-[#0D5C63]/30 hover:bg-[#0D5C63]/5 disabled:opacity-50 rounded-xl transition whitespace-nowrap"
-              >
-                <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Thử file PDF mẫu (Mã đề 307)</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Errors */}
-          {errors.length > 0 && (
-            <div
-              role="alert"
-              className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-1.5 text-xs sm:text-sm text-amber-900"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold inline-flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
-                  Lưu ý khi đọc file PDF
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setErrors([])}
-                  className="text-xs font-medium text-amber-800 hover:underline"
-                >
-                  Ẩn
-                </button>
-              </div>
-              <ul className="list-disc pl-5 space-y-0.5 text-xs">
-                {errors.map((err, i) => (
-                  <li key={i}>{err}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {/* Parsed Exam Codes Preview */}
-          {items.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Đã đọc {items.length} mã đề ({selectedItems.length} mã đề được chọn lưu)
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setItems([]);
-                    setErrors([]);
-                  }}
-                  className="text-xs font-medium text-slate-500 hover:text-red-600 transition"
-                >
-                  Xóa danh sách
-                </button>
-              </div>
-
-              <div className="space-y-3" data-testid="parsed-pdf-keys-list">
-                {items.map((item) => {
-                  const isOverwrite =
-                    item.editedCode.length === 4 && existingCodes.has(item.editedCode);
-                  const isDupInBatch =
-                    item.selected &&
-                    item.editedCode.length === 4 &&
-                    duplicateBatchCodes.has(item.editedCode);
-                  const isCodeInvalid = item.selected && item.editedCode.length !== 4;
-
-                  return (
-                    <article
-                      key={item.id}
-                      data-testid={`parsed-pdf-key-${item.editedCode || 'unknown'}`}
-                      className={`rounded-2xl border p-4 space-y-3 transition ${
-                        item.selected
-                          ? isCodeInvalid
-                            ? 'border-red-300 bg-red-50/30'
-                            : 'border-slate-200 bg-white'
-                          : 'border-slate-200/70 bg-slate-50/60 opacity-65'
-                      }`}
-                    >
-                      {/* Top row: checkbox + editable 4-digit code + source metadata + delete */}
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 flex-wrap">
-                          <input
-                            type="checkbox"
-                            checked={item.selected}
-                            onChange={() => toggleItemSelected(item.id)}
-                            aria-label={`Chọn lưu mã đề ${item.editedCode || item.sourceFile}`}
-                            className="w-5 h-5 accent-[#0D5C63] rounded cursor-pointer"
-                          />
-                          <div className="flex items-center gap-2">
-                            <label
-                              htmlFor={`code-${item.id}`}
-                              className="text-xs font-medium text-slate-600"
-                            >
-                              Mã đề (4 số):
-                            </label>
-                            <input
-                              id={`code-${item.id}`}
-                              type="text"
-                              inputMode="numeric"
-                              maxLength={4}
-                              value={item.editedCode}
-                              onChange={(e) => updateItemCode(item.id, e.target.value)}
-                              placeholder="0307"
-                              className={`w-24 min-h-[38px] px-2.5 py-1 text-sm font-mono font-bold tabular-nums rounded-lg border focus:outline-none ${
-                                isCodeInvalid
-                                  ? 'border-red-400 bg-white text-red-700'
-                                  : 'border-slate-300 bg-white text-slate-900 focus:border-[#0D5C63]'
-                              }`}
-                            />
-                          </div>
-
-                          <div className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
-                            <FileText className="w-3.5 h-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-                            <span className="truncate max-w-[200px] sm:max-w-[260px]">
-                              {item.sourceFile}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>{item.pageRange}</span>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium">
-                            {isCodeInvalid ? (
-                              <span className="text-red-600">Cần đủ 4 chữ số</span>
-                            ) : isDupInBatch ? (
-                              <span className="text-amber-700">Trùng mã trong đợt tải</span>
-                            ) : isOverwrite ? (
-                              <span className="text-amber-700">Ghi đè mã đề cũ</span>
-                            ) : (
-                              <span className="text-emerald-700 inline-flex items-center gap-1">
-                                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                Mã đề mới
-                              </span>
-                            )}
-                          </span>
-
-                          <button
-                            type="button"
-                            onClick={() => removeItem(item.id)}
-                            aria-label={`Bỏ mã đề ${item.editedCode || item.sourceFile}`}
-                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Compact Answer Summary Grid */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100 text-xs">
-                        <div className="rounded-xl bg-slate-50 p-2.5">
-                          <div className="font-semibold text-slate-700 tabular-nums">
-                            Phần I ({item.counts.part1} câu)
-                          </div>
-                          <div className="mt-1 font-mono text-slate-900 leading-relaxed break-words">
-                            {formatPart1Preview(item.key)}
-                          </div>
-                        </div>
-                        <div className="rounded-xl bg-slate-50 p-2.5">
-                          <div className="font-semibold text-slate-700 tabular-nums">
-                            Phần II ({item.counts.part2Questions} câu · {item.counts.part2Subs} ý)
-                          </div>
-                          <div className="mt-1 font-mono text-slate-900 leading-relaxed break-words">
-                            {formatPart2Preview(item.key)}
-                          </div>
-                        </div>
-                        <div className="rounded-xl bg-slate-50 p-2.5">
-                          <div className="font-semibold text-slate-700 tabular-nums">
-                            Phần III ({item.counts.part3} câu)
-                          </div>
-                          <div className="mt-1 font-mono text-slate-900 leading-relaxed break-words">
-                            {formatPart3Preview(item.key)}
-                          </div>
-                        </div>
-                      </div>
-
-                      {item.warnings.length > 0 && (
-                        <p className="text-[11px] text-slate-500">
-                          {item.warnings.join(' ')}
-                        </p>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-
-              {/* Optional Exam Config Sync Banner */}
-              {structureDiffers && (
-                <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#0D5C63]/[0.04] border border-[#0D5C63]/20 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={syncExamConfig}
-                    onChange={(e) => setSyncExamConfig(e.target.checked)}
-                    data-testid="sync-exam-config-checkbox"
-                    className="mt-0.5 w-4 h-4 accent-[#0D5C63] rounded"
-                  />
-                  <span className="text-xs sm:text-sm text-slate-700 leading-relaxed">
-                    <strong className="text-slate-900">
-                      Đồng bộ số câu của kỳ thi theo file PDF
-                    </strong>{' '}
-                    (Phần I: <span className="font-mono font-semibold">{detectedStructure.maxP1}</span> ·
-                    Phần II: <span className="font-mono font-semibold">{detectedStructure.maxP2}</span> ·
-                    Phần III: <span className="font-mono font-semibold">{detectedStructure.maxP3}</span> câu — hiện tại đang là{' '}
-                    <span className="font-mono">
-                      {exam.config.part1Count}/{exam.config.part2Count}/{exam.config.part3Count}
-                    </span>
-                    ).
-                  </span>
-                </label>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Modal Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-slate-500">
+    <ModalSheet
+      open
+      onClose={onClose}
+      size="lg"
+      title="Import đáp án từ file PDF"
+      subtitle="Hỗ trợ tải nhiều file PDF cùng lúc và tự tách nhiều Mã đề trong cùng 1 file (Phần I, II, III)."
+      closeLabel="Đóng cửa sổ import PDF"
+      bodyClassName="space-y-5"
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-ink-muted">
             {invalidCodeCount > 0
               ? `Còn ${invalidCodeCount} mã đề chưa đủ 4 chữ số.`
               : selectedItems.length > 0
@@ -530,25 +244,292 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
                 : 'Chọn file PDF để xem trước đáp án trước khi lưu.'}
           </p>
           <div className="flex items-center gap-2 ml-auto">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[44px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition"
-            >
+            <Button type="button" variant="outline" size="md" onClick={onClose}>
               Hủy
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="primary"
+              size="md"
               disabled={!canConfirm}
               data-testid="confirm-import-pdf-keys"
               onClick={handleConfirm}
-              className="min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] disabled:opacity-45 rounded-xl transition whitespace-nowrap"
             >
               Lưu {selectedItems.length > 0 ? `${selectedItems.length} ` : ''}mã đề
-            </button>
+            </Button>
           </div>
         </div>
+      }
+    >
+      {/* Upload Dropzone */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragActive(true);
+        }}
+        onDragLeave={() => setDragActive(false)}
+        onDrop={handleDrop}
+        className={`rounded-2xl border-2 border-dashed p-5 text-center transition ${
+          dragActive
+            ? 'border-brand bg-brand-soft'
+            : 'border-border-strong bg-subtle/70 hover:border-brand/50'
+        }`}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,application/pdf"
+          multiple
+          onChange={handleFileChange}
+          data-testid="pdf-answer-file-input"
+          className="hidden"
+          aria-label="Chọn một hoặc nhiều file PDF đáp án"
+        />
+        <div className="w-11 h-11 rounded-xl bg-brand-soft text-brand-text mx-auto flex items-center justify-center">
+          {loading ? (
+            <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+          ) : (
+            <FileUp className="w-5 h-5" aria-hidden="true" />
+          )}
+        </div>
+        <p className="mt-2.5 text-sm font-semibold text-ink">
+          {loading
+            ? progressLabel || 'Đang phân tích file PDF...'
+            : 'Chọn hoặc kéo thả một hay nhiều file PDF bảng đáp án'}
+        </p>
+        <p className="mt-1 text-xs text-ink-muted max-w-lg mx-auto leading-relaxed">
+          Đọc trực tiếp bảng đáp án Phần I (A/B/C/D), Phần II (Đúng/Sai), Phần III (Trả lời ngắn) và lời giải chi tiết; tự dùng AI nếu là PDF ảnh scan.
+        </p>
+
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+          <Button
+            type="button"
+            variant="primary"
+            size="md"
+            disabled={loading}
+            onClick={() => fileInputRef.current?.click()}
+            icon={<FileUp className="w-4 h-4" aria-hidden="true" />}
+          >
+            {items.length > 0 ? 'Thêm file PDF khác' : 'Chọn nhiều file PDF'}
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            disabled={loading}
+            data-testid="try-sample-answer-pdf"
+            onClick={handleTrySamplePdf}
+            icon={<Sparkles className="w-4 h-4 text-brand-text" aria-hidden="true" />}
+          >
+            Thử file PDF mẫu (Mã đề 307)
+          </Button>
+        </div>
       </div>
-    </div>
+
+      {loading && items.length === 0 && (
+        <div className="space-y-3" aria-busy="true">
+          <SkeletonBlock className="h-24 rounded-2xl" />
+          <SkeletonBlock className="h-24 rounded-2xl" />
+        </div>
+      )}
+
+      {/* Errors */}
+      {errors.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70 p-3.5 space-y-1.5 text-xs sm:text-sm text-amber-900 dark:text-amber-200"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold inline-flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+              Lưu ý khi đọc file PDF
+            </span>
+            <button
+              type="button"
+              onClick={() => setErrors([])}
+              className="focus-ring text-xs font-medium text-amber-800 dark:text-amber-300 hover:underline rounded px-1.5 py-0.5"
+            >
+              Ẩn
+            </button>
+          </div>
+          <ul className="list-disc pl-5 space-y-0.5 text-xs">
+            {errors.map((err, i) => (
+              <li key={i}>{err}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Parsed Exam Codes Preview */}
+      {items.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-ink">
+              Đã đọc {items.length} mã đề ({selectedItems.length} mã đề được chọn lưu)
+            </h3>
+            <button
+              type="button"
+              onClick={() => {
+                setItems([]);
+                setErrors([]);
+              }}
+              className="focus-ring text-xs font-medium text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 rounded-lg px-2 py-1 transition"
+            >
+              Xóa danh sách
+            </button>
+          </div>
+
+          <div className="space-y-3" data-testid="parsed-pdf-keys-list">
+            {items.map((item) => {
+              const isOverwrite =
+                item.editedCode.length === 4 && existingCodes.has(item.editedCode);
+              const isDupInBatch =
+                item.selected &&
+                item.editedCode.length === 4 &&
+                duplicateBatchCodes.has(item.editedCode);
+              const isCodeInvalid = item.selected && item.editedCode.length !== 4;
+
+              return (
+                <article
+                  key={item.id}
+                  data-testid={`parsed-pdf-key-${item.editedCode || 'unknown'}`}
+                  className={`rounded-2xl border p-4 space-y-3 transition ${
+                    item.selected
+                      ? isCodeInvalid
+                        ? 'border-rose-400 bg-rose-500/10'
+                        : 'border-border-subtle bg-surface'
+                      : 'border-border-subtle bg-subtle/60 opacity-65'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <input
+                        type="checkbox"
+                        checked={item.selected}
+                        onChange={() => toggleItemSelected(item.id)}
+                        aria-label={`Chọn lưu mã đề ${item.editedCode || item.sourceFile}`}
+                        className="focus-ring w-5 h-5 accent-brand rounded cursor-pointer"
+                      />
+                      <div className="flex items-center gap-2">
+                        <label
+                          htmlFor={`code-${item.id}`}
+                          className="text-xs font-medium text-ink-secondary"
+                        >
+                          Mã đề (4 số):
+                        </label>
+                        <input
+                          id={`code-${item.id}`}
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={item.editedCode}
+                          onChange={(e) => updateItemCode(item.id, e.target.value)}
+                          placeholder="0307"
+                          className={`focus-ring w-24 min-h-[38px] px-2.5 py-1 text-base sm:text-sm font-mono font-bold tabular-nums rounded-lg border ${
+                            isCodeInvalid
+                              ? 'border-rose-400 bg-surface text-rose-700 dark:text-rose-300'
+                              : 'border-border-strong bg-surface text-ink focus:border-brand'
+                          }`}
+                        />
+                      </div>
+
+                      <div className="text-xs text-ink-muted flex items-center gap-1.5 flex-wrap">
+                        <FileText className="w-3.5 h-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+                        <span className="truncate max-w-[200px] sm:max-w-[260px]">
+                          {item.sourceFile}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{item.pageRange}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {isCodeInvalid ? (
+                        <StatusBadge tone="danger">Cần đủ 4 chữ số</StatusBadge>
+                      ) : isDupInBatch ? (
+                        <StatusBadge tone="warning">Trùng mã trong đợt tải</StatusBadge>
+                      ) : isOverwrite ? (
+                        <StatusBadge tone="warning">Ghi đè mã đề cũ</StatusBadge>
+                      ) : (
+                        <StatusBadge
+                          tone="success"
+                          icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />}
+                        >
+                          Mã đề mới
+                        </StatusBadge>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => removeItem(item.id)}
+                        aria-label={`Bỏ mã đề ${item.editedCode || item.sourceFile}`}
+                        className="focus-ring min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Compact Answer Summary Grid */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-border-subtle text-xs">
+                    <div className="rounded-xl bg-subtle p-2.5">
+                      <div className="font-semibold text-ink-secondary tabular-nums">
+                        Phần I ({item.counts.part1} câu)
+                      </div>
+                      <div className="mt-1 font-mono text-ink leading-relaxed break-words">
+                        {formatPart1Preview(item.key)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-subtle p-2.5">
+                      <div className="font-semibold text-ink-secondary tabular-nums">
+                        Phần II ({item.counts.part2Questions} câu · {item.counts.part2Subs} ý)
+                      </div>
+                      <div className="mt-1 font-mono text-ink leading-relaxed break-words">
+                        {formatPart2Preview(item.key)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-subtle p-2.5">
+                      <div className="font-semibold text-ink-secondary tabular-nums">
+                        Phần III ({item.counts.part3} câu)
+                      </div>
+                      <div className="mt-1 font-mono text-ink leading-relaxed break-words">
+                        {formatPart3Preview(item.key)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {item.warnings.length > 0 && (
+                    <p className="text-[11px] text-ink-muted">{item.warnings.join(' ')}</p>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+
+          {structureDiffers && (
+            <label className="flex items-start gap-3 p-3.5 rounded-xl bg-brand-soft border border-brand/25 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={syncExamConfig}
+                onChange={(e) => setSyncExamConfig(e.target.checked)}
+                data-testid="sync-exam-config-checkbox"
+                className="mt-0.5 w-4 h-4 accent-brand rounded"
+              />
+              <span className="text-xs sm:text-sm text-ink-secondary leading-relaxed">
+                <strong className="text-ink">Đồng bộ số câu của kỳ thi theo file PDF</strong>{' '}
+                (Phần I: <span className="font-mono font-semibold">{detectedStructure.maxP1}</span> ·
+                Phần II: <span className="font-mono font-semibold">{detectedStructure.maxP2}</span> ·
+                Phần III: <span className="font-mono font-semibold">{detectedStructure.maxP3}</span> câu — hiện tại đang là{' '}
+                <span className="font-mono">
+                  {exam.config.part1Count}/{exam.config.part2Count}/{exam.config.part3Count}
+                </span>
+                ).
+              </span>
+            </label>
+          )}
+        </div>
+      )}
+    </ModalSheet>
   );
 };

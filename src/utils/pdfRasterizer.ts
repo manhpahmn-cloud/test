@@ -1,10 +1,4 @@
-import * as pdfjsLib from 'pdfjs-dist';
-
-// Configure Vite-bundled worker for PDF.js so multi-page PDF rasterization works reliably offline/online
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url
-).toString();
+import { loadPdfJs } from './pdfLoader';
 
 export interface RasterizedSheetPage {
   sourceLabel: string;
@@ -67,8 +61,18 @@ async function rasterizeImageFile(file: File): Promise<HTMLCanvasElement> {
 export async function expandUploadedBatchFiles(
   files: File[],
   onProgress?: (info: { phase: 'preparing'; label: string }) => void
-): Promise<Array<{ sourceLabel: string; render: () => Promise<HTMLCanvasElement> }>> {
-  const jobs: Array<{ sourceLabel: string; render: () => Promise<HTMLCanvasElement> }> = [];
+): Promise<
+  Array<{
+    sourceLabel: string;
+    render: () => Promise<HTMLCanvasElement>;
+    cleanup?: () => Promise<void>;
+  }>
+> {
+  const jobs: Array<{
+    sourceLabel: string;
+    render: () => Promise<HTMLCanvasElement>;
+    cleanup?: () => Promise<void>;
+  }> = [];
 
   for (const file of files) {
     const isPdf =
@@ -76,32 +80,56 @@ export async function expandUploadedBatchFiles(
 
     if (isPdf) {
       onProgress?.({ phase: 'preparing', label: `Đang mở tệp PDF ${file.name}...` });
-      const buffer = await file.arrayBuffer();
+      const [pdfjsLib, buffer] = await Promise.all([loadPdfJs(), file.arrayBuffer()]);
       const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
       const pdfDoc = await loadingTask.promise;
       const totalPages = pdfDoc.numPages;
+      let destroyed = false;
+      let remainingPages = totalPages;
+
+      const destroyTask = async () => {
+        if (destroyed) return;
+        destroyed = true;
+        try {
+          await loadingTask.destroy();
+        } catch {
+          // ignore
+        }
+      };
+
+      if (totalPages === 0) {
+        await destroyTask();
+      }
 
       for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
         const label = `${file.name} · Trang ${pageNum}/${totalPages}`;
         jobs.push({
           sourceLabel: label,
+          cleanup: destroyTask,
           render: async () => {
             const page = await pdfDoc.getPage(pageNum);
-            const baseViewport = page.getViewport({ scale: 1 });
-            const targetScale = Math.min(
-              2.2,
-              MAX_SHEET_DIM / Math.max(1, Math.max(baseViewport.width, baseViewport.height))
-            );
-            const viewport = page.getViewport({ scale: Math.max(1.25, targetScale) });
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.round(viewport.width);
-            canvas.height = Math.round(viewport.height);
-            const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-            page.cleanup();
-            return canvas;
+            try {
+              const baseViewport = page.getViewport({ scale: 1 });
+              const targetScale = Math.min(
+                2.2,
+                MAX_SHEET_DIM / Math.max(1, Math.max(baseViewport.width, baseViewport.height))
+              );
+              const viewport = page.getViewport({ scale: Math.max(1.25, targetScale) });
+              const canvas = document.createElement('canvas');
+              canvas.width = Math.round(viewport.width);
+              canvas.height = Math.round(viewport.height);
+              const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+              return canvas;
+            } finally {
+              page.cleanup();
+              remainingPages -= 1;
+              if (remainingPages <= 0) {
+                void destroyTask();
+              }
+            }
           },
         });
       }

@@ -9,7 +9,37 @@ import type {
   StudentNameSource,
 } from '../types/exam';
 import { gradeSheet, splitPart3ToColumns } from '../omr/scoring';
-import { lookupRosterName, normalizeSbd } from './excelExport';
+
+/**
+ * Normalizes a Vietnamese exam registration number (SBD) while preserving leading zeros.
+ */
+export function normalizeSbd(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  return String(raw)
+    .trim()
+    .replace(/[\s.\-_]/g, '')
+    .replace(/[^0-9?]/g, '');
+}
+
+/**
+ * Matches a detected SBD against a class roster (exact match first, then numeric-value match ignoring leading zeros).
+ */
+export function lookupRosterName(roster: Record<string, string> | undefined, sbd: string): string | null {
+  if (!roster) return null;
+  const clean = normalizeSbd(sbd);
+  if (!clean || clean.includes('?')) return null;
+
+  if (roster[clean]) return roster[clean];
+
+  const stripped = clean.replace(/^0+/, '');
+  if (!stripped) return null;
+  for (const [key, name] of Object.entries(roster)) {
+    if (key.replace(/^0+/, '') === stripped) {
+      return name;
+    }
+  }
+  return null;
+}
 
 export interface MissingStudent {
   sbd: string;

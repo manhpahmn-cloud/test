@@ -1,8 +1,70 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+:root {
+  --bg-canvas: #F4F6F8;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #EEF2F5;
+  --border-subtle: #E2E8F0;
+  --border-strong: #CBD5E1;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
+  --brand-primary: #0D5C63;
+  --brand-primary-hover: #09454B;
+  --brand-primary-text: #0D5C63;
+  --brand-primary-soft: #E6F2F3;
+  --semantic-success: #047857;
+  --semantic-success-soft: #ECFDF5;
+  --semantic-warning: #B45309;
+  --semantic-warning-soft: #FFFBEB;
+  --semantic-danger: #BE123C;
+  --semantic-danger-soft: #FFF1F2;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-modal: 0 20px 40px -12px rgba(15, 23, 42, 0.18);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #0B1215;
+  --bg-surface: #131E22;
+  --bg-subtle: #1B292E;
+  --border-subtle: #26383F;
+  --border-strong: #364E57;
+  --text-primary: #F1F5F9;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
+  --brand-primary: #0F766E;
+  --brand-primary-hover: #115E59;
+  --brand-primary-text: #2DD4BF;
+  --brand-primary-soft: rgba(45, 212, 191, 0.14);
+  --semantic-success: #34D399;
+  --semantic-success-soft: #064E3B;
+  --semantic-warning: #FBBF24;
+  --semantic-warning-soft: #451A03;
+  --semantic-danger: #FB7185;
+  --semantic-danger-soft: #4C0519;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-modal: 0 20px 40px -12px rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
 @theme {
   --font-sans: "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-subtle: var(--bg-subtle);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-ink-muted: var(--text-muted);
+  --color-brand: var(--brand-primary);
+  --color-brand-hover: var(--brand-primary-hover);
+  --color-brand-text: var(--brand-primary-text);
+  --color-brand-soft: var(--brand-primary-soft);
 }
 
 @layer base {
@@ -14,8 +76,8 @@
 
   body {
     overscroll-behavior-y: none;
-    background-color: #F6F7F9;
-    color: #0F172A;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
   }
 }
 
@@ -25,6 +87,31 @@
 
 .pt-safe {
   padding-top: env(safe-area-inset-top);
+}
+
+.focus-ring:focus-visible {
+  outline: 2px solid var(--brand-primary-text);
+  outline-offset: 2px;
+}
+
+@keyframes shimmer-sweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--bg-subtle) 25%,
+    var(--border-subtle) 50%,
+    var(--bg-subtle) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer-sweep 1.4s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

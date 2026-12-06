@@ -1,4 +1,15 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  forwardRef,
+  lazy,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -13,6 +24,7 @@ import {
   ImageUp,
   LayoutGrid,
   Loader2,
+  Moon,
   Play,
   RefreshCw,
   Repeat,
@@ -21,6 +33,7 @@ import {
   Save,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   SwitchCamera,
   Timer,
   Undo2,
@@ -43,16 +56,17 @@ import {
   type SheetTemplate,
   type StudentNameSource,
 } from '../types/exam';
-import {
-  type CornerDetectionResult,
-  detectFiducialCorners,
-} from '../omr/detector';
+import type { CornerDetectionResult } from '../omr/detector';
 import {
   buildDetectFiducialOptions,
   createClassic50Template,
   renderCustomTemplateSampleRgba,
-  warpAndScanWithTemplateAutoDetect,
 } from '../omr/customTemplates';
+import {
+  detectCornersAsync,
+  warpAndScanAsync,
+} from '../omr/omrWorkerClient';
+import { releaseCanvas } from '../utils/mediaVault';
 import {
   cropStudentNameStrip,
   drawGradingOverlay,
@@ -60,7 +74,6 @@ import {
 } from '../omr/sampleSheet';
 import { gradeSheet, splitPart3ToColumns } from '../omr/scoring';
 import type { BatchDuplicatePolicy } from '../omr/batch';
-import { lookupRosterName } from '../utils/excelExport';
 import { recognizeStudentNamesBatch } from '../utils/nameOcrClient';
 import { playScanSuccessTone } from '../utils/feedback';
 import {
@@ -70,14 +83,23 @@ import {
   stopMediaStream,
   type CameraDeviceOption,
 } from '../utils/cameraStream';
-import { computeRosterProgress } from '../utils/rosterUtils';
+import { computeRosterProgress, lookupRosterName } from '../utils/rosterUtils';
 import { CornerAlignCanvas } from './CornerAlignCanvas';
-import { BatchScannerView } from './BatchScannerView';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { SegmentedTabs } from './ui/SegmentedTabs';
+import { SkeletonBlock } from './ui/SkeletonBlock';
+import { Button } from './ui/Button';
+
+const BatchScannerView = lazy(() =>
+  import('./BatchScannerView').then((m) => ({ default: m.BatchScannerView }))
+);
 
 interface ScannerViewProps {
   exam: Exam;
   templates: SheetTemplate[];
   scanMode: ScanMode;
+  isDark?: boolean;
+  onToggleTheme?: () => void;
   onChangeScanMode: (mode: ScanMode) => void;
   onSavePaper: (paper: GradedPaper, replacePaperId?: string) => void;
   onDeletePaper: (paperId: string) => void;
@@ -86,6 +108,7 @@ interface ScannerViewProps {
   onSaveMasterKey: (key: AnswerKey) => void;
   onOpenTemplateStudio: () => void;
   onGoToResults: () => void;
+  onUnsavedBatchChange?: (dirty: boolean) => void;
 }
 
 interface WarpedBufferState {
@@ -184,13 +207,159 @@ function signatureMeanAbsDiff(a: Uint8Array, b: Uint8Array): number {
   for (let i = 0; i < a.length; i++) {
     sum += Math.abs(a[i] - b[i]);
   }
-  return sum / a.length;
+  return sum / Math.max(1, a.length);
 }
+
+interface ScannerCountdownHandle {
+  updateTiming: (timing: {
+    captureCountdownSec: number | null;
+    captureProgress: number;
+    swapCooldownSec: number;
+  }) => void;
+}
+
+interface ScannerLiveStatusPillProps {
+  continuousMode: boolean;
+  continuousStage: 'ready' | 'awaiting_swap';
+  continuousCount: number;
+  continuousSwapDelayMs: number;
+  autoCapture: boolean;
+  liveStatus: 'searching' | 'aligning' | 'locking' | 'locked';
+  liveMarkersFound: number;
+  liveIsFourCorner: boolean;
+  swapDetected: boolean;
+}
+
+const ScannerLiveStatusPill = forwardRef<ScannerCountdownHandle, ScannerLiveStatusPillProps>(
+  (
+    {
+      continuousMode,
+      continuousStage,
+      continuousCount,
+      continuousSwapDelayMs,
+      autoCapture,
+      liveStatus,
+      liveMarkersFound,
+      liveIsFourCorner,
+      swapDetected,
+    },
+    ref
+  ) => {
+    const [timing, setTiming] = useState<{
+      captureCountdownSec: number | null;
+      captureProgress: number;
+      swapCooldownSec: number;
+    }>({
+      captureCountdownSec: null,
+      captureProgress: 0,
+      swapCooldownSec: 0,
+    });
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        updateTiming: (next) => {
+          setTiming((prev) => {
+            const nextCd = next.captureCountdownSec === null ? null : Math.round(next.captureCountdownSec * 10) / 10;
+            const nextProg = Math.round(next.captureProgress * 50) / 50;
+            const nextSwap = Math.round(next.swapCooldownSec * 10) / 10;
+            if (
+              prev.captureCountdownSec === nextCd &&
+              prev.captureProgress === nextProg &&
+              prev.swapCooldownSec === nextSwap
+            ) {
+              return prev;
+            }
+            return {
+              captureCountdownSec: nextCd,
+              captureProgress: nextProg,
+              swapCooldownSec: nextSwap,
+            };
+          });
+        },
+      }),
+      []
+    );
+
+    const { captureCountdownSec, captureProgress, swapCooldownSec } = timing;
+
+    return (
+      <div className="absolute bottom-3 inset-x-4 z-10 flex justify-center">
+        <div
+          className={`relative overflow-hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium backdrop-blur-md shadow-sm ${
+            continuousMode && continuousStage === 'awaiting_swap'
+              ? 'bg-amber-600/95 text-white'
+              : liveStatus === 'locked'
+                ? 'bg-emerald-600/90 text-white'
+                : liveStatus === 'locking'
+                  ? 'bg-[#0D5C63]/95 text-white'
+                  : liveStatus === 'aligning'
+                    ? 'bg-sky-700/90 text-white'
+                    : 'bg-slate-950/75 text-slate-100'
+          }`}
+        >
+          <span className="relative z-10 tabular-nums">
+            {continuousMode && continuousStage === 'awaiting_swap'
+              ? swapCooldownSec > 0
+                ? swapDetected
+                  ? `Đã đổi tờ — Bắt đầu căn sau ${swapCooldownSec.toFixed(1)}s`
+                  : `Đã lưu bài #${continuousCount} — Đổi tờ mới (${swapCooldownSec.toFixed(1)}s)`
+                : `Đã lưu bài #${continuousCount} — Rút tờ cũ và đặt tờ tiếp theo`
+              : liveStatus === 'locked'
+                ? !continuousMode && !autoCapture
+                  ? 'Đã khóa góc — Bấm "Chụp & chấm ngay"'
+                  : continuousMode
+                    ? `Đã khóa góc — Đang chấm & lưu bài #${continuousCount + 1}...`
+                    : liveIsFourCorner
+                      ? 'Đã khóa 4/4 góc — Đang chụp...'
+                      : `Đã khóa ${liveMarkersFound}/10 mốc — Đang chụp...`
+                : liveStatus === 'aligning'
+                  ? 'Đang căn chỉnh — Giữ yên tay...'
+                  : liveStatus === 'locking'
+                    ? captureCountdownSec !== null
+                      ? continuousMode
+                        ? `Giữ yên — Tự quét bài #${continuousCount + 1} sau ${captureCountdownSec.toFixed(1)}s`
+                        : `Giữ yên — Tự chụp sau ${captureCountdownSec.toFixed(1)}s`
+                      : liveIsFourCorner
+                        ? `Tìm thấy ${liveMarkersFound}/4 góc — Giữ yên tay...`
+                        : `Tìm thấy ${liveMarkersFound}/10 mốc — Giữ yên tay...`
+                    : 'Đưa trọn tờ phiếu vào khung hình'}
+          </span>
+
+          {continuousMode && continuousStage === 'awaiting_swap' && swapCooldownSec > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute bottom-0 left-0 h-1 bg-amber-200/95 transition-all duration-150"
+              style={{
+                width: `${Math.min(
+                  100,
+                  Math.round(((swapCooldownSec * 1000) / Math.max(1, continuousSwapDelayMs)) * 100)
+                )}%`,
+              }}
+            />
+          )}
+
+          {!(continuousMode && continuousStage === 'awaiting_swap') &&
+            liveStatus === 'locking' &&
+            captureProgress > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute bottom-0 left-0 h-1 bg-emerald-300/95 transition-all duration-150"
+                style={{ width: `${Math.round(captureProgress * 100)}%` }}
+              />
+            )}
+        </div>
+      </div>
+    );
+  }
+);
 
 export const ScannerView: React.FC<ScannerViewProps> = ({
   exam,
   templates,
   scanMode,
+  isDark = false,
+  onToggleTheme,
   onChangeScanMode,
   onSavePaper,
   onDeletePaper,
@@ -199,6 +368,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   onSaveMasterKey,
   onOpenTemplateStudio,
   onGoToResults,
+  onUnsavedBatchChange,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const trackingCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -255,9 +425,67 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [liveStatus, setLiveStatus] = useState<'searching' | 'aligning' | 'locking' | 'locked'>('searching');
   const [liveMarkersFound, setLiveMarkersFound] = useState<number>(0);
   const [liveIsFourCorner, setLiveIsFourCorner] = useState<boolean>(false);
-  const [captureCountdownSec, setCaptureCountdownSec] = useState<number | null>(null);
-  const [captureProgress, setCaptureProgress] = useState<number>(0);
-  const [swapCooldownSec, setSwapCooldownSec] = useState<number>(0);
+
+  const countdownOverlayRef = useRef<ScannerCountdownHandle | null>(null);
+  const liveStatusRef = useRef<'searching' | 'aligning' | 'locking' | 'locked'>('searching');
+  const liveMarkersFoundRef = useRef<number>(0);
+  const liveIsFourCornerRef = useRef<boolean>(false);
+  const continuousStageStateRef = useRef<'ready' | 'awaiting_swap'>('ready');
+  const swapDetectedStateRef = useRef<boolean>(false);
+
+  const setLiveStatusIfChanged = useCallback(
+    (next: 'searching' | 'aligning' | 'locking' | 'locked') => {
+      if (liveStatusRef.current !== next) {
+        liveStatusRef.current = next;
+        setLiveStatus(next);
+      }
+    },
+    []
+  );
+
+  const setLiveMarkersIfChanged = useCallback((next: number) => {
+    if (liveMarkersFoundRef.current !== next) {
+      liveMarkersFoundRef.current = next;
+      setLiveMarkersFound(next);
+    }
+  }, []);
+
+  const setLiveFourCornerIfChanged = useCallback((next: boolean) => {
+    if (liveIsFourCornerRef.current !== next) {
+      liveIsFourCornerRef.current = next;
+      setLiveIsFourCorner(next);
+    }
+  }, []);
+
+  const setContinuousStageIfChanged = useCallback((next: 'ready' | 'awaiting_swap') => {
+    continuousStageRef.current = next;
+    if (continuousStageStateRef.current !== next) {
+      continuousStageStateRef.current = next;
+      setContinuousStage(next);
+    }
+  }, []);
+
+  const setSwapDetectedIfChanged = useCallback((next: boolean) => {
+    swapDetectedRef.current = next;
+    if (swapDetectedStateRef.current !== next) {
+      swapDetectedStateRef.current = next;
+      setSwapDetected(next);
+    }
+  }, []);
+
+  const hasAnyFilledAnswer = useMemo(() => {
+    return exam.answerKeys.some((key) => {
+      if (Object.values(key.part1).some((v) => v != null)) return true;
+      if (
+        Object.values(key.part2).some((row) =>
+          row ? Object.values(row).some((v) => v != null) : false
+        )
+      ) {
+        return true;
+      }
+      return Object.values(key.part3).some((v) => Boolean(v && v.trim().length > 0));
+    });
+  }, [exam.answerKeys]);
   const [swapDetected, setSwapDetected] = useState<boolean>(false);
   const [showScanOptions, setShowScanOptions] = useState<boolean>(false);
   const [showSampleTests, setShowSampleTests] = useState<boolean>(false);
@@ -267,8 +495,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     lockStartAtRef.current = null;
     lockAnchorQuadRef.current = null;
     prevLockedQuadRef.current = null;
-    setCaptureCountdownSec(null);
-    setCaptureProgress(0);
+    countdownOverlayRef.current?.updateTiming({
+      captureCountdownSec: null,
+      captureProgress: 0,
+      swapCooldownSec: 0,
+    });
     try {
       window.localStorage.setItem(AUTO_CAPTURE_DELAY_STORAGE_KEY, String(ms));
     } catch {
@@ -321,7 +552,31 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [examCodeInput, setExamCodeInput] = useState('');
   const [part4Score, setPart4Score] = useState<number>(0);
   const [savedNotice, setSavedNotice] = useState('');
+  const [savedPaperId, setSavedPaperId] = useState<string | null>(null);
+  const [continuousWarningQueue, setContinuousWarningQueue] = useState<
+    Array<{ paperId: string; sbd: string; examCode: string }>
+  >([]);
+  const [hasUnsavedBatchLocal, setHasUnsavedBatchLocal] = useState(false);
+  const [pendingSubMode, setPendingSubMode] = useState<ScanMode | null>(null);
   const [reviewSection, setReviewSection] = useState<'p1' | 'p2' | 'p3'>('p1');
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+
+  const handleBatchDirtyChange = useCallback(
+    (dirty: boolean) => {
+      setHasUnsavedBatchLocal(dirty);
+      onUnsavedBatchChange?.(dirty);
+    },
+    [onUnsavedBatchChange]
+  );
+
+  const requestScanModeSwitch = (targetMode: ScanMode) => {
+    if (scanMode === 'batch' && targetMode !== 'batch' && hasUnsavedBatchLocal) {
+      setPendingSubMode(targetMode);
+      return;
+    }
+    if (targetMode === 'batch') stopCamera();
+    onChangeScanMode(targetMode);
+  };
 
   const stopCamera = useCallback(() => {
     cameraSessionIdRef.current += 1;
@@ -352,19 +607,28 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     swapCooldownUntilRef.current = 0;
     swapDetectedRef.current = false;
     continuousBusyRef.current = false;
-    setContinuousStage('ready');
+    setContinuousStageIfChanged('ready');
     setCameraActive(false);
     setCameraStarting(false);
     setNeedsTapToPlay(false);
     setTorchOn(false);
     setTorchSupported(false);
-    setLiveStatus('searching');
-    setLiveMarkersFound(0);
-    setCaptureCountdownSec(null);
-    setCaptureProgress(0);
-    setSwapCooldownSec(0);
-    setSwapDetected(false);
-  }, []);
+    setLiveStatusIfChanged('searching');
+    setLiveMarkersIfChanged(0);
+    setLiveFourCornerIfChanged(false);
+    setSwapDetectedIfChanged(false);
+    countdownOverlayRef.current?.updateTiming({
+      captureCountdownSec: null,
+      captureProgress: 0,
+      swapCooldownSec: 0,
+    });
+  }, [
+    setContinuousStageIfChanged,
+    setLiveFourCornerIfChanged,
+    setLiveMarkersIfChanged,
+    setLiveStatusIfChanged,
+    setSwapDetectedIfChanged,
+  ]);
 
   // Ensure iOS WebKit attributes (playsinline + webkit-playsinline + muted) are set on mount
   useEffect(() => {
@@ -379,8 +643,53 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     };
   }, [stopCamera]);
 
+  // Keep screen awake via Screen Wake Lock API while camera is actively scanning
+  useEffect(() => {
+    if (!cameraActive) {
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const requestWakeLock = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (!nav.wakeLock || document.visibilityState !== 'visible') return;
+        const sentinel = await nav.wakeLock.request('screen');
+        if (cancelled) {
+          void sentinel.release().catch(() => {});
+        } else {
+          wakeLockRef.current = sentinel;
+        }
+      } catch {
+        // Ignore if unsupported or denied
+      }
+    };
+
+    void requestWakeLock();
+    const handleVis = () => {
+      if (document.visibilityState === 'visible' && !cancelled) {
+        void requestWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVis);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVis);
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [cameraActive]);
+
   const runWarpAndScan = useCallback(
-    (
+    async (
       src: HTMLCanvasElement,
       corners: CornerQuad,
       sens: number,
@@ -390,17 +699,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       const ctx = src.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
       const imgData = ctx.getImageData(0, 0, src.width, src.height);
-      const { warped, detected: det, effectiveQuad, wasFlipped180 } = warpAndScanWithTemplateAutoDetect(
-        imgData.data,
-        src.width,
-        src.height,
-        corners,
-        exam.config,
-        sens,
+      const { warped, detected: det, effectiveQuad, wasFlipped180 } = await warpAndScanAsync({
+        rgba: imgData.data,
+        width: src.width,
+        height: src.height,
+        quad: corners,
+        config: exam.config,
+        sensitivity: sens,
         templates,
-        overrideTemplateId ?? selectedTemplateId,
-        verifiedInnerMarkers
-      );
+        preferredTemplateId: overrideTemplateId ?? selectedTemplateId,
+        verifiedCv1239InnerMarkers: verifiedInnerMarkers,
+        transferRgba: true,
+      });
       if (wasFlipped180) {
         setQuad(effectiveQuad);
       }
@@ -420,12 +730,13 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       setSingleOcrNotice('');
       setPart4Score(0);
       setSavedNotice('');
+      setSavedPaperId(null);
     },
     [exam.config, exam.roster, selectedTemplateId, templates]
   );
 
   const processCapturedCanvas = useCallback(
-    (canvas: HTMLCanvasElement) => {
+    async (canvas: HTMLCanvasElement) => {
       stopCamera();
       const maxDim = 1500;
       let workingCanvas = canvas;
@@ -437,23 +748,25 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         scaled
           .getContext('2d', { willReadFrequently: true })!
           .drawImage(canvas, 0, 0, scaled.width, scaled.height);
+        releaseCanvas(canvas);
         workingCanvas = scaled;
       }
 
       const ctx = workingCanvas.getContext('2d', { willReadFrequently: true })!;
       const imgData = ctx.getImageData(0, 0, workingCanvas.width, workingCanvas.height);
-      const cornerRes = detectFiducialCorners(
-        imgData.data,
-        workingCanvas.width,
-        workingCanvas.height,
-        detectOptions
-      );
+      const cornerRes = await detectCornersAsync({
+        rgba: imgData.data,
+        width: workingCanvas.width,
+        height: workingCanvas.height,
+        options: detectOptions,
+        transferRgba: true,
+      });
 
       setSourceCanvas(workingCanvas);
       setQuad(cornerRes.quad);
       setCornerInfo(cornerRes);
       setAlignMode(!cornerRes.autoDetected);
-      runWarpAndScan(workingCanvas, cornerRes.quad, sensitivity, cornerRes.verifiedInnerMarkers);
+      await runWarpAndScan(workingCanvas, cornerRes.quad, sensitivity, cornerRes.verifiedInnerMarkers);
       if (cornerRes.autoDetected) {
         playScanSuccessTone(soundEnabled);
       }
@@ -468,11 +781,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     c.width = video.videoWidth;
     c.height = video.videoHeight;
     c.getContext('2d', { willReadFrequently: true })!.drawImage(video, 0, 0);
-    processCapturedCanvas(c);
+    void processCapturedCanvas(c);
   }, [processCapturedCanvas]);
 
   const captureAndSaveContinuous = useCallback(
-    (frameSignature: Uint8Array) => {
+    async (frameSignature: Uint8Array) => {
       const video = videoRef.current;
       if (!video || !video.videoWidth || continuousBusyRef.current) return;
       continuousBusyRef.current = true;
@@ -492,29 +805,33 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           scaled
             .getContext('2d', { willReadFrequently: true })!
             .drawImage(raw, 0, 0, scaled.width, scaled.height);
+          releaseCanvas(raw);
           working = scaled;
         }
 
         const ctx = working.getContext('2d', { willReadFrequently: true });
         if (!ctx) return;
         const imgData = ctx.getImageData(0, 0, working.width, working.height);
-        const cornerRes = detectFiducialCorners(
-          imgData.data,
-          working.width,
-          working.height,
-          detectOptions
-        );
-        const { warped, detected: det, templateUsed } = warpAndScanWithTemplateAutoDetect(
-          imgData.data,
-          working.width,
-          working.height,
-          cornerRes.quad,
-          exam.config,
+        const cornerRes = await detectCornersAsync({
+          rgba: imgData.data,
+          width: working.width,
+          height: working.height,
+          options: detectOptions,
+          transferRgba: true,
+        });
+        const imgDataForWarp = ctx.getImageData(0, 0, working.width, working.height);
+        const { warped, detected: det, templateUsed } = await warpAndScanAsync({
+          rgba: imgDataForWarp.data,
+          width: working.width,
+          height: working.height,
+          quad: cornerRes.quad,
+          config: exam.config,
           sensitivity,
           templates,
-          selectedTemplateId,
-          cornerRes.verifiedInnerMarkers
-        );
+          preferredTemplateId: selectedTemplateId,
+          verifiedCv1239InnerMarkers: cornerRes.verifiedInnerMarkers,
+          transferRgba: true,
+        });
 
         const cleanSbd = det.sbd.replace(/\?/g, '');
         const cleanCode = det.examCode.replace(/\?/g, '');
@@ -550,21 +867,22 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         const p1Sig = Array.from({ length: Math.min(12, exam.config.part1Count) }, (_, i) => det.part1[i + 1] ?? '_').join('');
         const fingerprint = `${cleanSbd || det.sbd}|${cleanCode || det.examCode}|${p1Sig}`;
         if (fingerprint === lastSavedFingerprintRef.current) {
+          releaseCanvas(working);
           // Same paper held steady — enter swap-cooldown without duplicate save
           const duplicateCooldown = Math.min(1500, continuousSwapDelayMs);
           lastSwapLumaRef.current = frameSignature;
           missingSheetTicksRef.current = 0;
           swapCooldownUntilRef.current = Date.now() + duplicateCooldown;
-          swapDetectedRef.current = false;
           lockStartAtRef.current = null;
           lockAnchorQuadRef.current = null;
           prevLockedQuadRef.current = null;
-          continuousStageRef.current = 'awaiting_swap';
-          setContinuousStage('awaiting_swap');
-          setSwapDetected(false);
-          setSwapCooldownSec(duplicateCooldown / 1000);
-          setCaptureCountdownSec(null);
-          setCaptureProgress(0);
+          setContinuousStageIfChanged('awaiting_swap');
+          setSwapDetectedIfChanged(false);
+          countdownOverlayRef.current?.updateTiming({
+            captureCountdownSec: null,
+            captureProgress: 0,
+            swapCooldownSec: duplicateCooldown / 1000,
+          });
           return;
         }
 
@@ -581,6 +899,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           .getContext('2d', { willReadFrequently: true })!
           .drawImage(overlayCanvas, 0, 0, thumb.width, thumb.height);
         const thumbnailDataUrl = thumb.toDataURL('image/jpeg', 0.72);
+        releaseCanvas(thumb);
+        releaseCanvas(overlayCanvas);
+        releaseCanvas(working);
 
         const rosterHit = lookupRosterName(exam.roster, cleanSbd);
         const paperId = `paper-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -613,16 +934,23 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         lastSwapLumaRef.current = frameSignature;
         missingSheetTicksRef.current = 0;
         swapCooldownUntilRef.current = Date.now() + continuousSwapDelayMs;
-        swapDetectedRef.current = false;
         lockStartAtRef.current = null;
         lockAnchorQuadRef.current = null;
         prevLockedQuadRef.current = null;
-        continuousStageRef.current = 'awaiting_swap';
-        setContinuousStage('awaiting_swap');
-        setSwapDetected(false);
-        setSwapCooldownSec(continuousSwapDelayMs / 1000);
-        setCaptureCountdownSec(null);
-        setCaptureProgress(0);
+        setContinuousStageIfChanged('awaiting_swap');
+        setSwapDetectedIfChanged(false);
+        countdownOverlayRef.current?.updateTiming({
+          captureCountdownSec: null,
+          captureProgress: 0,
+          swapCooldownSec: continuousSwapDelayMs / 1000,
+        });
+
+        if (hasWarning) {
+          setContinuousWarningQueue((prev) => [
+            ...prev,
+            { paperId, sbd: paper.sbd, examCode: paper.examCode },
+          ]);
+        }
 
         setContinuousCount((prev) => {
           const nextOrder = prev + 1;
@@ -654,222 +982,288 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       pauseOnWarning,
       selectedTemplateId,
       sensitivity,
+      setContinuousStageIfChanged,
+      setSwapDetectedIfChanged,
       soundEnabled,
       stopCamera,
       templates,
     ]
   );
 
-  // Real-time frame-free fiducial tracking loop while camera is live
+  // Self-paced rAF + Web Worker fiducial tracking loop while camera is live
   useEffect(() => {
     if (!cameraActive) return;
 
-    const timer = window.setInterval(() => {
+    let cancelled = false;
+    let inFlight = false;
+    let rafId = 0;
+    let lastSubmittedAt = 0;
+
+    const processFrame = async () => {
+      if (cancelled) return;
+      const now = Date.now();
+      if (inFlight || now - lastSubmittedAt < 90) {
+        rafId = window.requestAnimationFrame(() => void processFrame());
+        return;
+      }
+
       const video = videoRef.current;
       const overlay = trackingCanvasRef.current;
-      if (!video || !overlay || video.readyState < 2 || !video.videoWidth) return;
-
-      const now = Date.now();
-      const vw = video.videoWidth;
-      const vh = video.videoHeight;
-      const targetW = 420;
-      const targetH = Math.max(120, Math.round((targetW * vh) / vw));
-
-      if (!scratchCanvasRef.current) {
-        scratchCanvasRef.current = document.createElement('canvas');
+      if (!video || !overlay || video.readyState < 2 || !video.videoWidth) {
+        rafId = window.requestAnimationFrame(() => void processFrame());
+        return;
       }
-      const scratch = scratchCanvasRef.current;
-      scratch.width = targetW;
-      scratch.height = targetH;
-      const sctx = scratch.getContext('2d', { willReadFrequently: true });
-      if (!sctx) return;
-      sctx.drawImage(video, 0, 0, targetW, targetH);
 
-      const frameData = sctx.getImageData(0, 0, targetW, targetH);
-      const res = detectFiducialCorners(frameData.data, targetW, targetH, detectOptions);
+      inFlight = true;
+      lastSubmittedAt = now;
+      try {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        const targetW = 420;
+        const targetH = Math.max(120, Math.round((targetW * vh) / vw));
 
-      // Draw live quadrilateral tracking overlay directly over the video
-      overlay.width = targetW;
-      overlay.height = targetH;
-      const octx = overlay.getContext('2d');
-      if (octx) {
-        octx.clearRect(0, 0, targetW, targetH);
-        if (res.autoDetected) {
-          const q = res.quad;
-          const awaitingSwap = continuousMode && continuousStageRef.current === 'awaiting_swap';
-          octx.save();
-          octx.beginPath();
-          octx.moveTo(q.tl.x, q.tl.y);
-          octx.lineTo(q.tr.x, q.tr.y);
-          octx.lineTo(q.br.x, q.br.y);
-          octx.lineTo(q.bl.x, q.bl.y);
-          octx.closePath();
-          octx.fillStyle = awaitingSwap
-            ? 'rgba(245, 158, 11, 0.14)'
-            : 'rgba(16, 185, 129, 0.14)';
-          octx.fill();
-          octx.strokeStyle = awaitingSwap ? '#F59E0B' : '#34D399';
-          octx.lineWidth = 3;
-          octx.stroke();
-
-          for (const pt of [q.tl, q.tr, q.br, q.bl]) {
-            const half = 9;
-            octx.fillStyle = awaitingSwap
-              ? 'rgba(245, 158, 11, 0.22)'
-              : 'rgba(16, 185, 129, 0.22)';
-            octx.fillRect(pt.x - half, pt.y - half, half * 2, half * 2);
-            octx.strokeStyle = awaitingSwap ? '#F59E0B' : '#34D399';
-            octx.lineWidth = 2.5;
-            octx.strokeRect(pt.x - half, pt.y - half, half * 2, half * 2);
-
-            octx.beginPath();
-            octx.arc(pt.x, pt.y, 2.5, 0, Math.PI * 2);
-            octx.fillStyle = '#FFFFFF';
-            octx.fill();
-          }
-          octx.restore();
+        if (!scratchCanvasRef.current) {
+          scratchCanvasRef.current = document.createElement('canvas');
         }
-      }
+        const scratch = scratchCanvasRef.current;
+        if (scratch.width !== targetW || scratch.height !== targetH) {
+          scratch.width = targetW;
+          scratch.height = targetH;
+        }
+        const sctx = scratch.getContext('2d', { willReadFrequently: true });
+        if (!sctx) return;
+        sctx.drawImage(video, 0, 0, targetW, targetH);
 
-      const hasCustomTemplates = templates.some((t) => !t.isBuiltIn);
-      const allowFourCornerCustom =
-        res.foundCount === 4 &&
-        (res.refinedCornersCount ?? 0) >= 3 &&
-        hasCustomTemplates &&
-        selectedTemplateId !== BUILT_IN_CV1239_TEMPLATE_ID;
-      const isSheetLocked =
-        res.autoDetected && (res.verifiedInnerMarkers >= 3 || allowFourCornerCustom);
-      const isFourCornerOnly = res.verifiedInnerMarkers === 0 && res.foundCount === 4;
-      setLiveIsFourCorner(isFourCornerOnly);
-      const displayCount = isFourCornerOnly ? res.foundCount : 4 + res.verifiedInnerMarkers;
+        const frameData = sctx.getImageData(0, 0, targetW, targetH);
+        const isContinuousGrading = continuousMode && scanMode === 'grade';
+        const continuousFrameSig = isContinuousGrading
+          ? computeCenterSignature16x16(frameData.data, targetW, targetH)
+          : null;
 
-      const isContinuousGrading = continuousMode && scanMode === 'grade';
-      let continuousFrameSig: Uint8Array | null = null;
+        const res = await detectCornersAsync({
+          rgba: frameData.data,
+          width: targetW,
+          height: targetH,
+          options: detectOptions,
+          transferRgba: true,
+        });
+        if (cancelled) return;
 
-      // Continuous rapid scan state machine: enforce both real sheet swap AND configurable cooldown delay
-      if (isContinuousGrading) {
-        continuousFrameSig = computeCenterSignature16x16(frameData.data, targetW, targetH);
-        if (continuousStageRef.current === 'awaiting_swap') {
-          if (!isSheetLocked) {
-            missingSheetTicksRef.current += 1;
-          } else {
-            missingSheetTicksRef.current = 0;
+        // Draw live quadrilateral tracking overlay directly over the video
+        if (overlay.width !== targetW || overlay.height !== targetH) {
+          overlay.width = targetW;
+          overlay.height = targetH;
+        }
+        const octx = overlay.getContext('2d');
+        if (octx) {
+          octx.clearRect(0, 0, targetW, targetH);
+          if (res.autoDetected) {
+            const q = res.quad;
+            const awaitingSwap = continuousMode && continuousStageRef.current === 'awaiting_swap';
+            octx.save();
+            octx.beginPath();
+            octx.moveTo(q.tl.x, q.tl.y);
+            octx.lineTo(q.tr.x, q.tr.y);
+            octx.lineTo(q.br.x, q.br.y);
+            octx.lineTo(q.bl.x, q.bl.y);
+            octx.closePath();
+            octx.fillStyle = awaitingSwap
+              ? 'rgba(245, 158, 11, 0.14)'
+              : 'rgba(16, 185, 129, 0.14)';
+            octx.fill();
+            octx.strokeStyle = awaitingSwap ? '#F59E0B' : '#34D399';
+            octx.lineWidth = 3;
+            octx.stroke();
+
+            for (const pt of [q.tl, q.tr, q.br, q.bl]) {
+              const half = 9;
+              octx.fillStyle = awaitingSwap
+                ? 'rgba(245, 158, 11, 0.22)'
+                : 'rgba(16, 185, 129, 0.22)';
+              octx.fillRect(pt.x - half, pt.y - half, half * 2, half * 2);
+              octx.strokeStyle = awaitingSwap ? '#F59E0B' : '#34D399';
+              octx.lineWidth = 2.5;
+              octx.strokeRect(pt.x - half, pt.y - half, half * 2, half * 2);
+
+              octx.beginPath();
+              octx.arc(pt.x, pt.y, 2.5, 0, Math.PI * 2);
+              octx.fillStyle = '#FFFFFF';
+              octx.fill();
+            }
+            octx.restore();
           }
-          const diff = lastSwapLumaRef.current
-            ? signatureMeanAbsDiff(continuousFrameSig, lastSwapLumaRef.current)
-            : 99;
-          if (diff > 18 || missingSheetTicksRef.current >= 2) {
-            swapDetectedRef.current = true;
-            setSwapDetected(true);
-          }
+        }
 
-          const cooldownLeftMs = Math.max(0, swapCooldownUntilRef.current - now);
-          setSwapCooldownSec(cooldownLeftMs > 0 ? cooldownLeftMs / 1000 : 0);
+        const hasCustomTemplates = templates.some((t) => !t.isBuiltIn);
+        const allowFourCornerCustom =
+          res.foundCount === 4 &&
+          (res.refinedCornersCount ?? 0) >= 3 &&
+          hasCustomTemplates &&
+          selectedTemplateId !== BUILT_IN_CV1239_TEMPLATE_ID;
+        const isSheetLocked =
+          res.autoDetected && (res.verifiedInnerMarkers >= 3 || allowFourCornerCustom);
+        const isFourCornerOnly = res.verifiedInnerMarkers === 0 && res.foundCount === 4;
+        setLiveFourCornerIfChanged(isFourCornerOnly);
+        const displayCount = isFourCornerOnly ? res.foundCount : 4 + res.verifiedInnerMarkers;
 
-          if (cooldownLeftMs <= 0 && swapDetectedRef.current) {
-            continuousStageRef.current = 'ready';
-            setContinuousStage('ready');
-            lastSwapLumaRef.current = null;
-            missingSheetTicksRef.current = 0;
-            swapDetectedRef.current = false;
-            setSwapDetected(false);
-            setSwapCooldownSec(0);
-            lockStartAtRef.current = null;
-            lockAnchorQuadRef.current = null;
-            prevLockedQuadRef.current = null;
-            setCaptureCountdownSec(null);
-            setCaptureProgress(0);
-            setLiveStatus('searching');
+        const tickNow = Date.now();
+
+        // Continuous rapid scan state machine
+        if (isContinuousGrading && continuousFrameSig) {
+          if (continuousStageRef.current === 'awaiting_swap') {
+            if (!isSheetLocked) {
+              missingSheetTicksRef.current += 1;
+            } else {
+              missingSheetTicksRef.current = 0;
+            }
+            const diff = lastSwapLumaRef.current
+              ? signatureMeanAbsDiff(continuousFrameSig, lastSwapLumaRef.current)
+              : 99;
+            if (diff > 18 || missingSheetTicksRef.current >= 2) {
+              setSwapDetectedIfChanged(true);
+            }
+
+            const cooldownLeftMs = Math.max(0, swapCooldownUntilRef.current - tickNow);
+
+            if (cooldownLeftMs <= 0 && swapDetectedRef.current) {
+              setContinuousStageIfChanged('ready');
+              lastSwapLumaRef.current = null;
+              missingSheetTicksRef.current = 0;
+              setSwapDetectedIfChanged(false);
+              lockStartAtRef.current = null;
+              lockAnchorQuadRef.current = null;
+              prevLockedQuadRef.current = null;
+              countdownOverlayRef.current?.updateTiming({
+                captureCountdownSec: null,
+                captureProgress: 0,
+                swapCooldownSec: 0,
+              });
+              setLiveStatusIfChanged('searching');
+              return;
+            }
+
+            countdownOverlayRef.current?.updateTiming({
+              captureCountdownSec: null,
+              captureProgress: 0,
+              swapCooldownSec: cooldownLeftMs > 0 ? cooldownLeftMs / 1000 : 0,
+            });
+            setLiveStatusIfChanged('locked');
+            setLiveMarkersIfChanged(displayCount);
             return;
           }
+        }
 
-          setLiveStatus('locked');
-          setLiveMarkersFound(displayCount);
+        if (!isSheetLocked) {
+          lockStartAtRef.current = null;
+          lockAnchorQuadRef.current = null;
+          prevLockedQuadRef.current = null;
+          countdownOverlayRef.current?.updateTiming({
+            captureCountdownSec: null,
+            captureProgress: 0,
+            swapCooldownSec: 0,
+          });
+          setLiveStatusIfChanged('searching');
+          setLiveMarkersIfChanged(res.foundCount);
           return;
         }
-      }
 
-      if (!isSheetLocked) {
-        lockStartAtRef.current = null;
-        lockAnchorQuadRef.current = null;
-        prevLockedQuadRef.current = null;
-        setCaptureCountdownSec(null);
-        setCaptureProgress(0);
-        setLiveStatus('searching');
-        setLiveMarkersFound(res.foundCount);
-        return;
-      }
+        setLiveMarkersIfChanged(displayCount);
 
-      setLiveMarkersFound(displayCount);
-
-      // Manual capture mode (auto-capture disabled and not in continuous mode)
-      if (!isContinuousGrading && !autoCapture) {
-        lockStartAtRef.current = null;
-        lockAnchorQuadRef.current = null;
-        prevLockedQuadRef.current = null;
-        setCaptureCountdownSec(null);
-        setCaptureProgress(0);
-        setLiveStatus('locked');
-        return;
-      }
-
-      // Brief grace period right after starting camera so teacher can raise & frame the sheet
-      if (now < cameraReadyAtRef.current) {
-        lockStartAtRef.current = null;
-        lockAnchorQuadRef.current = null;
-        prevLockedQuadRef.current = null;
-        setCaptureCountdownSec(autoCaptureDelayMs / 1000);
-        setCaptureProgress(0);
-        setLiveStatus('aligning');
-        return;
-      }
-
-      // Start stability-verified countdown before auto-capturing
-      if (!lockStartAtRef.current || !lockAnchorQuadRef.current || !prevLockedQuadRef.current) {
-        lockStartAtRef.current = now;
-        lockAnchorQuadRef.current = res.quad;
-        prevLockedQuadRef.current = res.quad;
-        setCaptureCountdownSec(autoCaptureDelayMs / 1000);
-        setCaptureProgress(0);
-        setLiveStatus('locking');
-        return;
-      }
-
-      const stepMove = quadMaxCornerDelta(res.quad, prevLockedQuadRef.current);
-      const anchorDrift = quadMaxCornerDelta(res.quad, lockAnchorQuadRef.current);
-      prevLockedQuadRef.current = res.quad;
-
-      // If user is still moving/aligning the phone or sheet, reset countdown until steady
-      if (stepMove > QUAD_STEP_STABILITY_PX || anchorDrift > QUAD_ANCHOR_STABILITY_PX) {
-        lockStartAtRef.current = now;
-        lockAnchorQuadRef.current = res.quad;
-        setCaptureCountdownSec(autoCaptureDelayMs / 1000);
-        setCaptureProgress(0);
-        setLiveStatus('aligning');
-        return;
-      }
-
-      const elapsedMs = now - lockStartAtRef.current;
-      const remainingMs = Math.max(0, autoCaptureDelayMs - elapsedMs);
-      const progress = Math.min(1, elapsedMs / Math.max(1, autoCaptureDelayMs));
-
-      if (remainingMs <= 0) {
-        setLiveStatus('locked');
-        setCaptureCountdownSec(0);
-        setCaptureProgress(1);
-        if (isContinuousGrading && continuousFrameSig) {
-          captureAndSaveContinuous(continuousFrameSig);
-        } else {
-          captureFromCamera();
+        // Manual capture mode
+        if (!isContinuousGrading && !autoCapture) {
+          lockStartAtRef.current = null;
+          lockAnchorQuadRef.current = null;
+          prevLockedQuadRef.current = null;
+          countdownOverlayRef.current?.updateTiming({
+            captureCountdownSec: null,
+            captureProgress: 0,
+            swapCooldownSec: 0,
+          });
+          setLiveStatusIfChanged('locked');
+          return;
         }
-      } else {
-        setLiveStatus('locking');
-        setCaptureCountdownSec(remainingMs / 1000);
-        setCaptureProgress(progress);
-      }
-    }, 200);
 
-    return () => window.clearInterval(timer);
+        // Grace period right after starting camera
+        if (tickNow < cameraReadyAtRef.current) {
+          lockStartAtRef.current = null;
+          lockAnchorQuadRef.current = null;
+          prevLockedQuadRef.current = null;
+          countdownOverlayRef.current?.updateTiming({
+            captureCountdownSec: autoCaptureDelayMs / 1000,
+            captureProgress: 0,
+            swapCooldownSec: 0,
+          });
+          setLiveStatusIfChanged('aligning');
+          return;
+        }
+
+        // Start stability-verified countdown before auto-capturing
+        if (!lockStartAtRef.current || !lockAnchorQuadRef.current || !prevLockedQuadRef.current) {
+          lockStartAtRef.current = tickNow;
+          lockAnchorQuadRef.current = res.quad;
+          prevLockedQuadRef.current = res.quad;
+          countdownOverlayRef.current?.updateTiming({
+            captureCountdownSec: autoCaptureDelayMs / 1000,
+            captureProgress: 0,
+            swapCooldownSec: 0,
+          });
+          setLiveStatusIfChanged('locking');
+          return;
+        }
+
+        const stepMove = quadMaxCornerDelta(res.quad, prevLockedQuadRef.current);
+        const anchorDrift = quadMaxCornerDelta(res.quad, lockAnchorQuadRef.current);
+        prevLockedQuadRef.current = res.quad;
+
+        if (stepMove > QUAD_STEP_STABILITY_PX || anchorDrift > QUAD_ANCHOR_STABILITY_PX) {
+          lockStartAtRef.current = tickNow;
+          lockAnchorQuadRef.current = res.quad;
+          countdownOverlayRef.current?.updateTiming({
+            captureCountdownSec: autoCaptureDelayMs / 1000,
+            captureProgress: 0,
+            swapCooldownSec: 0,
+          });
+          setLiveStatusIfChanged('aligning');
+          return;
+        }
+
+        const elapsedMs = tickNow - lockStartAtRef.current;
+        const remainingMs = Math.max(0, autoCaptureDelayMs - elapsedMs);
+        const progress = Math.min(1, elapsedMs / Math.max(1, autoCaptureDelayMs));
+
+        if (remainingMs <= 0) {
+          setLiveStatusIfChanged('locked');
+          countdownOverlayRef.current?.updateTiming({
+            captureCountdownSec: 0,
+            captureProgress: 1,
+            swapCooldownSec: 0,
+          });
+          if (isContinuousGrading && continuousFrameSig) {
+            void captureAndSaveContinuous(continuousFrameSig);
+          } else {
+            captureFromCamera();
+          }
+        } else {
+          setLiveStatusIfChanged('locking');
+          countdownOverlayRef.current?.updateTiming({
+            captureCountdownSec: remainingMs / 1000,
+            captureProgress: progress,
+            swapCooldownSec: 0,
+          });
+        }
+      } finally {
+        inFlight = false;
+        if (!cancelled) {
+          rafId = window.requestAnimationFrame(() => void processFrame());
+        }
+      }
+    };
+
+    rafId = window.requestAnimationFrame(() => void processFrame());
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
   }, [
     autoCapture,
     autoCaptureDelayMs,
@@ -880,6 +1274,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     detectOptions,
     scanMode,
     selectedTemplateId,
+    setContinuousStageIfChanged,
+    setLiveFourCornerIfChanged,
+    setLiveMarkersIfChanged,
+    setLiveStatusIfChanged,
+    setSwapDetectedIfChanged,
     templates,
   ]);
 
@@ -938,11 +1337,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       prevLockedQuadRef.current = null;
       cameraReadyAtRef.current = Date.now() + CAMERA_START_GRACE_MS;
       swapCooldownUntilRef.current = 0;
-      swapDetectedRef.current = false;
-      setCaptureCountdownSec(null);
-      setCaptureProgress(0);
-      setSwapCooldownSec(0);
-      setSwapDetected(false);
+      setSwapDetectedIfChanged(false);
+      countdownOverlayRef.current?.updateTiming({
+        captureCountdownSec: null,
+        captureProgress: 0,
+        swapCooldownSec: 0,
+      });
       setCameraActive(true);
       setNeedsTapToPlay(result.needsUserTapToPlay);
       setActiveDeviceId(result.usedDeviceId || '');
@@ -1308,9 +1708,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     setDetected(null);
     setAlignMode(false);
     setSavedNotice('');
+    setSavedPaperId(null);
   }, []);
 
-  const handleRotateManual180 = () => {
+      const handleRotateManual180 = () => {
     if (!sourceCanvas || !quad) return;
     const flipped: CornerQuad = {
       tl: quad.br,
@@ -1319,7 +1720,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       bl: quad.tr,
     };
     setQuad(flipped);
-    runWarpAndScan(sourceCanvas, flipped, sensitivity);
+    void runWarpAndScan(sourceCanvas, flipped, sensitivity);
   };
 
   const handleSave = (options?: { replaceId?: string; scanNext?: boolean }) => {
@@ -1332,7 +1733,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         return;
       }
       const keyPart1: AnswerKey['part1'] = {};
-      for (let q = 1; q <= 40; q++) {
+      for (let q = 1; q <= Math.max(1, exam.config.part1Count); q++) {
         const v = detected.part1[q];
         keyPart1[q] = v && v !== 'MULTI' ? v : null;
       }
@@ -1379,9 +1780,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
     const finalSbd = sbdInput.trim() || detected.sbd;
     const finalCode = examCodeInput.trim() || detected.examCode;
+    const effectiveReplaceId = options?.replaceId ?? savedPaperId ?? undefined;
+    const paperId = effectiveReplaceId ?? `paper-${Date.now()}`;
 
     const paper: GradedPaper = {
-      id: options?.replaceId ?? `paper-${Date.now()}`,
+      id: paperId,
       examId: exam.id,
       sbd: finalSbd,
       studentName: studentName.trim() || undefined,
@@ -1399,7 +1802,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       templateIdUsed: detected.templateIdUsed,
     };
 
-    onSavePaper(paper, options?.replaceId);
+    onSavePaper(paper, effectiveReplaceId);
     playScanSuccessTone(soundEnabled);
 
     if (options?.scanNext) {
@@ -1407,20 +1810,24 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       return;
     }
 
+    setSavedPaperId(paperId);
     setSavedNotice(
-      `${options?.replaceId ? 'Đã cập nhật' : 'Đã lưu'} SBD ${finalSbd} · Đề ${finalCode} · ${breakdown.totalScore.toFixed(2)}/${breakdown.totalMax.toFixed(2)} điểm.`
+      `${effectiveReplaceId ? 'Đã cập nhật' : 'Đã lưu'} SBD ${finalSbd} · Đề ${finalCode} · ${breakdown.totalScore.toFixed(2)}/${breakdown.totalMax.toFixed(2)} điểm.`
     );
   };
 
   return (
     <div className="space-y-6">
-      {/* Header & 3-Way Mode Switcher */}
+      {/* Header & 3-Way Mode Switcher + Low-Light Toggle */}
       <div className="no-print flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs sm:text-sm text-slate-500">
-            {exam.name} · {exam.answerKeys.length} mã đề sẵn sàng
+          <p className="text-xs sm:text-sm text-ink-muted">
+            {exam.name} ·{' '}
+            {hasAnyFilledAnswer
+              ? `${exam.answerKeys.length} mã đề sẵn sàng`
+              : 'Chưa có đáp án gốc'}
           </p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
             {scanMode === 'batch'
               ? 'Chấm bài hàng loạt'
               : scanMode === 'grade'
@@ -1429,61 +1836,92 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           </h1>
         </div>
 
-        <div className="inline-flex items-center p-1 bg-slate-200/70 rounded-xl overflow-x-auto max-w-full self-start sm:self-auto">
-          <button
-            type="button"
-            onClick={() => onChangeScanMode('grade')}
-            className={`min-h-[40px] px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition whitespace-nowrap ${
-              scanMode === 'grade'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Chấm từng bài
-          </button>
-          <button
-            type="button"
-            data-testid="scan-mode-batch-tab"
-            onClick={() => {
-              stopCamera();
-              onChangeScanMode('batch');
-            }}
-            className={`min-h-[40px] px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition whitespace-nowrap ${
-              scanMode === 'batch'
-                ? 'bg-white text-[#0D5C63] font-semibold shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Chấm hàng loạt
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeScanMode('masterKey')}
-            className={`min-h-[40px] px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition whitespace-nowrap ${
-              scanMode === 'masterKey'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Đáp án gốc
-          </button>
+        <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+          <SegmentedTabs
+            layoutId="scanner-mode-tabs"
+            ariaLabel="Chọn chế độ chấm bài"
+            value={scanMode}
+            onChange={requestScanModeSwitch}
+            tabs={[
+              { id: 'grade', label: 'Chấm từng bài' },
+              { id: 'batch', label: 'Chấm hàng loạt', testId: 'scan-mode-batch-tab', tone: 'brand' },
+              { id: 'masterKey', label: 'Đáp án gốc' },
+            ]}
+          />
+
+          {onToggleTheme && (
+            <button
+              type="button"
+              data-testid="scanner-theme-toggle-btn"
+              onClick={onToggleTheme}
+              aria-pressed={isDark}
+              aria-label={isDark ? 'Chuyển sang giao diện Sáng' : 'Bật chế độ Tối cho phòng thiếu sáng'}
+              title={isDark ? 'Chế độ Sáng' : 'Chế độ Tối (Thiếu sáng)'}
+              className="focus-ring min-h-[44px] min-w-[44px] px-3 inline-flex items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-surface text-ink-secondary hover:text-ink hover:bg-subtle transition whitespace-nowrap"
+            >
+              {isDark ? (
+                <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+              ) : (
+                <Moon className="w-4 h-4 text-brand-text" aria-hidden="true" />
+              )}
+              <span className="hidden md:inline text-xs font-medium">
+                {isDark ? 'Sáng' : 'Tối'}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
+      {/* Warning banner when all answer keys are empty */}
+      {!hasAnyFilledAnswer && scanMode !== 'masterKey' && (
+        <div
+          role="alert"
+          data-testid="empty-answer-keys-banner"
+          className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200 dark:border-amber-800/70 text-xs sm:text-sm text-amber-950 dark:text-amber-200"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              Kỳ thi chưa có câu đáp án nào được điền. Bài chấm sẽ ra <strong>0.00 điểm</strong> cho đến khi bạn nhập đáp án ở tab <strong>Đáp án</strong> hoặc quét phiếu <strong>Đáp án gốc</strong>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onChangeScanMode('masterKey')}
+            className="focus-ring min-h-[40px] px-3.5 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap self-start sm:self-auto transition"
+          >
+            Quét đáp án gốc
+          </button>
+        </div>
+      )}
+
       {/* BATCH MODE */}
       {scanMode === 'batch' ? (
-        <BatchScannerView
-          exam={exam}
-          templates={templates}
-          soundEnabled={soundEnabled}
-          onSaveBatchPapers={onSaveBatchPapers}
-          onUpdateRoster={onUpdateRoster}
-          onGoToResults={onGoToResults}
-        />
+        <Suspense
+          fallback={
+            <div className="bg-surface border border-border-subtle rounded-2xl p-6 space-y-4">
+              <div className="flex items-center gap-2.5 text-sm text-ink-secondary">
+                <Loader2 className="w-4 h-4 animate-spin text-brand-text" aria-hidden="true" />
+                <span>Đang tải chế độ chấm hàng loạt...</span>
+              </div>
+              <SkeletonBlock className="h-28 rounded-xl" />
+            </div>
+          }
+        >
+          <BatchScannerView
+            exam={exam}
+            templates={templates}
+            soundEnabled={soundEnabled}
+            onSaveBatchPapers={onSaveBatchPapers}
+            onUpdateRoster={onUpdateRoster}
+            onGoToResults={onGoToResults}
+            onUnsavedBatchChange={handleBatchDirtyChange}
+          />
+        </Suspense>
       ) : !detected ? (
         <div key="stage-capture" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Primary Camera Stage */}
-          <div className="lg:col-span-8 bg-white border border-slate-200/75 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="lg:col-span-8 bg-surface border border-border-subtle rounded-2xl p-4 sm:p-5 space-y-4">
             <div
               className={`relative w-full mx-auto rounded-2xl overflow-hidden bg-gradient-to-b from-[#0E2228] to-[#0B161B] ${
                 cameraActive
@@ -1509,8 +1947,17 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     ref={trackingCanvasRef}
                     className="pointer-events-none absolute inset-0 w-full h-full object-cover"
                   />
-                  {/* Soft unobtrusive edge guide */}
+                  {/* Viewfinder edge guide + pulse feedback on locked corners */}
                   <div className="pointer-events-none absolute inset-4 border border-white/15 rounded-xl" />
+                  {liveStatus === 'locked' && (
+                    <motion.div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-3 rounded-2xl border-2 border-emerald-400"
+                      initial={{ opacity: 0.35 }}
+                      animate={{ opacity: [0.35, 0.95, 0.35] }}
+                      transition={{ duration: 0.85, repeat: Infinity, ease: 'easeInOut' }}
+                    />
+                  )}
 
                   {needsTapToPlay && (
                     <button
@@ -1518,7 +1965,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       onClick={handleResumeVideoPlayback}
                       className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-slate-950/75 text-white p-6 text-center"
                     >
-                      <span className="w-14 h-14 rounded-2xl bg-[#0D5C63] flex items-center justify-center shadow-lg">
+                      <span className="w-14 h-14 rounded-2xl bg-brand flex items-center justify-center shadow-lg">
                         <Play className="w-7 h-7 fill-white text-white ml-0.5" aria-hidden="true" />
                       </span>
                       <span className="text-sm font-semibold">
@@ -1530,72 +1977,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     </button>
                   )}
 
-                  <div className="absolute bottom-3 inset-x-4 z-10 flex justify-center">
-                    <div
-                      className={`relative overflow-hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium backdrop-blur-md shadow-sm ${
-                        continuousMode && continuousStage === 'awaiting_swap'
-                          ? 'bg-amber-600/95 text-white'
-                          : liveStatus === 'locked'
-                            ? 'bg-emerald-600/90 text-white'
-                            : liveStatus === 'locking'
-                              ? 'bg-[#0D5C63]/95 text-white'
-                              : liveStatus === 'aligning'
-                                ? 'bg-sky-700/90 text-white'
-                                : 'bg-slate-950/75 text-slate-100'
-                      }`}
-                    >
-                      <span className="relative z-10 tabular-nums">
-                        {continuousMode && continuousStage === 'awaiting_swap'
-                          ? swapCooldownSec > 0
-                            ? swapDetected
-                              ? `Đã đổi tờ — Bắt đầu căn sau ${swapCooldownSec.toFixed(1)}s`
-                              : `Đã lưu bài #${continuousCount} — Đổi tờ mới (${swapCooldownSec.toFixed(1)}s)`
-                            : `Đã lưu bài #${continuousCount} — Rút tờ cũ và đặt tờ tiếp theo`
-                          : liveStatus === 'locked'
-                            ? !continuousMode && !autoCapture
-                              ? 'Đã khóa góc — Bấm "Chụp & chấm ngay"'
-                              : continuousMode
-                                ? `Đã khóa góc — Đang chấm & lưu bài #${continuousCount + 1}...`
-                                : liveIsFourCorner
-                                  ? 'Đã khóa 4/4 góc — Đang chụp...'
-                                  : `Đã khóa ${liveMarkersFound}/10 mốc — Đang chụp...`
-                            : liveStatus === 'aligning'
-                              ? 'Đang căn chỉnh — Giữ yên tay...'
-                              : liveStatus === 'locking'
-                                ? captureCountdownSec !== null
-                                  ? continuousMode
-                                    ? `Giữ yên — Tự quét bài #${continuousCount + 1} sau ${captureCountdownSec.toFixed(1)}s`
-                                    : `Giữ yên — Tự chụp sau ${captureCountdownSec.toFixed(1)}s`
-                                  : liveIsFourCorner
-                                    ? `Tìm thấy ${liveMarkersFound}/4 góc — Giữ yên tay...`
-                                    : `Tìm thấy ${liveMarkersFound}/10 mốc — Giữ yên tay...`
-                                : 'Đưa trọn tờ phiếu vào khung hình'}
-                      </span>
-
-                      {continuousMode && continuousStage === 'awaiting_swap' && swapCooldownSec > 0 && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute bottom-0 left-0 h-1 bg-amber-200/95 transition-all duration-150"
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              Math.round(((swapCooldownSec * 1000) / Math.max(1, continuousSwapDelayMs)) * 100)
-                            )}%`,
-                          }}
-                        />
-                      )}
-
-                      {!(continuousMode && continuousStage === 'awaiting_swap') &&
-                        liveStatus === 'locking' &&
-                        captureProgress > 0 && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute bottom-0 left-0 h-1 bg-emerald-300/95 transition-all duration-150"
-                            style={{ width: `${Math.round(captureProgress * 100)}%` }}
-                          />
-                        )}
-                    </div>
-                  </div>
+                  <ScannerLiveStatusPill
+                    ref={countdownOverlayRef}
+                    continuousMode={continuousMode}
+                    continuousStage={continuousStage}
+                    continuousCount={continuousCount}
+                    continuousSwapDelayMs={continuousSwapDelayMs}
+                    autoCapture={autoCapture}
+                    liveStatus={liveStatus}
+                    liveMarkersFound={liveMarkersFound}
+                    liveIsFourCorner={liveIsFourCorner}
+                    swapDetected={swapDetected}
+                  />
                 </>
               ) : (
                 <div className="relative z-10 w-full h-full min-h-[260px] sm:min-h-[320px] flex items-center justify-center p-6 bg-gradient-to-b from-[#0E2228] to-[#0B161B]">
@@ -1623,7 +2016,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       type="button"
                       disabled={cameraStarting}
                       onClick={() => void startCamera()}
-                      className="w-full sm:w-auto sm:min-w-[220px] min-h-[48px] px-6 py-2.5 rounded-xl bg-[#0D5C63] hover:bg-[#11727A] disabled:opacity-70 text-white text-sm font-semibold transition inline-flex items-center justify-center gap-2"
+                      className="focus-ring w-full sm:w-auto sm:min-w-[220px] min-h-[52px] px-6 py-2.5 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-70 text-white text-sm font-semibold transition inline-flex items-center justify-center gap-2"
                     >
                       {cameraStarting && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
                       <span>
@@ -1640,55 +2033,112 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             </div>
 
             {/* Non-blocking Continuous Scan Last-Saved HUD */}
-            {continuousLastCard && (
+            <AnimatePresence>
+              {continuousLastCard && (
+                <motion.div
+                  key={continuousLastCard.paperId}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  transition={{ duration: 0.2 }}
+                  data-testid="continuous-last-saved-hud"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/55 border border-emerald-200/80 dark:border-emerald-800/70 text-xs sm:text-sm"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5 flex-wrap">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                      <span>
+                        Đã lưu #{continuousLastCard.order} · SBD{' '}
+                        <span className="font-mono">{continuousLastCard.sbd}</span>
+                        {continuousLastCard.studentName ? ` (${continuousLastCard.studentName})` : ''}
+                      </span>
+                    </div>
+                    <p className="text-xs text-emerald-800 dark:text-emerald-300 mt-0.5 font-mono tabular-nums">
+                      Đề {continuousLastCard.examCode} ·{' '}
+                      <strong>
+                        {continuousLastCard.score.toFixed(2)}/{continuousLastCard.totalMax.toFixed(2)}đ
+                      </strong>
+                      {continuousLastCard.templateName ? ` · ${continuousLastCard.templateName}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeletePaper(continuousLastCard.paperId);
+                        setContinuousWarningQueue((q) =>
+                          q.filter((item) => item.paperId !== continuousLastCard.paperId)
+                        );
+                        setContinuousLastCard(null);
+                        setContinuousCount((c) => Math.max(0, c - 1));
+                        lastSavedFingerprintRef.current = '';
+                        swapCooldownUntilRef.current = Date.now() + 1500;
+                        setSwapDetectedIfChanged(false);
+                        countdownOverlayRef.current?.updateTiming({
+                          captureCountdownSec: null,
+                          captureProgress: 0,
+                          swapCooldownSec: 1.5,
+                        });
+                      }}
+                      className="focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-surface border border-rose-200 dark:border-rose-800/70 hover:bg-rose-500/10 rounded-lg transition whitespace-nowrap"
+                    >
+                      <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Hoàn tác</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopCamera();
+                        onGoToResults();
+                      }}
+                      className="focus-ring min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-brand hover:bg-brand-hover rounded-lg transition whitespace-nowrap"
+                    >
+                      Bảng điểm
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {continuousWarningQueue.length > 0 && (
               <div
-                data-testid="continuous-last-saved-hud"
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-xs sm:text-sm"
+                role="status"
+                data-testid="continuous-warning-queue-banner"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200 dark:border-amber-800/70 text-xs sm:text-sm text-amber-950 dark:text-amber-200"
               >
-                <div className="min-w-0">
-                  <div className="font-semibold text-emerald-950 flex items-center gap-1.5 flex-wrap">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                    <span>
-                      Đã lưu #{continuousLastCard.order} · SBD{' '}
-                      <span className="font-mono">{continuousLastCard.sbd}</span>
-                      {continuousLastCard.studentName ? ` (${continuousLastCard.studentName})` : ''}
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <span className="font-semibold">
+                      Hàng đợi rà soát cuối phiên ({continuousWarningQueue.length} bài có cảnh báo):
+                    </span>{' '}
+                    <span className="font-mono text-xs text-amber-900 dark:text-amber-300">
+                      {continuousWarningQueue
+                        .slice(-5)
+                        .map((w) => w.sbd || '????')
+                        .join(', ')}
+                      {continuousWarningQueue.length > 5 ? '…' : ''}
                     </span>
                   </div>
-                  <p className="text-xs text-emerald-800 mt-0.5 font-mono tabular-nums">
-                    Đề {continuousLastCard.examCode} ·{' '}
-                    <strong>
-                      {continuousLastCard.score.toFixed(2)}/{continuousLastCard.totalMax.toFixed(2)}đ
-                    </strong>
-                    {continuousLastCard.templateName ? ` · ${continuousLastCard.templateName}` : ''}
-                  </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => {
-                      onDeletePaper(continuousLastCard.paperId);
-                      setContinuousLastCard(null);
-                      setContinuousCount((c) => Math.max(0, c - 1));
-                      lastSavedFingerprintRef.current = '';
-                      swapCooldownUntilRef.current = Date.now() + 1500;
-                      swapDetectedRef.current = false;
-                      setSwapDetected(false);
-                      setSwapCooldownSec(1.5);
+                      stopCamera();
+                      setContinuousWarningQueue([]);
+                      onGoToResults();
                     }}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-white border border-rose-200 hover:bg-rose-50 rounded-lg transition whitespace-nowrap"
+                    className="focus-ring min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg transition whitespace-nowrap"
                   >
-                    <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Hoàn tác</span>
+                    Xem lại bài có cảnh báo
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      stopCamera();
-                      onGoToResults();
-                    }}
-                    className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] rounded-lg transition whitespace-nowrap"
+                    onClick={() => setContinuousWarningQueue([])}
+                    className="focus-ring min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-500/15 rounded-lg transition"
                   >
-                    Bảng điểm
+                    Bỏ qua
                   </button>
                 </div>
               </div>
@@ -1697,9 +2147,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             {cameraError && (
               <div
                 role="alert"
-                className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-50 border border-amber-200/80 text-xs sm:text-sm text-amber-900"
+                className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200/80 dark:border-amber-800/70 text-xs sm:text-sm text-amber-900 dark:text-amber-200"
               >
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{cameraError}</span>
               </div>
             )}
@@ -1711,7 +2161,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   <button
                     type="button"
                     onClick={captureFromCamera}
-                    className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] rounded-xl transition"
+                    className="focus-ring flex-1 min-h-[52px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-brand hover:bg-brand-hover active:scale-[0.98] rounded-xl transition"
                   >
                     <Camera className="w-5 h-5" aria-hidden="true" />
                     <span>Chụp & chấm ngay</span>
@@ -1721,10 +2171,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       type="button"
                       onClick={toggleTorch}
                       aria-label={torchOn ? 'Tắt đèn flash' : 'Bật đèn flash'}
-                      className={`min-h-[48px] min-w-[48px] flex items-center justify-center rounded-xl border transition ${
+                      className={`focus-ring min-h-[52px] min-w-[52px] flex items-center justify-center rounded-xl border transition ${
                         torchOn
                           ? 'bg-amber-500 border-amber-500 text-white'
-                          : 'bg-white border-slate-200 text-slate-700'
+                          : 'bg-surface border-border-subtle text-ink-secondary'
                       }`}
                     >
                       <Flashlight className="w-5 h-5" />
@@ -1736,7 +2186,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       onClick={handleSwitchCamera}
                       aria-label="Đổi ống kính camera"
                       title="Đổi ống kính camera"
-                      className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:border-[#0D5C63] transition"
+                      className="focus-ring min-h-[52px] min-w-[52px] flex items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary hover:border-brand transition"
                     >
                       <SwitchCamera className="w-5 h-5" />
                     </button>
@@ -1746,14 +2196,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     onClick={() => void startCamera(activeDeviceId || undefined)}
                     aria-label="Tải lại camera"
                     title="Tải lại camera"
-                    className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:border-[#0D5C63] transition"
+                    className="focus-ring min-h-[52px] min-w-[52px] flex items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary hover:border-brand transition"
                   >
                     <RefreshCw className={`w-4 h-4 ${cameraStarting ? 'animate-spin' : ''}`} />
                   </button>
                   <button
                     type="button"
                     onClick={stopCamera}
-                    className="min-h-[48px] px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 rounded-xl transition"
+                    className="focus-ring min-h-[52px] px-4 py-2 text-sm font-medium text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-xl transition"
                   >
                     Tắt
                   </button>
@@ -1773,7 +2223,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => nativeCameraInputRef.current?.click()}
-                  className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0D5C63] bg-teal-50/80 hover:bg-teal-100/70 border border-teal-200/70 rounded-xl transition whitespace-nowrap"
+                  className="focus-ring flex-1 min-h-[52px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-brand-text bg-brand-soft hover:opacity-90 border border-brand/25 rounded-xl transition whitespace-nowrap"
                 >
                   <Camera className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>Chụp bằng Camera iPhone</span>
@@ -1793,18 +2243,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 onClick={() => fileInputRef.current?.click()}
                 className={`${
                   cameraActive ? '' : 'flex-1'
-                } min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 rounded-xl transition whitespace-nowrap`}
+                } focus-ring min-h-[52px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-xl transition whitespace-nowrap`}
               >
                 <ImageUp className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>Chọn ảnh từ thư viện</span>
               </button>
             </div>
 
-            {/* Compact Template + Scan Mode Utility Row */}
-            <div className="pt-3.5 border-t border-slate-100 space-y-3">
+            {/* Compact Template + Scan Mode Utility Row + Collapsible Settings Popover */}
+            <div className="pt-3.5 border-t border-border-subtle space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <LayoutGrid className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                  <LayoutGrid className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
                   <label htmlFor="scanner-template-select" className="sr-only">
                     Chọn mẫu phiếu
                   </label>
@@ -1813,7 +2263,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     data-testid="scanner-template-select"
                     value={selectedTemplateId}
                     onChange={(e) => setSelectedTemplateId(e.target.value)}
-                    className="flex-1 min-w-[155px] max-w-[280px] min-h-[40px] px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200/80 rounded-xl focus:outline-none focus:border-[#0D5C63] focus:bg-white"
+                    className="focus-ring flex-1 min-w-[155px] max-w-[280px] min-h-[40px] px-2.5 py-1.5 text-base sm:text-xs font-medium text-ink bg-subtle border border-border-subtle rounded-xl focus:border-brand focus:bg-surface"
                   >
                     <option value="auto">Tự nhận diện mẫu ({templates.length})</option>
                     {templates.map((tpl) => (
@@ -1825,7 +2275,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   <button
                     type="button"
                     onClick={onOpenTemplateStudio}
-                    className="min-h-[40px] px-2.5 text-xs font-semibold text-[#0D5C63] hover:bg-teal-50 rounded-lg transition whitespace-nowrap"
+                    className="focus-ring min-h-[40px] px-2.5 text-xs font-semibold text-brand-text hover:bg-brand-soft rounded-lg transition whitespace-nowrap"
                   >
                     + Mẫu mới
                   </button>
@@ -1844,22 +2294,23 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           if (next) setAutoCapture(true);
                           continuousStageRef.current = 'ready';
                           swapCooldownUntilRef.current = 0;
-                          swapDetectedRef.current = false;
                           lockStartAtRef.current = null;
                           lockAnchorQuadRef.current = null;
                           prevLockedQuadRef.current = null;
-                          setContinuousStage('ready');
-                          setSwapDetected(false);
-                          setSwapCooldownSec(0);
-                          setCaptureCountdownSec(null);
-                          setCaptureProgress(0);
+                          setContinuousStageIfChanged('ready');
+                          setSwapDetectedIfChanged(false);
+                          countdownOverlayRef.current?.updateTiming({
+                            captureCountdownSec: null,
+                            captureProgress: 0,
+                            swapCooldownSec: 0,
+                          });
                           return next;
                         });
                       }}
-                      className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition whitespace-nowrap ${
+                      className={`focus-ring min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition whitespace-nowrap ${
                         continuousMode
-                          ? 'border-[#0D5C63] bg-[#0D5C63] text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                          ? 'border-brand bg-brand text-white'
+                          : 'border-border-subtle bg-surface text-ink-secondary hover:border-border-strong'
                       }`}
                     >
                       <Repeat className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -1871,10 +2322,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     type="button"
                     onClick={() => setShowScanOptions((v) => !v)}
                     aria-expanded={showScanOptions}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100/80 hover:bg-slate-200/70 rounded-xl transition whitespace-nowrap"
+                    className="focus-ring min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink bg-subtle hover:bg-border-subtle/70 rounded-xl transition whitespace-nowrap"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>Tùy chọn</span>
+                    <span>Tùy chỉnh</span>
                     {showScanOptions ? (
                       <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
                     ) : (
@@ -1884,119 +2335,121 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 </div>
               </div>
 
-              {/* Delay Controls for Auto-Capture & Continuous Sheet Swap */}
-              {(autoCapture || (continuousMode && scanMode === 'grade')) && (
-                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 pt-2.5 border-t border-slate-100/80 text-xs">
-                  <div
-                    data-testid="auto-capture-delay-group"
-                    className="flex items-center justify-between sm:justify-start gap-2"
-                  >
-                    <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium whitespace-nowrap">
-                      <Clock className="w-3.5 h-3.5 text-[#0D5C63] shrink-0" aria-hidden="true" />
-                      <span>Độ trễ tự chụp:</span>
-                    </span>
-                    <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg">
-                      {AUTO_CAPTURE_DELAY_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.ms}
-                          type="button"
-                          onClick={() => handleSelectAutoCaptureDelay(opt.ms)}
-                          aria-pressed={autoCaptureDelayMs === opt.ms}
-                          className={`min-h-[30px] px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-semibold transition ${
-                            autoCaptureDelayMs === opt.ms
-                              ? 'bg-[#0D5C63] text-white shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {continuousMode && scanMode === 'grade' && (
-                    <div
-                      data-testid="continuous-swap-delay-group"
-                      className="flex items-center justify-between sm:justify-start gap-2 sm:pl-2.5 sm:border-l sm:border-slate-200"
-                    >
-                      <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium whitespace-nowrap">
-                        <Timer className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
-                        <span>Chờ đổi tờ mới:</span>
-                      </span>
-                      <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg">
-                        {CONTINUOUS_SWAP_DELAY_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.ms}
-                            type="button"
-                            onClick={() => handleSelectContinuousSwapDelay(opt.ms)}
-                            aria-pressed={continuousSwapDelayMs === opt.ms}
-                            className={`min-h-[30px] px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-semibold transition ${
-                              continuousSwapDelayMs === opt.ms
-                                ? 'bg-amber-600 text-white shadow-xs'
-                                : 'text-slate-600 hover:text-slate-900'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
+              {/* Compact Popover Panel for Delay & Behavior Switches */}
+              {showScanOptions && (
+                <div className="p-3 rounded-xl bg-subtle/80 border border-border-subtle space-y-3 text-xs">
+                  {(autoCapture || (continuousMode && scanMode === 'grade')) && (
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5">
+                      <div
+                        data-testid="auto-capture-delay-group"
+                        className="flex items-center justify-between sm:justify-start gap-2"
+                      >
+                        <span className="inline-flex items-center gap-1.5 text-ink-secondary font-medium whitespace-nowrap">
+                          <Clock className="w-3.5 h-3.5 text-brand-text shrink-0" aria-hidden="true" />
+                          <span>Độ trễ tự chụp:</span>
+                        </span>
+                        <div className="inline-flex items-center p-0.5 bg-surface border border-border-subtle rounded-lg">
+                          {AUTO_CAPTURE_DELAY_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.ms}
+                              type="button"
+                              onClick={() => handleSelectAutoCaptureDelay(opt.ms)}
+                              aria-pressed={autoCaptureDelayMs === opt.ms}
+                              className={`focus-ring min-h-[30px] px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-semibold transition ${
+                                autoCaptureDelayMs === opt.ms
+                                  ? 'bg-brand text-white shadow-xs'
+                                  : 'text-ink-secondary hover:text-ink'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
+
+                      {continuousMode && scanMode === 'grade' && (
+                        <div
+                          data-testid="continuous-swap-delay-group"
+                          className="flex items-center justify-between sm:justify-start gap-2 sm:pl-2.5 sm:border-l sm:border-border-subtle"
+                        >
+                          <span className="inline-flex items-center gap-1.5 text-ink-secondary font-medium whitespace-nowrap">
+                            <Timer className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                            <span>Chờ đổi tờ mới:</span>
+                          </span>
+                          <div className="inline-flex items-center p-0.5 bg-surface border border-border-subtle rounded-lg">
+                            {CONTINUOUS_SWAP_DELAY_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.ms}
+                                type="button"
+                                onClick={() => handleSelectContinuousSwapDelay(opt.ms)}
+                                aria-pressed={continuousSwapDelayMs === opt.ms}
+                                className={`focus-ring min-h-[30px] px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-semibold transition ${
+                                  continuousSwapDelayMs === opt.ms
+                                    ? 'bg-amber-600 text-white shadow-xs'
+                                    : 'text-ink-secondary hover:text-ink'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
-              )}
 
-              {showScanOptions && (
-                <div className="flex flex-wrap items-center gap-2 pt-2">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autoCapture}
-                    onClick={() => setAutoCapture((v) => !v)}
-                    className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border transition whitespace-nowrap ${
-                      autoCapture
-                        ? 'border-[#0D5C63]/30 bg-teal-50/70 text-[#0D5C63]'
-                        : 'border-slate-200 bg-white text-slate-600'
-                    }`}
-                  >
-                    <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>Tự chụp khi khóa góc: {autoCapture ? 'Bật' : 'Tắt'}</span>
-                  </button>
-
-                  {continuousMode && scanMode === 'grade' && (
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={pauseOnWarning}
-                      onClick={() => setPauseOnWarning((v) => !v)}
-                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border transition whitespace-nowrap ${
-                        pauseOnWarning
-                          ? 'border-amber-300 bg-amber-50 text-amber-900'
-                          : 'border-slate-200 bg-white text-slate-600'
+                      aria-checked={autoCapture}
+                      onClick={() => setAutoCapture((v) => !v)}
+                      className={`focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border transition whitespace-nowrap ${
+                        autoCapture
+                          ? 'border-brand/35 bg-brand-soft text-brand-text'
+                          : 'border-border-subtle bg-surface text-ink-secondary'
                       }`}
                     >
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>Dừng khi có cảnh báo: {pauseOnWarning ? 'Bật' : 'Tắt'}</span>
+                      <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Tự chụp khi khóa góc: {autoCapture ? 'Bật' : 'Tắt'}</span>
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={soundEnabled}
-                    onClick={() => setSoundEnabled((v) => !v)}
-                    className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border transition whitespace-nowrap ${
-                      soundEnabled
-                        ? 'border-[#0D5C63]/30 bg-teal-50/70 text-[#0D5C63]'
-                        : 'border-slate-200 bg-white text-slate-600'
-                    }`}
-                  >
-                    {soundEnabled ? (
-                      <Volume2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <VolumeX className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    {continuousMode && scanMode === 'grade' && (
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={pauseOnWarning}
+                        onClick={() => setPauseOnWarning((v) => !v)}
+                        className={`focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border transition whitespace-nowrap ${
+                          pauseOnWarning
+                            ? 'border-amber-400/50 bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200'
+                            : 'border-border-subtle bg-surface text-ink-secondary'
+                        }`}
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Dừng khi có cảnh báo: {pauseOnWarning ? 'Bật' : 'Tắt'}</span>
+                      </button>
                     )}
-                    <span>Âm báo: {soundEnabled ? 'Bật' : 'Tắt'}</span>
-                  </button>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={soundEnabled}
+                      onClick={() => setSoundEnabled((v) => !v)}
+                      className={`focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border transition whitespace-nowrap ${
+                        soundEnabled
+                          ? 'border-brand/35 bg-brand-soft text-brand-text'
+                          : 'border-border-subtle bg-surface text-ink-secondary'
+                      }`}
+                    >
+                      {soundEnabled ? (
+                        <Volume2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <VolumeX className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>Âm báo: {soundEnabled ? 'Bật' : 'Tắt'}</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -2004,16 +2457,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
           {/* Right Column: Live Progress & Recent Graded Papers + Quiet Collapsible Sample Sheets */}
           <div className="lg:col-span-4 space-y-4">
-            <section className="bg-white border border-slate-200/75 rounded-2xl p-5 space-y-4">
+            <section className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">Tiến độ chấm bài</h2>
+                <h2 className="text-sm font-semibold text-ink">Tiến độ chấm bài</h2>
                 <button
                   type="button"
                   onClick={() => {
                     stopCamera();
                     onGoToResults();
                   }}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0D5C63] hover:underline whitespace-nowrap"
+                  className="focus-ring inline-flex items-center gap-1 text-xs font-semibold text-brand-text hover:underline rounded px-1 whitespace-nowrap"
                 >
                   <span>Bảng điểm</span>
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2023,16 +2476,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               {rosterProgress.totalStudents > 0 ? (
                 <div className="space-y-2">
                   <div className="flex items-baseline justify-between gap-2 text-xs">
-                    <span className="font-mono tabular-nums font-semibold text-slate-900">
+                    <span className="font-mono tabular-nums font-semibold text-ink">
                       {rosterProgress.gradedFromRosterCount}/{rosterProgress.totalStudents} học sinh
                     </span>
-                    <span className="text-slate-500 font-mono tabular-nums">
+                    <span className="text-ink-muted font-mono tabular-nums">
                       Còn {rosterProgress.missingStudents.length} chưa chấm
                     </span>
                   </div>
-                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div className="h-2 w-full rounded-full bg-subtle overflow-hidden">
                     <div
-                      className="h-full bg-[#0D5C63] rounded-full transition-all"
+                      className="h-full bg-brand rounded-full transition-all"
                       style={{
                         width: `${Math.min(
                           100,
@@ -2045,30 +2498,30 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   </div>
                 </div>
               ) : (
-                <p className="text-xs text-slate-500 font-mono tabular-nums">
+                <p className="text-xs text-ink-muted font-mono tabular-nums">
                   {exam.papers.length} bài đã chấm · {exam.answerKeys.length} mã đề
                 </p>
               )}
 
               {recentPapers.length > 0 ? (
-                <div className="pt-2 border-t border-slate-100">
-                  <div className="text-xs font-medium text-slate-400 mb-2">Vừa chấm gần nhất</div>
-                  <div className="divide-y divide-slate-100">
+                <div className="pt-2 border-t border-border-subtle">
+                  <div className="text-xs font-medium text-ink-muted mb-2">Vừa chấm gần nhất</div>
+                  <div className="divide-y divide-border-subtle">
                     {recentPapers.map((p) => (
                       <div
                         key={p.id}
                         className="py-2.5 flex items-center justify-between gap-3 text-xs"
                       >
                         <div className="min-w-0">
-                          <div className="font-semibold text-slate-900 truncate">
+                          <div className="font-semibold text-ink truncate">
                             <span className="font-mono tabular-nums">{p.sbd}</span>
                             {p.studentName ? ` · ${p.studentName}` : ''}
                           </div>
-                          <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                          <div className="text-[11px] text-ink-muted font-mono tabular-nums mt-0.5">
                             Đề {p.examCode}
                           </div>
                         </div>
-                        <span className="font-mono tabular-nums text-sm font-bold text-[#0D5C63] shrink-0">
+                        <span className="font-mono tabular-nums text-sm font-bold text-brand-text shrink-0">
                           {p.breakdown.totalScore.toFixed(2)}
                         </span>
                       </div>
@@ -2076,39 +2529,39 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   </div>
                 </div>
               ) : (
-                <p className="pt-2 border-t border-slate-100 text-xs text-slate-500 leading-relaxed">
+                <p className="pt-2 border-t border-border-subtle text-xs text-ink-muted leading-relaxed">
                   Chưa có bài nào được lưu. Bạn có thể chụp trực tiếp, chọn ảnh từ thư viện hoặc chuyển sang chế độ Chấm hàng loạt.
                 </p>
               )}
             </section>
 
-            {/* Quiet Collapsible Sample Sheets Disclosure (for testing/demo without clutter) */}
-            <section className="bg-white border border-slate-200/75 rounded-2xl overflow-hidden">
+            {/* Quiet Collapsible Sample Sheets Disclosure */}
+            <section className="bg-surface border border-border-subtle rounded-2xl overflow-hidden">
               <button
                 type="button"
                 onClick={() => setShowSampleTests((v) => !v)}
                 aria-expanded={showSampleTests}
-                className="w-full min-h-[48px] px-5 py-3 flex items-center justify-between gap-2 text-left text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-50/70 transition"
+                className="focus-ring w-full min-h-[48px] px-5 py-3 flex items-center justify-between gap-2 text-left text-xs font-semibold text-ink-secondary hover:text-ink hover:bg-subtle/70 transition"
               >
                 <span>Dùng thử với phiếu mẫu</span>
                 {showSampleTests ? (
-                  <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                  <ChevronUp className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
                 ) : (
-                  <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                  <ChevronDown className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
                 )}
               </button>
 
               {showSampleTests && (
-                <div className="border-t border-slate-100 divide-y divide-slate-100">
+                <div className="border-t border-border-subtle divide-y divide-border-subtle">
                   <button
                     type="button"
                     onClick={() => handleRunSampleSheet('standard')}
-                    className="w-full text-left px-5 py-3 hover:bg-slate-50 transition"
+                    className="focus-ring w-full text-left px-5 py-3 hover:bg-subtle/60 transition"
                   >
-                    <div className="text-xs font-semibold text-slate-900">
+                    <div className="text-xs font-semibold text-ink">
                       Phiếu mẫu chuẩn · SBD 24010589
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
+                    <div className="text-[11px] text-ink-muted mt-0.5">
                       Đề {exam.answerKeys[0]?.code ?? '0101'} · Tô đầy đủ Phần I, II, III
                     </div>
                   </button>
@@ -2116,12 +2569,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleRunSampleSheet('offFrame')}
-                    className="w-full text-left px-5 py-3 hover:bg-slate-50 transition"
+                    className="focus-ring w-full text-left px-5 py-3 hover:bg-subtle/60 transition"
                   >
-                    <div className="text-xs font-semibold text-slate-900">
+                    <div className="text-xs font-semibold text-ink">
                       Phiếu lệch khung · nghiêng 10.5° · đổ bóng
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
+                    <div className="text-[11px] text-ink-muted mt-0.5">
                       SBD 24010614 · Có câu sai & bỏ trống
                     </div>
                   </button>
@@ -2129,12 +2582,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleRunSampleSheet('upsideDown')}
-                    className="w-full text-left px-5 py-3 hover:bg-slate-50 transition"
+                    className="focus-ring w-full text-left px-5 py-3 hover:bg-subtle/60 transition"
                   >
-                    <div className="text-xs font-semibold text-slate-900">
+                    <div className="text-xs font-semibold text-ink">
                       Phiếu đặt ngược đầu 180°
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
+                    <div className="text-[11px] text-ink-muted mt-0.5">
                       SBD 24010722 · Đề {exam.answerKeys[1]?.code ?? exam.answerKeys[0]?.code ?? '0101'}
                     </div>
                   </button>
@@ -2144,12 +2597,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       type="button"
                       data-testid="sample-custom-50-btn"
                       onClick={handleRunCustom50Sample}
-                      className="w-full text-left px-5 py-3 hover:bg-slate-50 transition"
+                      className="focus-ring w-full text-left px-5 py-3 hover:bg-subtle/60 transition"
                     >
-                      <div className="text-xs font-semibold text-[#0D5C63]">
+                      <div className="text-xs font-semibold text-brand-text">
                         Phiếu 50 câu A–D (Tự nhận diện mẫu)
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
+                      <div className="text-[11px] text-ink-muted mt-0.5">
                         Thử tự động phân biệt mẫu tự nhập và CV 1239
                       </div>
                     </button>
@@ -2163,16 +2616,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         /* STAGE 2: Review Graded Overlay + Magnifier Corner Adjustment + Rapid Batch Save */
         <div key="stage-review" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Annotated Sheet Canvas OR Corner Alignment Editor with 2.6x Loupe */}
-          <div className="lg:col-span-6 bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="lg:col-span-6 bg-surface border border-border-subtle rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="text-sm font-semibold text-slate-900">
+                <div className="text-sm font-semibold text-ink">
                   {alignMode ? 'Căn chỉnh 4 mốc vuông góc' : 'Phiếu đã phân tích OMR'}
                 </div>
                 {cornerInfo && (
                   <p
                     data-testid="alignment-quality-summary"
-                    className="text-xs text-slate-500 mt-0.5"
+                    className="text-xs text-ink-muted mt-0.5"
                   >
                     {cornerInfo.autoDetected
                       ? cornerInfo.verifiedInnerMarkers === 0
@@ -2196,14 +2649,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   onClick={handleRotateManual180}
                   aria-label="Xoay phiếu 180 độ"
                   title="Xoay phiếu 180°"
-                  className="inline-flex items-center justify-center min-h-[40px] min-w-[40px] text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition"
+                  className="focus-ring inline-flex items-center justify-center min-h-[40px] min-w-[40px] text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-lg transition"
                 >
                   <RotateCw className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setAlignMode((v) => !v)}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition whitespace-nowrap"
+                  className="focus-ring inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-medium text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-lg transition whitespace-nowrap"
                 >
                   <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{alignMode ? 'Xem kết quả' : 'Chỉnh 4 góc'}</span>
@@ -2211,7 +2664,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 <button
                   type="button"
                   onClick={resetScanner}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition whitespace-nowrap"
+                  className="focus-ring inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-medium text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-lg transition whitespace-nowrap"
                 >
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Chụp lại</span>
@@ -2231,47 +2684,56 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   onAutoReset={() => {
                     const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true })!;
                     const imgData = ctx.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
-                    const res = detectFiducialCorners(
-                      imgData.data,
-                      sourceCanvas.width,
-                      sourceCanvas.height,
-                      detectOptions
-                    );
-                    setQuad(res.quad);
-                    setCornerInfo(res);
+                    void detectCornersAsync({
+                      rgba: imgData.data,
+                      width: sourceCanvas.width,
+                      height: sourceCanvas.height,
+                      options: detectOptions,
+                      transferRgba: true,
+                    }).then((res) => {
+                      setQuad(res.quad);
+                      setCornerInfo(res);
+                    });
                   }}
                 />
-                <button
+                <Button
                   type="button"
+                  variant="primary"
+                  size="md"
                   onClick={() => {
-                    runWarpAndScan(sourceCanvas, quad, sensitivity, cornerInfo?.verifiedInnerMarkers ?? 0);
+                    void runWarpAndScan(
+                      sourceCanvas,
+                      quad,
+                      sensitivity,
+                      cornerInfo?.verifiedInnerMarkers ?? 0
+                    );
                     setAlignMode(false);
                   }}
-                  className="w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-[#0D5C63] rounded-xl"
+                  className="w-full"
                 >
                   Quét lại theo 4 góc mới
-                </button>
+                </Button>
               </div>
             ) : (
               <>
-                <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
+                <div className="rounded-xl overflow-hidden border border-border-subtle bg-subtle">
                   <canvas
                     ref={overlayCanvasRef}
                     data-testid="graded-overlay-canvas"
                     className="w-full h-auto block"
                   />
                 </div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-secondary">
                   <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                     Xanh lá: Đúng
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <XCircle className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
+                    <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" aria-hidden="true" />
                     Đỏ: Sai
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                     Nét đứt vàng: Đáp án chuẩn
                   </span>
                 </div>
@@ -2280,12 +2742,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
             {/* Sensitivity calibration slider */}
             {sourceCanvas && quad && (
-              <div className="pt-3 border-t border-slate-100 space-y-1.5">
+              <div className="pt-3 border-t border-border-subtle space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
-                  <label htmlFor="omr-sensitivity" className="font-medium text-slate-700">
+                  <label htmlFor="omr-sensitivity" className="font-medium text-ink-secondary">
                     Ngưỡng nhận diện nét bút chì
                   </label>
-                  <span className="font-mono tabular-nums text-slate-900 font-semibold">
+                  <span className="font-mono tabular-nums text-ink font-semibold">
                     {Math.round(sensitivity * 100)}%
                   </span>
                 </div>
@@ -2299,11 +2761,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   onChange={(e) => {
                     const next = Number(e.target.value);
                     setSensitivity(next);
-                    runWarpAndScan(sourceCanvas, quad, next, cornerInfo?.verifiedInnerMarkers ?? 0);
+                    void runWarpAndScan(sourceCanvas, quad, next, cornerInfo?.verifiedInnerMarkers ?? 0);
                   }}
-                  className="w-full accent-[#0D5C63]"
+                  className="w-full accent-brand"
                 />
-                <div className="flex justify-between text-[11px] text-slate-500">
+                <div className="flex justify-between text-[11px] text-ink-muted">
                   <span>Nhạy hơn (tô nhạt)</span>
                   <span>Mặc định 24%</span>
                   <span>Chặt hơn (tránh lem tẩy)</span>
@@ -2317,35 +2779,35 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             {scanMode === 'grade' && breakdown && (
               <section
                 data-testid="scan-score-summary"
-                className="bg-white border border-slate-200/90 rounded-2xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-4"
               >
                 <div className="flex items-baseline justify-between gap-4">
                   <div>
-                    <p className="text-xs font-medium text-slate-500">Tổng điểm bài thi</p>
+                    <p className="text-xs font-medium text-ink-muted">Tổng điểm bài thi</p>
                     <div className="mt-1 flex items-baseline gap-1.5">
                       <span
                         data-testid="detected-total-score"
-                        className="text-4xl font-bold font-mono tabular-nums text-slate-900"
+                        className="text-4xl font-bold font-mono tabular-nums text-ink"
                       >
                         {breakdown.totalScore.toFixed(2)}
                       </span>
-                      <span className="text-base font-mono tabular-nums text-slate-400">
+                      <span className="text-base font-mono tabular-nums text-ink-muted">
                         / {breakdown.totalMax.toFixed(2)}
                       </span>
                     </div>
                   </div>
-                  <div className="text-right text-xs text-slate-600 font-mono tabular-nums space-y-1">
+                  <div className="text-right text-xs text-ink-secondary font-mono tabular-nums space-y-1">
                     <div>
-                      Phần I: <strong className="text-slate-900">{breakdown.part1Score.toFixed(2)}</strong>/{breakdown.part1Max.toFixed(2)}
+                      Phần I: <strong className="text-ink">{breakdown.part1Score.toFixed(2)}</strong>/{breakdown.part1Max.toFixed(2)}
                     </div>
                     {exam.config.part2Count > 0 && (
                       <div>
-                        Phần II: <strong className="text-slate-900">{breakdown.part2Score.toFixed(2)}</strong>/{breakdown.part2Max.toFixed(2)}
+                        Phần II: <strong className="text-ink">{breakdown.part2Score.toFixed(2)}</strong>/{breakdown.part2Max.toFixed(2)}
                       </div>
                     )}
                     {exam.config.part3Count > 0 && (
                       <div>
-                        Phần III: <strong className="text-slate-900">{breakdown.part3Score.toFixed(2)}</strong>/{breakdown.part3Max.toFixed(2)}
+                        Phần III: <strong className="text-ink">{breakdown.part3Score.toFixed(2)}</strong>/{breakdown.part3Max.toFixed(2)}
                       </div>
                     )}
                   </div>
@@ -2354,9 +2816,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 {!matchedKey && (
                   <div
                     role="alert"
-                    className="flex items-start gap-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900"
+                    className="flex items-start gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200"
                   >
-                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
                       Mã đề <strong className="font-mono">{examCodeInput || '----'}</strong> chưa có trong danh sách đáp án. Chọn mã đề đúng bên dưới.
                     </span>
@@ -2366,10 +2828,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 {existingDuplicatePaper && !savedNotice && (
                   <div
                     role="alert"
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200"
                   >
                     <div className="flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
                       <span>
                         SBD <strong className="font-mono">{existingDuplicatePaper.sbd}</strong> đã được chấm trước đó (
                         <strong className="font-mono">{existingDuplicatePaper.breakdown.totalScore.toFixed(2)}đ</strong>).
@@ -2378,7 +2840,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSave({ replaceId: existingDuplicatePaper.id })}
-                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap self-start sm:self-auto"
+                      className="focus-ring min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap self-start sm:self-auto"
                     >
                       Ghi đè bài cũ
                     </button>
@@ -2386,9 +2848,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 )}
 
                 {detected.warnings.length > 0 && (
-                  <div className="text-xs text-amber-800 bg-amber-50/70 border border-amber-200/80 rounded-xl p-3 space-y-1">
+                  <div className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50/70 dark:bg-amber-950/45 border border-amber-200/80 dark:border-amber-800/60 rounded-xl p-3 space-y-1">
                     <div className="font-semibold flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                       <span>Cần kiểm tra nhanh ({detected.warnings.length})</span>
                     </div>
                     <ul className="list-disc pl-4 space-y-0.5">
@@ -2402,15 +2864,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             )}
 
             {/* Candidate Info & Exam Code Verification */}
-            <section className="bg-white border border-slate-200/90 rounded-2xl p-5 space-y-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <h2 className="text-sm font-semibold text-slate-900">
+            <section className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-3.5">
+              <h2 className="text-sm font-semibold text-ink">
                 Thông tin nhận diện từ phiếu
               </h2>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {scanMode === 'grade' && (
                   <div>
-                    <label htmlFor="scan-sbd-input" className="block text-xs font-medium text-slate-600">
+                    <label htmlFor="scan-sbd-input" className="block text-xs font-medium text-ink-secondary">
                       Số báo danh (8 số)
                     </label>
                     <input
@@ -2428,13 +2890,13 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           setStudentNameSource('roster');
                         }
                       }}
-                      className="mt-1 w-full min-h-[44px] px-3 py-2 text-base font-mono tabular-nums font-semibold bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-[#0D5C63]"
+                      className="focus-ring mt-1 w-full min-h-[44px] px-3 py-2 text-base font-mono tabular-nums font-semibold bg-subtle text-ink border border-border-strong rounded-xl focus:bg-surface focus:border-brand"
                     />
                   </div>
                 )}
 
                 <div>
-                  <label htmlFor="scan-code-input" className="block text-xs font-medium text-slate-600">
+                  <label htmlFor="scan-code-input" className="block text-xs font-medium text-ink-secondary">
                     Mã đề thi (4 số)
                   </label>
                   <div className="mt-1 flex gap-2">
@@ -2445,7 +2907,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       maxLength={4}
                       value={examCodeInput}
                       onChange={(e) => setExamCodeInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                      className="w-24 min-h-[44px] px-3 py-2 text-base font-mono tabular-nums font-semibold bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-[#0D5C63]"
+                      className="focus-ring w-24 min-h-[44px] px-3 py-2 text-base font-mono tabular-nums font-semibold bg-subtle text-ink border border-border-strong rounded-xl focus:bg-surface focus:border-brand"
                     />
                     {scanMode === 'grade' && exam.answerKeys.length > 0 && (
                       <select
@@ -2454,7 +2916,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                         onChange={(e) => {
                           if (e.target.value) setExamCodeInput(e.target.value);
                         }}
-                        className="flex-1 min-h-[44px] px-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl"
+                        className="focus-ring flex-1 min-h-[44px] px-3 py-2 text-base sm:text-sm bg-subtle text-ink border border-border-strong rounded-xl"
                       >
                         <option value="">Chọn mã đề...</option>
                         {exam.answerKeys.map((k) => (
@@ -2472,7 +2934,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="scan-student-name" className="block text-xs font-medium text-slate-600">
+                      <label htmlFor="scan-student-name" className="block text-xs font-medium text-ink-secondary">
                         Họ tên thí sinh {studentNameSource === 'roster' ? '(Danh sách lớp)' : studentNameSource === 'ai' ? '(AI đọc tay)' : '(tùy chọn)'}
                       </label>
                       {warpedBuffer && (
@@ -2480,7 +2942,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           type="button"
                           disabled={singleOcrLoading}
                           onClick={handleSingleAiOcrName}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0D5C63] hover:underline disabled:opacity-50"
+                          className="focus-ring inline-flex items-center gap-1 text-xs font-semibold text-brand-text hover:underline rounded px-1 disabled:opacity-50"
                         >
                           <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>{singleOcrLoading ? 'Đang đọc...' : 'AI đọc tên'}</span>
@@ -2496,15 +2958,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                         setStudentNameSource(e.target.value.trim() ? 'manual' : 'none');
                       }}
                       placeholder="Nhập hoặc bấm AI đọc tên"
-                      className="mt-1 w-full min-h-[44px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-[#0D5C63]"
+                      className="focus-ring mt-1 w-full min-h-[44px] px-3 py-2 text-base sm:text-sm bg-subtle text-ink border border-border-strong rounded-xl focus:bg-surface focus:border-brand"
                     />
                     {singleOcrNotice && (
-                      <p className="mt-1 text-[11px] text-amber-700">{singleOcrNotice}</p>
+                      <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{singleOcrNotice}</p>
                     )}
                   </div>
                   {exam.config.includePart4Essay && (
                     <div>
-                      <label htmlFor="scan-part4-score" className="block text-xs font-medium text-slate-600">
+                      <label htmlFor="scan-part4-score" className="block text-xs font-medium text-ink-secondary">
                         Điểm Phần IV tự luận (tối đa {exam.config.part4MaxPoints}đ)
                       </label>
                       <input
@@ -2515,7 +2977,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                         max={exam.config.part4MaxPoints}
                         value={part4Score}
                         onChange={(e) => setPart4Score(Math.max(0, Number(e.target.value) || 0))}
-                        className="mt-1 w-full min-h-[44px] px-3 py-2 text-base font-mono tabular-nums bg-white border border-slate-300 rounded-xl"
+                        className="focus-ring mt-1 w-full min-h-[44px] px-3 py-2 text-base font-mono tabular-nums bg-subtle text-ink border border-border-strong rounded-xl focus:bg-surface focus:border-brand"
                       />
                     </div>
                   )}
@@ -2527,14 +2989,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             {savedNotice && (
               <div
                 role="status"
-                className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900"
+                className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/55 border border-emerald-200 dark:border-emerald-800/70 text-xs sm:text-sm text-emerald-900 dark:text-emerald-200"
               >
                 <span className="font-medium">{savedNotice}</span>
                 {scanMode === 'grade' && (
                   <button
                     type="button"
                     onClick={onGoToResults}
-                    className="font-semibold text-[#0D5C63] underline whitespace-nowrap shrink-0"
+                    className="focus-ring font-semibold text-brand-text underline rounded px-1 whitespace-nowrap shrink-0"
                   >
                     Xem bảng điểm
                   </button>
@@ -2542,11 +3004,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               </div>
             )}
 
-            <div className="flex flex-col sm:flex-row gap-2.5">
+            <div className="sticky bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] lg:static z-20 bg-surface/95 lg:bg-transparent backdrop-blur-md lg:backdrop-blur-none border border-border-subtle lg:border-0 rounded-2xl lg:rounded-none p-2.5 lg:p-0 shadow-lg lg:shadow-none flex flex-col sm:flex-row gap-2">
               <button
                 type="button"
                 onClick={() => handleSave()}
-                className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] active:scale-[0.99] rounded-xl transition"
+                className="focus-ring flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-brand hover:bg-brand-hover active:scale-[0.99] rounded-xl transition"
               >
                 <Save className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{scanMode === 'grade' ? 'Lưu bài chấm' : 'Lưu làm bộ đáp án gốc'}</span>
@@ -2555,7 +3017,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSave({ scanNext: true })}
-                  className="min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0D5C63] bg-white border border-[#0D5C63]/35 hover:bg-[#0D5C63]/5 rounded-xl transition whitespace-nowrap"
+                  className="focus-ring min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-brand-text bg-surface border border-brand/35 hover:bg-brand-soft rounded-xl transition whitespace-nowrap"
                 >
                   <CornerUpLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>Lưu & quét tiếp</span>
@@ -2564,18 +3026,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             </div>
 
             {/* Interactive Manual Override Review by Part */}
-            <section className="bg-white border border-slate-200/90 rounded-2xl p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <section className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <h2 className="text-sm font-semibold text-slate-900">
+                <h2 className="text-sm font-semibold text-ink">
                   Chi tiết từng câu (chạm để sửa nhanh)
                 </h2>
-                <div className="inline-flex p-1 bg-slate-100 rounded-lg text-xs">
+                <div className="inline-flex p-1 bg-subtle rounded-lg text-xs border border-border-subtle">
                   {exam.config.part1Count > 0 && (
                     <button
                       type="button"
                       onClick={() => setReviewSection('p1')}
-                      className={`px-3 py-1.5 rounded-md font-medium transition whitespace-nowrap ${
-                        reviewSection === 'p1' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                      className={`focus-ring px-3 py-1.5 rounded-md font-medium transition whitespace-nowrap ${
+                        reviewSection === 'p1' ? 'bg-surface text-ink shadow-sm' : 'text-ink-secondary'
                       }`}
                     >
                       Phần I ({exam.config.part1Count})
@@ -2585,8 +3047,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setReviewSection('p2')}
-                      className={`px-3 py-1.5 rounded-md font-medium transition whitespace-nowrap ${
-                        reviewSection === 'p2' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                      className={`focus-ring px-3 py-1.5 rounded-md font-medium transition whitespace-nowrap ${
+                        reviewSection === 'p2' ? 'bg-surface text-ink shadow-sm' : 'text-ink-secondary'
                       }`}
                     >
                       Phần II ({exam.config.part2Count})
@@ -2596,8 +3058,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setReviewSection('p3')}
-                      className={`px-3 py-1.5 rounded-md font-medium transition whitespace-nowrap ${
-                        reviewSection === 'p3' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                      className={`focus-ring px-3 py-1.5 rounded-md font-medium transition whitespace-nowrap ${
+                        reviewSection === 'p3' ? 'bg-surface text-ink shadow-sm' : 'text-ink-secondary'
                       }`}
                     >
                       Phần III ({exam.config.part3Count})
@@ -2616,17 +3078,17 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     return (
                       <div
                         key={q}
-                        className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100"
+                        className="flex items-center justify-between gap-2 py-1.5 border-b border-border-subtle"
                       >
                         <div className="flex items-center gap-1.5 min-w-[54px]">
-                          <span className="text-xs font-mono tabular-nums font-semibold text-slate-700">
+                          <span className="text-xs font-mono tabular-nums font-semibold text-ink-secondary">
                             {String(q).padStart(2, '0')}
                           </span>
                           {scanMode === 'grade' && cor && (
                             isCorrect ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" aria-label="Đúng" />
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-label="Đúng" />
                             ) : (
-                              <XCircle className="w-3.5 h-3.5 text-red-600" aria-label="Sai" />
+                              <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" aria-label="Sai" />
                             )
                           )}
                         </div>
@@ -2640,16 +3102,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                                 type="button"
                                 onClick={() => overridePart1(q, ch)}
                                 aria-label={`Sửa Phần I Câu ${q} thành ${ch}`}
-                                className={`w-8 h-8 rounded-full text-xs font-semibold transition ${
+                                className={`focus-ring min-h-[44px] min-w-[44px] rounded-full text-xs font-semibold transition flex items-center justify-center ${
                                   active
                                     ? scanMode === 'grade' && cor
                                       ? isCorrect
                                         ? 'bg-emerald-600 text-white'
-                                        : 'bg-red-600 text-white'
-                                      : 'bg-[#0D5C63] text-white'
+                                        : 'bg-rose-600 text-white'
+                                      : 'bg-brand text-white'
                                     : isRightKey
-                                      ? 'bg-amber-100 text-amber-900 border border-amber-400'
-                                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                      ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-400 dark:border-amber-600'
+                                      : 'bg-subtle text-ink-secondary hover:bg-border-subtle/70'
                                 }`}
                               >
                                 {ch}
@@ -2670,11 +3132,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     const row = detected.part2[q] ?? { a: null, b: null, c: null, d: null };
                     const item = breakdown?.part2Items[idx];
                     return (
-                      <div key={q} className="rounded-xl border border-slate-200 p-3 space-y-2">
+                      <div key={q} className="rounded-xl border border-border-subtle bg-subtle/40 p-3 space-y-2">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-slate-900">Câu {q}</span>
+                          <span className="font-semibold text-ink">Câu {q}</span>
                           {scanMode === 'grade' && item && (
-                            <span className="font-mono tabular-nums text-slate-600">
+                            <span className="font-mono tabular-nums text-ink-secondary">
                               {item.correctSubCount}/4 ý · +{item.points.toFixed(2)}đ
                             </span>
                           )}
@@ -2684,7 +3146,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           const cor = matchedKey?.part2[q]?.[sk] ?? null;
                           return (
                             <div key={sk} className="flex items-center justify-between gap-2 text-xs">
-                              <span className="font-mono font-semibold text-slate-700 w-5">{sk})</span>
+                              <span className="font-mono font-semibold text-ink-secondary w-5">{sk})</span>
                               <div className="grid grid-cols-2 gap-1 flex-1">
                                 {(['D', 'S'] as const).map((opt) => {
                                   const active = val === opt;
@@ -2694,16 +3156,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                                       key={opt}
                                       type="button"
                                       onClick={() => overridePart2(q, sk, opt)}
-                                      className={`min-h-[34px] rounded-lg font-semibold transition ${
+                                      className={`focus-ring min-h-[44px] rounded-lg font-semibold transition ${
                                         active
                                           ? scanMode === 'grade' && cor
                                             ? ok
                                               ? 'bg-emerald-600 text-white'
-                                              : 'bg-red-600 text-white'
-                                            : 'bg-[#0D5C63] text-white'
+                                              : 'bg-rose-600 text-white'
+                                            : 'bg-brand text-white'
                                           : scanMode === 'grade' && ok
-                                            ? 'bg-amber-100 text-amber-900 border border-amber-400'
-                                            : 'bg-slate-100 text-slate-700'
+                                            ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-400 dark:border-amber-600'
+                                            : 'bg-surface border border-border-subtle text-ink-secondary'
                                       }`}
                                     >
                                       {opt === 'D' ? 'Đúng' : 'Sai'}
@@ -2727,15 +3189,17 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     const detStr = detected.part3[q] ?? '';
                     const item = breakdown?.part3Items[idx];
                     return (
-                      <div key={q} className="rounded-xl border border-slate-200 p-3 space-y-2">
+                      <div key={q} className="rounded-xl border border-border-subtle bg-subtle/40 p-3 space-y-2">
                         <div className="flex items-center justify-between text-xs">
-                          <label htmlFor={`override-p3-${q}`} className="font-semibold text-slate-900">
+                          <label htmlFor={`override-p3-${q}`} className="font-semibold text-ink">
                             Câu {q}
                           </label>
                           {scanMode === 'grade' && item && (
                             <span
                               className={`font-mono font-semibold ${
-                                item.isCorrect ? 'text-emerald-700' : 'text-red-600'
+                                item.isCorrect
+                                  ? 'text-emerald-700 dark:text-emerald-300'
+                                  : 'text-rose-600 dark:text-rose-400'
                               }`}
                             >
                               {item.isCorrect ? 'Đúng' : `Đ/A: ${item.correct || '—'}`}
@@ -2748,7 +3212,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           maxLength={4}
                           value={detStr}
                           onChange={(e) => overridePart3(q, e.target.value)}
-                          className="w-full min-h-[40px] px-3 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:border-[#0D5C63]"
+                          className="focus-ring w-full min-h-[40px] px-3 py-1.5 text-base sm:text-sm font-mono tabular-nums bg-surface text-ink border border-border-strong rounded-lg focus:border-brand"
                         />
                       </div>
                     );
@@ -2759,6 +3223,21 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingSubMode !== null}
+        title="Rời khỏi Chấm hàng loạt?"
+        description="Lô hiện tại đang có phiếu chưa lưu vào Bảng điểm. Nếu chuyển chế độ ngay, danh sách đang chờ sẽ bị xóa."
+        confirmLabel="Chuyển chế độ"
+        tone="warning"
+        onCancel={() => setPendingSubMode(null)}
+        onConfirm={() => {
+          const target = pendingSubMode;
+          setPendingSubMode(null);
+          handleBatchDirtyChange(false);
+          if (target) onChangeScanMode(target);
+        }}
+      />
     </div>
   );
 };

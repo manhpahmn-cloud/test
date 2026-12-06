@@ -1,6 +1,18 @@
-import * as XLSX from 'xlsx';
+import type * as XLSX from 'xlsx';
 import type { Exam, GradedPaper, StudentNameSource } from '../types/exam';
 import { computeExamStats, computeQuestionAnalytics, roundScore } from '../omr/scoring';
+import { lookupRosterName, normalizeSbd } from './rosterUtils';
+
+export { lookupRosterName, normalizeSbd } from './rosterUtils';
+
+let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
+
+async function loadXlsx(): Promise<typeof import('xlsx')> {
+  if (!xlsxModulePromise) {
+    xlsxModulePromise = import('xlsx');
+  }
+  return xlsxModulePromise;
+}
 
 /**
  * Neutralizes spreadsheet formula injection on untrusted string cells (e.g. OCR text or student names)
@@ -13,37 +25,6 @@ export function sanitizeSpreadsheetCell(value: string): string {
     return `'${trimmed}`;
   }
   return trimmed;
-}
-
-/**
- * Normalizes a Vietnamese exam registration number (SBD) while preserving leading zeros.
- */
-export function normalizeSbd(raw: unknown): string {
-  if (raw === null || raw === undefined) return '';
-  return String(raw)
-    .trim()
-    .replace(/[\s.\-_]/g, '')
-    .replace(/[^0-9?]/g, '');
-}
-
-/**
- * Matches a detected SBD against a class roster (exact match first, then numeric-value match ignoring leading zeros).
- */
-export function lookupRosterName(roster: Record<string, string> | undefined, sbd: string): string | null {
-  if (!roster) return null;
-  const clean = normalizeSbd(sbd);
-  if (!clean || clean.includes('?')) return null;
-
-  if (roster[clean]) return roster[clean];
-
-  const stripped = clean.replace(/^0+/, '');
-  if (!stripped) return null;
-  for (const [key, name] of Object.entries(roster)) {
-    if (key.replace(/^0+/, '') === stripped) {
-      return name;
-    }
-  }
-  return null;
 }
 
 function classifyVietnameseGrade(score: number, maxScore: number): string {
@@ -77,7 +58,7 @@ export async function parseClassRosterFile(file: File): Promise<{
   totalRows: number;
   skippedRows: number;
 }> {
-  const buffer = await file.arrayBuffer();
+  const [XLSX, buffer] = await Promise.all([loadXlsx(), file.arrayBuffer()]);
   const workbook = XLSX.read(buffer, { type: 'array', raw: false });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) {
@@ -195,7 +176,8 @@ export async function parseClassRosterFile(file: File): Promise<{
 /**
  * Generates and downloads a ready-to-use Vietnamese sample class roster Excel template (.xlsx).
  */
-export function downloadSampleRosterTemplate(examName: string) {
+export async function downloadSampleRosterTemplate(examName: string): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   const data = [
     ['STT', 'Số báo danh', 'Họ và tên', 'Lớp'],
@@ -216,7 +198,11 @@ export function downloadSampleRosterTemplate(examName: string) {
  * Builds a complete 3-sheet Excel workbook (Bảng điểm, Chi tiết câu, Thống kê)
  * suitable for immediate download or programmatic testing.
  */
-export function buildExamWorkbook(exam: Exam, papersOverride?: GradedPaper[]): XLSX.WorkBook {
+export async function buildExamWorkbook(
+  exam: Exam,
+  papersOverride?: GradedPaper[]
+): Promise<XLSX.WorkBook> {
+  const XLSX = await loadXlsx();
   const papers = papersOverride ?? exam.papers;
   const syntheticExam: Exam = { ...exam, papers };
   const stats = computeExamStats(papers);
@@ -398,12 +384,15 @@ export function buildExamWorkbook(exam: Exam, papersOverride?: GradedPaper[]): X
 /**
  * Exports an exam (or a batch subset of papers) into a real multi-sheet .xlsx file.
  */
-export function exportExamToXlsx(
+export async function exportExamToXlsx(
   exam: Exam,
   papersOverride?: GradedPaper[],
   filenamePrefix = 'BangDiem'
-) {
-  const wb = buildExamWorkbook(exam, papersOverride);
+): Promise<string> {
+  const XLSX = await loadXlsx();
+  const wb = await buildExamWorkbook(exam, papersOverride);
   const safeName = exam.name.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) || 'CV1239';
-  XLSX.writeFile(wb, `${filenamePrefix}_${safeName}.xlsx`);
+  const filename = `${filenamePrefix}_${safeName}.xlsx`;
+  XLSX.writeFile(wb, filename);
+  return filename;
 }

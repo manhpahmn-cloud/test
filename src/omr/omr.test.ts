@@ -47,7 +47,19 @@ import {
   countAnswerDiffs,
   parseRosterText,
 } from '../utils/rosterUtils';
-import type { AnswerKey, Exam, ExamConfig, GradedPaper, Part1Choice, Part2Choice } from '../types/exam';
+import { createEmptyAnswerKey } from '../data/presets';
+import { parseAnswerKeysFromPdfPages } from './pdfAnswerParser';
+import { mergeExamsLocalAndCloud } from '../utils/cloudMerge';
+import { detectAndScanSheetAsync } from './omrWorkerClient';
+import {
+  BUILT_IN_CV1239_TEMPLATE_ID,
+  type AnswerKey,
+  type Exam,
+  type ExamConfig,
+  type GradedPaper,
+  type Part1Choice,
+  type Part2Choice,
+} from '../types/exam';
 
 test('CV 1239 template defines all 602 official bubbles within normalized bounds', () => {
   const bubbles = getAllTemplateBubbles();
@@ -576,7 +588,7 @@ test('Auto-detects 180-degree upside-down sheet and flips homography orientation
   assert.equal(detected.examCode, code);
 });
 
-test('Excel utilities sanitize formula injection, match Vietnamese roster SBDs, and build 3-sheet workbook', () => {
+test('Excel utilities sanitize formula injection, match Vietnamese roster SBDs, and build 3-sheet workbook', async () => {
   assert.equal(normalizeSbd(' 0240-10301 '), '024010301');
   assert.equal(sanitizeSpreadsheetCell('=CMD|"/C calc"!A0'), "'=CMD|\"/C calc\"!A0");
   assert.equal(sanitizeSpreadsheetCell('+SUM(A1:A5)'), "'+SUM(A1:A5)");
@@ -655,7 +667,7 @@ test('Excel utilities sanitize formula injection, match Vietnamese roster SBDs, 
     papers: [paper1],
   };
 
-  const wb = buildExamWorkbook(exam);
+  const wb = await buildExamWorkbook(exam);
   assert.deepEqual(wb.SheetNames, ['Bảng điểm', 'Chi tiết câu', 'Thống kê']);
   // Verify formula-like name was neutralized in Sheet 1
   const sheet1 = wb.Sheets['Bảng điểm'];
@@ -2419,6 +2431,190 @@ test('Four-corner fiducial lock stays sub-2.5px accurate on light beige desk wit
   assert.ok(Math.hypot(res.quad.br.x - fBR.x, res.quad.br.y - fBR.y) < 2.5);
   assert.ok(Math.hypot(res.quad.bl.x - fBL.x, res.quad.bl.y - fBL.y) < 2.5);
 });
+
+test('Wave 2: batch skip policy preserves existing SBD and avoids duplicates', () => {
+  const baseConfig: ExamConfig = {
+    part1Count: 2,
+    part1PointsPerQ: 0.5,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const key: AnswerKey = { code: '0101', part1: { 1: 'A', 2: 'B' }, part2: {}, part3: {} };
+  const makePaper = (id: string, sbd: string): GradedPaper => {
+    const detected = {
+      sbd,
+      sbdDigits: sbd.split(''),
+      examCode: '0101',
+      examCodeDigits: ['0', '1', '0', '1'],
+      part1: { 1: 'A' as const, 2: 'B' as const },
+      part2: {},
+      part3: {},
+      part3Columns: {},
+      warnings: [],
+      averageConfidence: 0.99,
+    };
+    return {
+      id,
+      examId: 'ex-skip',
+      sbd,
+      examCode: '0101',
+      scannedAt: '2026-05-15T08:00:00.000Z',
+      detected,
+      part4Score: 0,
+      breakdown: gradeSheet(detected, key, baseConfig, 0),
+    };
+  };
+
+  const existing = [makePaper('p-existing', '24010001')];
+  const incoming = [
+    makePaper('p-dup-existing', '24010001'),
+    makePaper('p-new-1', '24010002'),
+    makePaper('p-dup-batch', '24010002'),
+  ];
+
+  const skipped = mergeBatchIntoPapers(existing, incoming, 'skip');
+  assert.equal(skipped.length, 2);
+  assert.equal(skipped.find((p) => p.sbd === '24010001')?.id, 'p-existing');
+  assert.equal(skipped.find((p) => p.sbd === '24010002')?.id, 'p-new-1');
+});
+
+test('Wave 2: 120-question createEmptyAnswerKey and PDF answer parser support >40 questions', () => {
+  const key120 = createEmptyAnswerKey('0307', { part1Count: 120, part2Count: 4, part3Count: 2 });
+  assert.equal(Object.keys(key120.part1).length, 120);
+  assert.equal(key120.part1[120], null);
+  assert.equal(Object.keys(key120.part2).length, 4);
+  assert.equal(Object.keys(key120.part3).length, 2);
+
+  const parsed = parseAnswerKeysFromPdfPages(
+    [
+      {
+        pageNumber: 1,
+        fullText: 'MÃ ĐỀ: 307\nPHẦN I\nCâu 1: A  Câu 45: B  Câu 100: C  Câu 120: D',
+        lines: [
+          { y: 700, cells: [{ x: 10, text: 'MÃ ĐỀ: 307' }], text: 'MÃ ĐỀ: 307' },
+          { y: 680, cells: [{ x: 10, text: 'PHẦN I' }], text: 'PHẦN I' },
+          {
+            y: 660,
+            cells: [{ x: 10, text: 'Câu 1: A  Câu 45: B  Câu 100: C  Câu 120: D' }],
+            text: 'Câu 1: A  Câu 45: B  Câu 100: C  Câu 120: D',
+          },
+        ],
+      },
+    ],
+    'de_120_cau.pdf'
+  );
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].code, '0307');
+  assert.equal(parsed[0].key.part1[1], 'A');
+  assert.equal(parsed[0].key.part1[45], 'B');
+  assert.equal(parsed[0].key.part1[100], 'C');
+  assert.equal(parsed[0].key.part1[120], 'D');
+});
+
+test('Wave 2: offline deletion tombstones prevent resurrected exams/papers during cloud merge', () => {
+  const cfg: ExamConfig = {
+    part1Count: 1,
+    part1PointsPerQ: 1,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const key: AnswerKey = { code: '0101', part1: { 1: 'A' }, part2: {}, part3: {} };
+  const makePaper = (id: string, examId: string, sbd: string): GradedPaper => {
+    const detected = {
+      sbd,
+      sbdDigits: sbd.split(''),
+      examCode: '0101',
+      examCodeDigits: ['0', '1', '0', '1'],
+      part1: { 1: 'A' as const },
+      part2: {},
+      part3: {},
+      part3Columns: {},
+      warnings: [],
+      averageConfidence: 1,
+    };
+    return {
+      id,
+      examId,
+      sbd,
+      examCode: '0101',
+      scannedAt: '2026-05-15T08:00:00.000Z',
+      detected,
+      part4Score: 0,
+      breakdown: gradeSheet(detected, key, cfg, 0),
+    };
+  };
+
+  const cloudExamKept: Exam = {
+    id: 'ex-keep',
+    name: 'Kept Exam',
+    subject: 'Toán',
+    date: '2026-05-15',
+    presetId: 'custom',
+    config: cfg,
+    answerKeys: [key],
+    papers: [makePaper('p-keep', 'ex-keep', '24010001'), makePaper('p-deleted', 'ex-keep', '24010002')],
+  };
+  const cloudExamDeleted: Exam = {
+    id: 'ex-deleted',
+    name: 'Deleted Offline Exam',
+    subject: 'Lý',
+    date: '2026-05-15',
+    presetId: 'custom',
+    config: cfg,
+    answerKeys: [key],
+    papers: [],
+  };
+
+  const merged = mergeExamsLocalAndCloud(
+    [{ ...cloudExamKept, papers: [makePaper('p-keep', 'ex-keep', '24010001')] }],
+    [cloudExamKept, cloudExamDeleted],
+    {},
+    new Set(),
+    new Set(['ex-deleted']),
+    new Set(['p-deleted'])
+  );
+
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, 'ex-keep');
+  assert.equal(merged[0].papers.length, 1);
+  assert.equal(merged[0].papers[0].id, 'p-keep');
+});
+
+test('Wave 2: omrWorkerClient falls back cleanly in Node environment', async () => {
+  const w = 100;
+  const h = 140;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  rgba.fill(245);
+  const res = await detectAndScanSheetAsync({
+    rgba,
+    width: w,
+    height: h,
+    config: {
+      part1Count: 4,
+      part1PointsPerQ: 0.25,
+      part2Count: 0,
+      part2MaxPointsPerQ: 1,
+      part3Count: 0,
+      part3PointsPerQ: 0,
+      includePart4Essay: false,
+      part4MaxPoints: 0,
+    },
+    sensitivity: 0.24,
+    templates: [],
+    answerKeys: [],
+  });
+  assert.equal(res.detected.templateIdUsed, BUILT_IN_CV1239_TEMPLATE_ID);
+  assert.ok(res.breakdown !== null);
+});
+
 
 
 

@@ -1,4 +1,4 @@
-import * as pdfjsLib from 'pdfjs-dist';
+import { loadPdfJs, type PdfDocumentProxy } from './pdfLoader';
 import type { AnswerKey, Part1Choice, Part2Choice, Part2SubKey } from '../types/exam';
 import { createEmptyAnswerKey } from '../data/presets';
 import {
@@ -10,14 +10,6 @@ import {
   normalizePart3Value,
   parseAnswerKeysFromPdfPages,
 } from '../omr/pdfAnswerParser';
-
-// Ensure Vite-bundled PDF.js worker is configured
-if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-    'pdfjs-dist/build/pdf.worker.min.mjs',
-    import.meta.url
-  ).toString();
-}
 
 export const SAMPLE_ANSWER_PDF_URL = '/assets/aistudio/_e___kie__m_tra_12A5-2_97f85576.pdf';
 export const SAMPLE_ANSWER_PDF_NAME = 'De_kiem_tra_12A5_MaDe_307.pdf';
@@ -60,7 +52,7 @@ function parseAiTf(val: unknown): Part2Choice | null {
  * and sends them to our server-side Gemini endpoint `/api/ocr/parse-answer-pdf`.
  */
 async function fallbackParsePdfWithAi(
-  pdfDoc: pdfjsLib.PDFDocumentProxy,
+  pdfDoc: PdfDocumentProxy,
   fileName: string
 ): Promise<{ keys: ParsedPdfAnswerKey[]; error?: string }> {
   const maxPages = Math.min(6, pdfDoc.numPages);
@@ -116,7 +108,7 @@ async function fallbackParsePdfWithAi(
         for (const item of raw.part1) {
           const q = Number(item?.q);
           const ans = parseAiChoice(item?.answer);
-          if (q >= 1 && q <= 40 && ans) key.part1[q] = ans;
+          if (q >= 1 && q <= 120 && ans) key.part1[q] = ans;
         }
       }
       if (Array.isArray(raw.part2)) {
@@ -204,7 +196,7 @@ export async function importAnswerKeysFromPdfFiles(
     onProgress?.(`Đang đọc file ${fi + 1}/${files.length}: ${file.name}...`);
 
     try {
-      const buffer = await file.arrayBuffer();
+      const [pdfjsLib, buffer] = await Promise.all([loadPdfJs(), file.arrayBuffer()]);
       const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
       const pdfDoc = await loadingTask.promise;
 

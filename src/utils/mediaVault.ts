@@ -66,6 +66,21 @@ async function deleteFromStore(storeName: string, key: string): Promise<void> {
   });
 }
 
+async function getFromStore(storeName: string, key: string): Promise<string | null> {
+  const db = await openVaultDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).get(key);
+      req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 async function readAllFromStore(storeName: string): Promise<Record<string, string>> {
   const db = await openVaultDb();
   if (!db) return {};
@@ -103,6 +118,26 @@ export async function deletePaperThumbnailFromVault(paperId: string): Promise<vo
   await deleteFromStore(STORE_PAPERS, paperId);
 }
 
+export async function loadPaperThumbnailFromVault(paperId: string): Promise<string | null> {
+  if (!paperId) return null;
+  return getFromStore(STORE_PAPERS, paperId);
+}
+
+export async function loadPaperThumbnailsByIds(
+  paperIds: string[]
+): Promise<Record<string, string>> {
+  const uniqueIds = Array.from(new Set(paperIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return {};
+  const entries = await Promise.all(
+    uniqueIds.map(async (id) => [id, await getFromStore(STORE_PAPERS, id)] as const)
+  );
+  const out: Record<string, string> = {};
+  for (const [id, val] of entries) {
+    if (val) out[id] = val;
+  }
+  return out;
+}
+
 export async function loadAllPaperThumbnailsFromVault(): Promise<Record<string, string>> {
   return readAllFromStore(STORE_PAPERS);
 }
@@ -110,6 +145,11 @@ export async function loadAllPaperThumbnailsFromVault(): Promise<Record<string, 
 export async function saveTemplatePreviewToVault(templateId: string, dataUrl: string): Promise<void> {
   if (!templateId || !dataUrl) return;
   await putInStore(STORE_TEMPLATES, templateId, dataUrl);
+}
+
+export async function loadTemplatePreviewFromVault(templateId: string): Promise<string | null> {
+  if (!templateId) return null;
+  return getFromStore(STORE_TEMPLATES, templateId);
 }
 
 export async function deleteTemplatePreviewFromVault(templateId: string): Promise<void> {
@@ -122,19 +162,125 @@ export async function loadAllTemplatePreviewsFromVault(): Promise<Record<string,
 }
 
 /**
- * Estimates total IndexedDB vault footprint in human-readable MB (for storage transparency).
+ * Releases GPU/backing memory held by a temporary offscreen HTMLCanvasElement.
+ */
+export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+async function measureStoreStats(storeName: string): Promise<{ count: number; bytes: number }> {
+  const db = await openVaultDb();
+  if (!db) return { count: 0, bytes: 0 };
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readonly');
+      const store = tx.objectStore(storeName);
+      const countReq = store.count();
+      let count = 0;
+      let bytes = 0;
+      countReq.onsuccess = () => {
+        count = countReq.result;
+        if (count === 0) {
+          resolve({ count: 0, bytes: 0 });
+          return;
+        }
+        const cursorReq = store.openCursor();
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (cursor) {
+            if (typeof cursor.value === 'string') {
+              bytes += cursor.value.length;
+            }
+            cursor.continue();
+          } else {
+            resolve({ count, bytes });
+          }
+        };
+        cursorReq.onerror = () => resolve({ count, bytes });
+      };
+      countReq.onerror = () => resolve({ count: 0, bytes: 0 });
+    } catch {
+      resolve({ count: 0, bytes: 0 });
+    }
+  });
+}
+
+async function cleanupOrphansInStore(
+  storeName: string,
+  activeIds: ReadonlySet<string>
+): Promise<{ deletedCount: number; freedBytes: number }> {
+  const db = await openVaultDb();
+  if (!db) return { deletedCount: 0, freedBytes: 0 };
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      let deletedCount = 0;
+      let freedBytes = 0;
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          const key = typeof cursor.key === 'string' ? cursor.key : '';
+          if (key && !activeIds.has(key)) {
+            if (typeof cursor.value === 'string') {
+              freedBytes += cursor.value.length;
+            }
+            cursor.delete();
+            deletedCount += 1;
+          }
+          cursor.continue();
+        }
+      };
+      tx.oncomplete = () => resolve({ deletedCount, freedBytes });
+      tx.onerror = () => resolve({ deletedCount, freedBytes });
+    } catch {
+      resolve({ deletedCount: 0, freedBytes: 0 });
+    }
+  });
+}
+
+/**
+ * Deletes orphaned paper thumbnails and custom template previews in IndexedDB
+ * that are no longer referenced by any active exam or custom template.
+ */
+export async function cleanupOrphanedVaultMedia(
+  activePaperIds: Iterable<string>,
+  activeTemplateIds?: Iterable<string>
+): Promise<{ deletedCount: number; freedApproxMb: number }> {
+  const paperSet = new Set(activePaperIds);
+  const paperRes = await cleanupOrphansInStore(STORE_PAPERS, paperSet);
+
+  let tplRes = { deletedCount: 0, freedBytes: 0 };
+  if (activeTemplateIds !== undefined) {
+    const tplSet = new Set(activeTemplateIds);
+    tplRes = await cleanupOrphansInStore(STORE_TEMPLATES, tplSet);
+  }
+
+  const deletedCount = paperRes.deletedCount + tplRes.deletedCount;
+  const freedBytes = paperRes.freedBytes + tplRes.freedBytes;
+  return {
+    deletedCount,
+    freedApproxMb: Math.round((freedBytes / (1024 * 1024)) * 100) / 100,
+  };
+}
+
+/**
+ * Estimates total IndexedDB vault footprint in human-readable MB without retaining image strings in JS memory.
  */
 export async function estimateVaultUsageInfo(): Promise<{
   imageCount: number;
   approxMb: number;
 }> {
-  const papers = await readAllFromStore(STORE_PAPERS);
-  const templates = await readAllFromStore(STORE_TEMPLATES);
-  let totalBytes = 0;
-  for (const val of Object.values(papers)) totalBytes += val.length;
-  for (const val of Object.values(templates)) totalBytes += val.length;
+  const [papers, templates] = await Promise.all([
+    measureStoreStats(STORE_PAPERS),
+    measureStoreStats(STORE_TEMPLATES),
+  ]);
+  const totalBytes = papers.bytes + templates.bytes;
   return {
-    imageCount: Object.keys(papers).length + Object.keys(templates).length,
+    imageCount: papers.count + templates.count,
     approxMb: Math.round((totalBytes / (1024 * 1024)) * 100) / 100,
   };
 }

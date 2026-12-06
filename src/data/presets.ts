@@ -72,7 +72,7 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
   {
     id: 'custom-cv1239',
     label: 'Đầy đủ mẫu CV 1239 + Tự luận',
-    description: 'Tùy chỉnh 1–40 câu P.I · 0–8 câu P.II · 0–6 câu P.III · P.IV',
+    description: 'Tùy chỉnh 0–120 câu P.I · 0–8 câu P.II · 0–6 câu P.III · P.IV',
     config: {
       part1Count: 20,
       part1PointsPerQ: 0.2,
@@ -86,25 +86,30 @@ export const SUBJECT_PRESETS: SubjectPreset[] = [
   },
 ];
 
-export function createEmptyAnswerKey(code: string): AnswerKey {
+export function createEmptyAnswerKey(code: string, config?: Partial<ExamConfig>): AnswerKey {
+  const p1Count = Math.max(0, Math.min(120, Math.round(config?.part1Count ?? 40)));
+  const p2Count = Math.max(0, Math.min(20, Math.round(config?.part2Count ?? 8)));
+  const p3Count = Math.max(0, Math.min(20, Math.round(config?.part3Count ?? 6)));
+
   const part1: AnswerKey['part1'] = {};
-  for (let q = 1; q <= 40; q++) part1[q] = null;
+  for (let q = 1; q <= p1Count; q++) part1[q] = null;
 
   const part2: AnswerKey['part2'] = {};
-  for (let q = 1; q <= 8; q++) {
+  for (let q = 1; q <= p2Count; q++) {
     part2[q] = { a: null, b: null, c: null, d: null };
   }
 
   const part3: AnswerKey['part3'] = {};
-  for (let q = 1; q <= 6; q++) part3[q] = '';
+  for (let q = 1; q <= p3Count; q++) part3[q] = '';
 
   return { code, part1, part2, part3 };
 }
 
-function buildPart1Map(seq: string): Record<number, Part1Choice | null> {
+function buildPart1Map(seq: string, maxCount = 40): Record<number, Part1Choice | null> {
   const map: Record<number, Part1Choice | null> = {};
   const letters = seq.replace(/\s+/g, '').toUpperCase();
-  for (let q = 1; q <= 40; q++) {
+  const limit = Math.min(120, Math.max(maxCount, letters.length));
+  for (let q = 1; q <= limit; q++) {
     const ch = letters[q - 1];
     map[q] = ch === 'A' || ch === 'B' || ch === 'C' || ch === 'D' ? ch : null;
   }

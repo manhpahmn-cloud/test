@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ClipboardPaste,
   Copy,
   FileSpreadsheet,
+  Pencil,
   Plus,
   Search,
   Trash2,
@@ -11,8 +12,14 @@ import {
   X,
 } from 'lucide-react';
 import type { Exam } from '../types/exam';
-import { normalizeSbd, parseClassRosterFile } from '../utils/excelExport';
-import { computeRosterProgress, parseRosterText } from '../utils/rosterUtils';
+import { parseClassRosterFile } from '../utils/excelExport';
+import { computeRosterProgress, normalizeSbd, parseRosterText } from '../utils/rosterUtils';
+import { useVirtualList } from '../hooks/useVirtualList';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { ModalSheet } from './ui/ModalSheet';
+import { SegmentedTabs } from './ui/SegmentedTabs';
+import { StatusBadge } from './ui/StatusBadge';
+import { Button } from './ui/Button';
 
 interface RosterDrawerModalProps {
   exam: Exam;
@@ -27,12 +34,27 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'missing' | 'graded'>('all');
+  const [editingSbd, setEditingSbd] = useState<string | null>(null);
+  const [editDraftSbd, setEditDraftSbd] = useState('');
+  const [editDraftName, setEditDraftName] = useState('');
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [newSbd, setNewSbd] = useState('');
   const [newName, setNewName] = useState('');
   const [notice, setNotice] = useState('');
   const [copiedMissing, setCopiedMissing] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const deferredSearch = useDeferredValue(search);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   const roster = exam.roster ?? {};
   const progress = useMemo(
@@ -46,14 +68,23 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
   );
 
   const filteredEntries = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return Object.entries(roster)
       .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
       .filter(([sbd, name]) => {
+        const isMissing = missingKeySet.has(sbd);
+        if (statusFilter === 'missing' && !isMissing) return false;
+        if (statusFilter === 'graded' && isMissing) return false;
         if (!q) return true;
         return sbd.toLowerCase().includes(q) || name.toLowerCase().includes(q);
       });
-  }, [roster, search]);
+  }, [roster, deferredSearch, statusFilter, missingKeySet]);
+
+  const rosterVirtual = useVirtualList(filteredEntries, {
+    itemHeight: 52,
+    overscan: 10,
+    initialCount: 30,
+  });
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -104,6 +135,32 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
     const next = { ...roster };
     delete next[sbd];
     onUpdateRoster(Object.keys(next).length > 0 ? next : undefined);
+    if (editingSbd === sbd) {
+      setEditingSbd(null);
+    }
+  };
+
+  const handleStartInlineEdit = (sbd: string, name: string) => {
+    setEditingSbd(sbd);
+    setEditDraftSbd(sbd);
+    setEditDraftName(name);
+  };
+
+  const handleSaveInlineEdit = (originalSbd: string) => {
+    const cleanSbd = normalizeSbd(editDraftSbd);
+    const cleanName = editDraftName.trim();
+    if (cleanSbd.length < 2 || !cleanName) {
+      setNotice('SBD phải có ít nhất 2 chữ số và Họ tên không được để trống.');
+      return;
+    }
+    const next = { ...roster };
+    if (cleanSbd !== originalSbd) {
+      delete next[originalSbd];
+    }
+    next[cleanSbd] = cleanName;
+    onUpdateRoster(next);
+    setEditingSbd(null);
+    setNotice(`Đã cập nhật ${cleanSbd} · ${cleanName}.`);
   };
 
   const handleCopyMissing = async () => {
@@ -115,237 +172,314 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedMissing(true);
-      window.setTimeout(() => setCopiedMissing(false), 2000);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedMissing(false);
+      }, 2000);
     } catch {
       setNotice('Không thể sao chép tự động trên trình duyệt này.');
     }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/45 backdrop-blur-xs p-0 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="roster-modal-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="w-full sm:max-w-2xl max-h-[90vh] bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-        <div className="w-10 h-1.5 bg-slate-200 rounded-full mx-auto mt-3 sm:hidden shrink-0" />
-
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
-          <div className="min-w-0">
-            <h2 id="roster-modal-title" className="text-base sm:text-lg font-bold text-slate-900">
-              Danh sách lớp
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5 truncate">
-              {exam.name} ·{' '}
-              {progress.totalStudents > 0
-                ? `Đã chấm ${progress.gradedFromRosterCount}/${progress.totalStudents} học sinh`
-                : 'Chưa nạp danh sách lớp'}
-            </p>
-          </div>
-          <button
+    <>
+      <ModalSheet
+        open
+        onClose={onClose}
+        size="lg"
+        title="Danh sách lớp"
+        subtitle={`${exam.name} · ${
+          progress.totalStudents > 0
+            ? `Đã chấm ${progress.gradedFromRosterCount}/${progress.totalStudents} học sinh`
+            : 'Chưa nạp danh sách lớp'
+        }`}
+        closeLabel="Đóng quản lý danh sách lớp"
+        bodyClassName="space-y-5"
+      >
+        {/* Import actions */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={(e) => void handleUploadFile(e)}
+            className="hidden"
+          />
+          <Button
             type="button"
-            onClick={onClose}
-            aria-label="Đóng quản lý danh sách lớp"
-            className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition"
+            variant="primary"
+            size="md"
+            data-testid="roster-upload-excel-btn"
+            onClick={() => fileInputRef.current?.click()}
+            icon={<FileSpreadsheet className="w-4 h-4" aria-hidden="true" />}
           >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+            Tải file Excel / CSV
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            data-testid="roster-toggle-paste-btn"
+            onClick={() => setShowPasteBox((v) => !v)}
+            icon={<ClipboardPaste className="w-4 h-4" aria-hidden="true" />}
+          >
+            Dán danh sách nhanh
+          </Button>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
-          {/* Import actions */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              onChange={(e) => void handleUploadFile(e)}
-              className="hidden"
-            />
-            <button
+          {progress.missingStudents.length > 0 && (
+            <Button
               type="button"
-              data-testid="roster-upload-excel-btn"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] rounded-xl transition whitespace-nowrap"
-            >
-              <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Tải file Excel / CSV</span>
-            </button>
-            <button
-              type="button"
-              data-testid="roster-toggle-paste-btn"
-              onClick={() => setShowPasteBox((v) => !v)}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-medium text-slate-800 bg-slate-100 hover:bg-slate-200/80 rounded-xl transition whitespace-nowrap"
-            >
-              <ClipboardPaste className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Dán danh sách nhanh</span>
-            </button>
-
-            {progress.missingStudents.length > 0 && (
-              <button
-                type="button"
-                onClick={() => void handleCopyMissing()}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl transition whitespace-nowrap sm:ml-auto"
-              >
-                {copiedMissing ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+              variant="outline"
+              size="md"
+              onClick={() => void handleCopyMissing()}
+              icon={
+                copiedMissing ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                 ) : (
                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                <span>{copiedMissing ? 'Đã sao chép' : `Copy ${progress.missingStudents.length} em chưa chấm`}</span>
-              </button>
-            )}
-          </div>
-
-          {/* Quick paste box */}
-          {showPasteBox && (
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3">
-              <label htmlFor="roster-paste-area" className="block text-xs font-medium text-slate-700">
-                Dán trực tiếp từ Excel hoặc nhập mỗi dòng dạng <span className="font-mono">SBD - Họ và tên</span>:
-              </label>
-              <textarea
-                id="roster-paste-area"
-                rows={4}
-                value={pasteText}
-                onChange={(e) => setPasteText(e.target.value)}
-                placeholder={'24010589 - Nguyễn Minh Anh\n24010590 - Trần Gia Bảo\n24010591 - Lê Thu Hà'}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#0D5C63] font-mono"
-              />
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPasteBox(false)}
-                  className="min-h-[40px] px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200/60 rounded-lg"
-                >
-                  Đóng
-                </button>
-                <button
-                  type="button"
-                  data-testid="roster-apply-paste-btn"
-                  onClick={handleApplyPaste}
-                  className="min-h-[40px] px-4 py-1.5 text-xs font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] rounded-lg"
-                >
-                  Áp dụng danh sách
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Add single student inline */}
-          <form onSubmit={handleAddSingle} className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              inputMode="numeric"
-              value={newSbd}
-              onChange={(e) => setNewSbd(e.target.value)}
-              placeholder="SBD (vd: 24010592)"
-              aria-label="Số báo danh học sinh mới"
-              className="sm:w-44 min-h-[44px] px-3.5 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#0D5C63]"
-            />
-            <input
-              type="text"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Họ và tên học sinh..."
-              aria-label="Họ và tên học sinh mới"
-              className="flex-1 min-h-[44px] px-3.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#0D5C63]"
-            />
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 text-sm font-semibold text-[#0D5C63] bg-[#0D5C63]/8 hover:bg-[#0D5C63]/14 rounded-xl transition whitespace-nowrap"
+                )
+              }
+              className="text-xs sm:ml-auto"
             >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>Thêm</span>
-            </button>
-          </form>
-
-          {notice && (
-            <p role="status" className="text-xs font-medium text-[#0D5C63]">
-              {notice}
-            </p>
-          )}
-
-          {/* Student list */}
-          {progress.totalStudents === 0 ? (
-            <div className="py-10 text-center space-y-2 border-t border-slate-100">
-              <Users className="w-8 h-8 text-slate-300 mx-auto" aria-hidden="true" />
-              <p className="text-sm font-semibold text-slate-800">Chưa có danh sách lớp</p>
-              <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
-                Tải file Excel danh sách SBD & Họ tên để tự điền tên khi quét phiếu và biết ngay học sinh nào chưa nộp bài.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3 border-t border-slate-100 pt-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="relative flex-1">
-                  <Search
-                    className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="search"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder={`Tìm trong ${progress.totalStudents} học sinh...`}
-                    className="w-full min-h-[40px] pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#0D5C63]"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateRoster(undefined);
-                    setNotice('Đã xóa toàn bộ danh sách lớp của kỳ thi này.');
-                  }}
-                  className="text-xs font-medium text-rose-600 hover:text-rose-700 px-2 py-1.5 self-end sm:self-auto whitespace-nowrap"
-                >
-                  Xóa toàn bộ
-                </button>
-              </div>
-
-              <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden max-h-[320px] overflow-y-auto">
-                {filteredEntries.map(([sbd, name]) => {
-                  const isMissing = missingKeySet.has(sbd);
-                  return (
-                    <div
-                      key={sbd}
-                      className="px-4 py-2.5 flex items-center justify-between gap-3 text-sm bg-white"
-                    >
-                      <div className="min-w-0 flex items-center gap-3">
-                        <span className="font-mono tabular-nums text-xs font-semibold text-slate-700 w-24 shrink-0">
-                          {sbd}
-                        </span>
-                        <span className="text-slate-900 truncate">{name}</span>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span
-                          className={`text-xs font-medium whitespace-nowrap ${
-                            isMissing ? 'text-amber-700' : 'text-emerald-700'
-                          }`}
-                        >
-                          {isMissing ? 'Chưa chấm' : 'Đã chấm'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveOne(sbd)}
-                          aria-label={`Xóa ${name} khỏi danh sách`}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-600 rounded-lg transition"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+              {copiedMissing ? 'Đã sao chép' : `Copy ${progress.missingStudents.length} em chưa chấm`}
+            </Button>
           )}
         </div>
-      </div>
-    </div>
+
+        {/* Quick paste box */}
+        {showPasteBox && (
+          <div className="p-4 rounded-xl bg-subtle border border-border-subtle space-y-3">
+            <label htmlFor="roster-paste-area" className="block text-xs font-medium text-ink-secondary">
+              Dán trực tiếp từ Excel hoặc nhập mỗi dòng dạng <span className="font-mono">SBD - Họ và tên</span>:
+            </label>
+            <textarea
+              id="roster-paste-area"
+              rows={4}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder={'24010589 - Nguyễn Minh Anh\n24010590 - Trần Gia Bảo\n24010591 - Lê Thu Hà'}
+              className="focus-ring w-full px-3 py-2 text-base sm:text-sm bg-surface text-ink border border-border-subtle rounded-xl focus:border-brand font-mono"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <Button type="button" variant="ghost" size="sm" onClick={() => setShowPasteBox(false)}>
+                Đóng
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                data-testid="roster-apply-paste-btn"
+                onClick={handleApplyPaste}
+              >
+                Áp dụng danh sách
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Add single student inline */}
+        <form onSubmit={handleAddSingle} className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            inputMode="numeric"
+            value={newSbd}
+            onChange={(e) => setNewSbd(e.target.value)}
+            placeholder="SBD (vd: 24010592)"
+            aria-label="Số báo danh học sinh mới"
+            className="focus-ring sm:w-44 min-h-[44px] px-3.5 py-2 text-base sm:text-sm font-mono bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+          />
+          <input
+            type="text"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="Họ và tên học sinh..."
+            aria-label="Họ và tên học sinh mới"
+            className="focus-ring flex-1 min-h-[44px] px-3.5 py-2 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+          />
+          <button
+            type="submit"
+            className="focus-ring inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 text-sm font-semibold text-brand-text bg-brand-soft hover:opacity-90 rounded-xl transition whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>Thêm</span>
+          </button>
+        </form>
+
+        {notice && (
+          <p role="status" className="text-xs font-medium text-brand-text">
+            {notice}
+          </p>
+        )}
+
+        {/* Student list */}
+        {progress.totalStudents === 0 ? (
+          <div className="py-10 text-center space-y-2 border-t border-border-subtle">
+            <Users className="w-8 h-8 text-ink-muted mx-auto" aria-hidden="true" />
+            <p className="text-sm font-semibold text-ink">Chưa có danh sách lớp</p>
+            <p className="text-xs text-ink-muted max-w-sm mx-auto leading-relaxed">
+              Tải file Excel danh sách SBD & Họ tên để tự điền tên khi quét phiếu và biết ngay học sinh nào chưa nộp bài.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3 border-t border-border-subtle pt-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <SegmentedTabs
+                layoutId="roster-status-tabs"
+                ariaLabel="Lọc trạng thái học sinh trong danh sách lớp"
+                size="sm"
+                value={statusFilter}
+                onChange={setStatusFilter}
+                tabs={[
+                  { id: 'all', label: `Tất cả (${progress.totalStudents})`, testId: 'roster-filter-all' },
+                  { id: 'missing', label: `Chưa chấm (${progress.missingStudents.length})`, testId: 'roster-filter-missing', tone: 'warning' },
+                  { id: 'graded', label: `Đã chấm (${progress.gradedFromRosterCount})`, testId: 'roster-filter-graded' },
+                ]}
+              />
+              <button
+                type="button"
+                onClick={() => setConfirmClearAll(true)}
+                className="focus-ring min-h-[40px] text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 rounded-lg px-2.5 py-1.5 self-end sm:self-auto whitespace-nowrap transition"
+              >
+                Xóa toàn bộ
+              </button>
+            </div>
+
+            <div className="relative">
+              <Search
+                className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={`Tìm trong ${progress.totalStudents} học sinh...`}
+                className="focus-ring w-full min-h-[42px] pl-9 pr-3 py-1.5 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+              />
+            </div>
+
+            <div
+              ref={rosterVirtual.containerRef}
+              onScroll={rosterVirtual.onScroll}
+              className="divide-y divide-border-subtle border border-border-subtle rounded-xl overflow-hidden max-h-[320px] overflow-y-auto bg-surface"
+            >
+              {rosterVirtual.topPadding > 0 && (
+                <div style={{ height: rosterVirtual.topPadding }} aria-hidden="true" />
+              )}
+              {rosterVirtual.virtualItems.map(({ item: [sbd, name] }) => {
+                const isMissing = missingKeySet.has(sbd);
+                const isEditing = editingSbd === sbd;
+                return (
+                  <div
+                    key={sbd}
+                    className="px-4 py-2.5 flex items-center justify-between gap-2.5 text-sm bg-surface"
+                  >
+                    {isEditing ? (
+                      <div className="flex-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          aria-label="Sửa SBD"
+                          value={editDraftSbd}
+                          onChange={(e) => setEditDraftSbd(e.target.value)}
+                          className="focus-ring sm:w-28 min-h-[38px] px-2.5 py-1 text-base sm:text-xs font-mono bg-subtle text-ink border border-border-strong rounded-lg"
+                        />
+                        <input
+                          type="text"
+                          aria-label="Sửa Họ tên"
+                          value={editDraftName}
+                          onChange={(e) => setEditDraftName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSaveInlineEdit(sbd);
+                            } else if (e.key === 'Escape') {
+                              setEditingSbd(null);
+                            }
+                          }}
+                          className="focus-ring flex-1 min-h-[38px] px-2.5 py-1 text-base sm:text-sm bg-subtle text-ink border border-border-strong rounded-lg"
+                        />
+                        <div className="flex items-center gap-1 justify-end shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveInlineEdit(sbd)}
+                            aria-label="Lưu sửa học sinh"
+                            className="focus-ring min-h-[38px] min-w-[38px] flex items-center justify-center text-white bg-brand hover:bg-brand-hover rounded-lg transition"
+                          >
+                            <Check className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSbd(null)}
+                            aria-label="Hủy sửa"
+                            className="focus-ring min-h-[38px] min-w-[38px] flex items-center justify-center text-ink-muted hover:bg-subtle rounded-lg transition"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="min-w-0 flex items-center gap-3">
+                          <span className="font-mono tabular-nums text-xs font-semibold text-ink-secondary w-24 shrink-0">
+                            {sbd}
+                          </span>
+                          <span className="text-ink truncate">{name}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <StatusBadge tone={isMissing ? 'warning' : 'success'} className="mr-1">
+                            {isMissing ? 'Chưa chấm' : 'Đã chấm'}
+                          </StatusBadge>
+                          <button
+                            type="button"
+                            onClick={() => handleStartInlineEdit(sbd, name)}
+                            aria-label={`Sửa ${name}`}
+                            className="focus-ring min-h-[36px] min-w-[36px] flex items-center justify-center text-ink-muted hover:text-brand-text hover:bg-brand-soft rounded-lg transition"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveOne(sbd)}
+                            aria-label={`Xóa ${name} khỏi danh sách`}
+                            className="focus-ring min-h-[36px] min-w-[36px] flex items-center justify-center text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+              {rosterVirtual.bottomPadding > 0 && (
+                <div style={{ height: rosterVirtual.bottomPadding }} aria-hidden="true" />
+              )}
+              {filteredEntries.length === 0 && (
+                <div className="p-6 text-center text-xs text-ink-muted bg-surface">
+                  Không có học sinh nào khớp bộ lọc hiện tại.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </ModalSheet>
+
+      <ConfirmDialog
+        open={confirmClearAll}
+        title="Xóa toàn bộ danh sách lớp?"
+        description={`Toàn bộ ${progress.totalStudents} học sinh trong danh sách lớp của kỳ thi "${exam.name}" sẽ bị gỡ bỏ. Các bài đã chấm vẫn được giữ nguyên.`}
+        confirmLabel="Xóa danh sách"
+        onCancel={() => setConfirmClearAll(false)}
+        onConfirm={() => {
+          onUpdateRoster(undefined);
+          setNotice('Đã xóa toàn bộ danh sách lớp của kỳ thi này.');
+          setConfirmClearAll(false);
+        }}
+      />
+    </>
   );
 };

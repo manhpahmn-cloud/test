@@ -20,8 +20,10 @@ import {
   deleteTemplateFromCloud,
   fetchUserCloudWorkspace,
   pushExamToCloud,
+  pushPapersBatchToCloud,
   pushPaperToCloud,
   pushTemplateToCloud,
+  resetCloudSyncSessionCache,
   subscribeUserCloudChanges,
 } from '../utils/cloudSync';
 import {
@@ -30,25 +32,114 @@ import {
   sanitizeId,
 } from '../utils/cloudMerge';
 import {
+  cleanupOrphanedVaultMedia,
   deletePaperThumbnailFromVault,
   deleteTemplatePreviewFromVault,
   estimateVaultUsageInfo,
-  loadAllPaperThumbnailsFromVault,
   loadAllTemplatePreviewsFromVault,
+  loadPaperThumbnailFromVault,
   savePaperThumbnailToVault,
   saveTemplatePreviewToVault,
 } from '../utils/mediaVault';
-import { triggerBackupJsonDownload, validateWorkspaceBackupPayload } from '../utils/backupRestore';
-import { lookupRosterName } from '../utils/excelExport';
-import { buildUpdatedPaperWithRegrade, type PaperQuickEditPatch } from '../utils/rosterUtils';
+import {
+  type BackupRestoreMode,
+  triggerBackupJsonDownload,
+  validateWorkspaceBackupPayload,
+} from '../utils/backupRestore';
+import {
+  buildUpdatedPaperWithRegrade,
+  lookupRosterName,
+  type PaperQuickEditPatch,
+} from '../utils/rosterUtils';
 
 const STORAGE_KEY_EXAMS = 'chamthi2025_exams_v1';
 const STORAGE_KEY_TEMPLATES = 'chamthi2025_custom_templates_v1';
 const STORAGE_KEY_DIRTY = 'chamthi2025_dirty_sync_v1';
+const STORAGE_KEY_ACTIVE_EXAM = 'chamthi2025_active_exam_v1';
+const STORAGE_KEY_TOMBSTONES = 'chamthi2025_deleted_tombstones_v1';
+const STORAGE_KEY_DISMISSED_ANOMALIES = 'chamthi2025_dismissed_anomalies_v1';
 
 interface DirtySyncPayload {
   exams: string[];
   templates: string[];
+}
+
+interface DeletedPaperTombstone {
+  examId: string;
+  paperId: string;
+  deletedAt: number;
+}
+
+interface TombstoneState {
+  exams: Record<string, number>;
+  papers: Record<string, DeletedPaperTombstone>;
+}
+
+function loadDeletedTombstones(): TombstoneState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_TOMBSTONES);
+    if (!raw) return { exams: {}, papers: {} };
+    const parsed = JSON.parse(raw) as Partial<TombstoneState>;
+    const exams: Record<string, number> = {};
+    const papers: Record<string, DeletedPaperTombstone> = {};
+    if (parsed.exams && typeof parsed.exams === 'object') {
+      for (const [k, v] of Object.entries(parsed.exams)) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          exams[sanitizeId(k)] = v;
+        }
+      }
+    }
+    if (parsed.papers && typeof parsed.papers === 'object') {
+      for (const [k, v] of Object.entries(parsed.papers)) {
+        if (v && typeof v === 'object' && typeof v.examId === 'string' && typeof v.paperId === 'string') {
+          const normPaperId = sanitizeId(v.paperId || k);
+          papers[normPaperId] = {
+            examId: sanitizeId(v.examId),
+            paperId: normPaperId,
+            deletedAt: typeof v.deletedAt === 'number' && Number.isFinite(v.deletedAt) ? v.deletedAt : Date.now(),
+          };
+        }
+      }
+    }
+    return { exams, papers };
+  } catch {
+    return { exams: {}, papers: {} };
+  }
+}
+
+function persistDeletedTombstones(state: TombstoneState): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_TOMBSTONES, JSON.stringify(state));
+  } catch {
+    // ignore
+  }
+}
+
+function loadDismissedAnomalies(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_DISMISSED_ANOMALIES);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, string[]> = {};
+    for (const [examId, keys] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(keys)) {
+        const filtered = keys.filter((k): k is string => typeof k === 'string' && k.length > 0);
+        if (filtered.length > 0) clean[examId] = filtered;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function persistDismissedAnomalies(map: Record<string, string[]>): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_DISMISSED_ANOMALIES, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
 }
 
 function loadDirtySyncIds(): { exams: Set<string>; templates: Set<string> } {
@@ -137,15 +228,26 @@ function extractFirebaseErrorCode(err: unknown): string {
   return match ? match[1] : '';
 }
 
+function loadInitialActiveExamId(initialExams: Exam[]): string {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY_ACTIVE_EXAM);
+    if (saved && initialExams.some((e) => e.id === saved)) {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return initialExams[0]?.id ?? '';
+}
+
 export function useExamStore() {
   const [exams, setExams] = useState<Exam[]>(() => loadExams());
   const [customTemplates, setCustomTemplates] = useState<SheetTemplate[]>(() =>
     loadCustomTemplates()
   );
-  const [activeExamId, setActiveExamId] = useState<string>(() => {
-    const initial = loadExams();
-    return initial[0]?.id ?? '';
-  });
+  const [activeExamId, setActiveExamId] = useState<string>(() =>
+    loadInitialActiveExamId(exams)
+  );
 
   // IndexedDB vault stats
   const [vaultInfo, setVaultInfo] = useState<{ imageCount: number; approxMb: number }>({
@@ -172,6 +274,11 @@ export function useExamStore() {
   const initialDirty = useMemo(() => loadDirtySyncIds(), []);
   const dirtyExamIdsRef = useRef<Set<string>>(initialDirty.exams);
   const dirtyTplIdsRef = useRef<Set<string>>(initialDirty.templates);
+  const tombstonesRef = useRef<TombstoneState>(loadDeletedTombstones());
+
+  const [dismissedAnomalies, setDismissedAnomalies] = useState<Record<string, string[]>>(() =>
+    loadDismissedAnomalies()
+  );
 
   // Single-flight sequential queue so cloud writes & pulls never interleave or echo-race
   const cloudQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -219,39 +326,36 @@ export function useExamStore() {
     void estimateVaultUsageInfo().then(setVaultInfo);
   }, []);
 
-  // 1. Hydrate durable thumbnails & template previews from IndexedDB on boot
+  const loadPaperThumbnail = useCallback(async (paperId: string): Promise<string | null> => {
+    if (!paperId) return null;
+    if (vaultThumbsRef.current[paperId]) {
+      return vaultThumbsRef.current[paperId];
+    }
+    return loadPaperThumbnailFromVault(paperId);
+  }, []);
+
+  // 1. Hydrate custom template previews from IndexedDB on boot (paper thumbnails load lazily on demand!)
   useEffect(() => {
     let active = true;
     void (async () => {
-      const [paperThumbs, tplPreviews] = await Promise.all([
-        loadAllPaperThumbnailsFromVault(),
-        loadAllTemplatePreviewsFromVault(),
-      ]);
+      const tplPreviews = await loadAllTemplatePreviewsFromVault();
       if (!active) return;
 
-      // Migrate any legacy thumbnails that may still sit in localStorage into IndexedDB
+      // Migrate any legacy thumbnails that may still sit in localStorage into IndexedDB and keep React state lean
       const currentExams = examsRef.current;
+      let hadLegacyInlineThumb = false;
       for (const ex of currentExams) {
         for (const p of ex.papers) {
-          if (p.thumbnailDataUrl && !paperThumbs[p.id]) {
-            paperThumbs[p.id] = p.thumbnailDataUrl;
+          if (p.thumbnailDataUrl) {
+            hadLegacyInlineThumb = true;
+            vaultThumbsRef.current[p.id] = p.thumbnailDataUrl;
             void savePaperThumbnailToVault(p.id, p.thumbnailDataUrl);
           }
         }
       }
-      vaultThumbsRef.current = paperThumbs;
 
-      if (Object.keys(paperThumbs).length > 0) {
-        setExams((prev) =>
-          prev.map((ex) => ({
-            ...ex,
-            papers: ex.papers.map((p) =>
-              !p.thumbnailDataUrl && paperThumbs[p.id]
-                ? { ...p, thumbnailDataUrl: paperThumbs[p.id] }
-                : p
-            ),
-          }))
-        );
+      if (hadLegacyInlineThumb) {
+        setExams((prev) => stripThumbnailsForLocalStorage(prev));
       }
 
       if (Object.keys(tplPreviews).length > 0) {
@@ -270,16 +374,69 @@ export function useExamStore() {
     };
   }, [refreshVaultStats]);
 
-  // 2. Persist lightweight metadata to localStorage (thumbnails stay strictly in IndexedDB!)
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_EXAMS, JSON.stringify(stripThumbnailsForLocalStorage(exams)));
-    } catch {
-      // ignore
-    }
-  }, [exams]);
+  // 2. Debounced persistence of lightweight metadata to localStorage (350ms, skipping initial mount)
+  const isInitialExamsMountRef = useRef(true);
+  const examsPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (isInitialExamsMountRef.current) {
+      isInitialExamsMountRef.current = false;
+      return;
+    }
+
+    if (examsPersistTimerRef.current !== null) {
+      clearTimeout(examsPersistTimerRef.current);
+    }
+    examsPersistTimerRef.current = setTimeout(() => {
+      examsPersistTimerRef.current = null;
+      try {
+        localStorage.setItem(
+          STORAGE_KEY_EXAMS,
+          JSON.stringify(stripThumbnailsForLocalStorage(examsRef.current))
+        );
+      } catch {
+        // ignore
+      }
+    }, 350);
+
+    return () => {
+      if (examsPersistTimerRef.current !== null) {
+        clearTimeout(examsPersistTimerRef.current);
+      }
+    };
+  }, [exams]);
+
+  // Flush any pending debounced exams write before tab unload / backgrounding on Safari
+  useEffect(() => {
+    const flushNow = () => {
+      if (examsPersistTimerRef.current !== null) {
+        clearTimeout(examsPersistTimerRef.current);
+        examsPersistTimerRef.current = null;
+        try {
+          localStorage.setItem(
+            STORAGE_KEY_EXAMS,
+            JSON.stringify(stripThumbnailsForLocalStorage(examsRef.current))
+          );
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    return () => {
+      flushNow();
+      window.removeEventListener('pagehide', flushNow);
+      window.removeEventListener('beforeunload', flushNow);
+    };
+  }, []);
+
+  const isInitialTemplatesMountRef = useRef(true);
+  useEffect(() => {
+    if (isInitialTemplatesMountRef.current) {
+      isInitialTemplatesMountRef.current = false;
+      return;
+    }
     try {
       localStorage.setItem(
         STORAGE_KEY_TEMPLATES,
@@ -332,45 +489,71 @@ export function useExamStore() {
     [describeCloudError, enqueueCloudOp]
   );
 
-  // Pull latest cloud workspace & merge with local, pushing dirty & missing local items first when requested
+  // Pull latest cloud workspace & merge with local, flushing tombstones & pushing dirty/missing local items without double-fetch
   const pullAndMergeCloud = useCallback(
     async (uid: string, pushLocalChangesToCloud = false) => {
       await enqueueCloudOp(async () => {
         setSyncStatus('syncing');
         setSyncError('');
         try {
+          // 1. Flush offline deletion tombstones to cloud BEFORE pulling/merging so deleted records never resurrect
+          const pendingExamTombstones = Object.keys(tombstonesRef.current.exams);
+          for (const deletedExamId of pendingExamTombstones) {
+            await deleteExamFromCloud(deletedExamId, uid);
+            delete tombstonesRef.current.exams[deletedExamId];
+            for (const [pId, entry] of Object.entries(tombstonesRef.current.papers)) {
+              if (entry.examId === deletedExamId) {
+                delete tombstonesRef.current.papers[pId];
+              }
+            }
+          }
+
+          const pendingPaperTombstones = Object.entries(tombstonesRef.current.papers);
+          for (const [normPaperId, entry] of pendingPaperTombstones) {
+            if (tombstonesRef.current.exams[entry.examId]) {
+              delete tombstonesRef.current.papers[normPaperId];
+              continue;
+            }
+            await deletePaperFromCloud(entry.examId, entry.paperId, uid);
+            delete tombstonesRef.current.papers[normPaperId];
+          }
+          persistDeletedTombstones(tombstonesRef.current);
+
           const cloud = await fetchUserCloudWorkspace(uid);
           const cloudExamById = new Map(cloud.exams.map((e) => [sanitizeId(e.id), e]));
           const cloudTplIds = new Set(cloud.templates.map((t) => sanitizeId(t.id)));
 
-          let pushedAnything = false;
           if (pushLocalChangesToCloud) {
             for (const localEx of examsRef.current) {
               const normExId = sanitizeId(localEx.id);
+              if (tombstonesRef.current.exams[normExId]) continue;
               const existingCloudExam = cloudExamById.get(normExId);
               const isExamDirty = dirtyExamIdsRef.current.has(normExId);
 
               if (!existingCloudExam || isExamDirty) {
                 await pushExamToCloud(localEx, uid);
-                pushedAnything = true;
                 const cloudPaperIds = new Set(
                   (existingCloudExam?.papers ?? []).map((p) => sanitizeId(p.id))
                 );
-                for (const p of localEx.papers) {
-                  if (isExamDirty || !cloudPaperIds.has(sanitizeId(p.id))) {
-                    await pushPaperToCloud(localEx, p, uid);
-                  }
+                const papersToPush = localEx.papers.filter((p) => {
+                  const pNorm = sanitizeId(p.id);
+                  if (tombstonesRef.current.papers[pNorm]) return false;
+                  return isExamDirty || !cloudPaperIds.has(pNorm);
+                });
+                if (papersToPush.length > 0) {
+                  await pushPapersBatchToCloud(localEx, papersToPush, uid, { skipParentEnsure: true });
                 }
                 dirtyExamIdsRef.current.delete(normExId);
               } else {
                 const cloudPaperIds = new Set(
                   existingCloudExam.papers.map((p) => sanitizeId(p.id))
                 );
-                for (const p of localEx.papers) {
-                  if (!cloudPaperIds.has(sanitizeId(p.id))) {
-                    await pushPaperToCloud(localEx, p, uid);
-                    pushedAnything = true;
-                  }
+                const papersToPush = localEx.papers.filter((p) => {
+                  const pNorm = sanitizeId(p.id);
+                  return !tombstonesRef.current.papers[pNorm] && !cloudPaperIds.has(pNorm);
+                });
+                if (papersToPush.length > 0) {
+                  await pushPapersBatchToCloud(localEx, papersToPush, uid, { skipParentEnsure: true });
                 }
               }
             }
@@ -381,27 +564,30 @@ export function useExamStore() {
               if (!cloudTplIds.has(normTplId) || dirtyTplIdsRef.current.has(normTplId)) {
                 await pushTemplateToCloud(localTpl, uid);
                 dirtyTplIdsRef.current.delete(normTplId);
-                pushedAnything = true;
               }
             }
 
             persistDirtySyncIds(dirtyExamIdsRef.current, dirtyTplIdsRef.current);
           }
 
-          const refreshed = pushedAnything ? await fetchUserCloudWorkspace(uid) : cloud;
+          const deletedExamSet = new Set(Object.keys(tombstonesRef.current.exams));
+          const deletedPaperSet = new Set(Object.keys(tombstonesRef.current.papers));
 
-          const nextExams = mergeExamsLocalAndCloud(
+          const mergedExams = mergeExamsLocalAndCloud(
             examsRef.current,
-            refreshed.exams,
-            vaultThumbsRef.current,
-            dirtyExamIdsRef.current
+            cloud.exams,
+            {},
+            dirtyExamIdsRef.current,
+            deletedExamSet,
+            deletedPaperSet
           );
+          const nextExams = stripThumbnailsForLocalStorage(mergedExams);
           examsRef.current = nextExams;
           setExams(nextExams);
 
           const nextTpls = mergeTemplatesLocalAndCloud(
             templatesRef.current,
-            refreshed.templates,
+            cloud.templates,
             dirtyTplIdsRef.current
           );
           templatesRef.current = nextTpls;
@@ -532,6 +718,7 @@ export function useExamStore() {
 
   const signOutCloud = useCallback(async () => {
     await signOut(auth);
+    resetCloudSyncSessionCache();
     cloudUserRef.current = null;
     setCloudUser(null);
     setSyncStatus('offline');
@@ -544,6 +731,19 @@ export function useExamStore() {
   );
 
   const activeExam = exams.find((e) => e.id === activeExamId) ?? exams[0] ?? null;
+  const resolvedActiveExamId = activeExam?.id ?? '';
+
+  useEffect(() => {
+    try {
+      if (resolvedActiveExamId) {
+        localStorage.setItem(STORAGE_KEY_ACTIVE_EXAM, resolvedActiveExamId);
+      } else {
+        localStorage.removeItem(STORAGE_KEY_ACTIVE_EXAM);
+      }
+    } catch {
+      // ignore
+    }
+  }, [resolvedActiveExamId]);
 
   const createExam = useCallback(
     (payload: {
@@ -583,6 +783,7 @@ export function useExamStore() {
 
   const deleteExam = useCallback(
     (examId: string) => {
+      const normExamId = sanitizeId(examId);
       const target = examsRef.current.find((e) => e.id === examId);
       if (target) {
         for (const p of target.papers) {
@@ -591,12 +792,34 @@ export function useExamStore() {
         }
         refreshVaultStats();
       }
+      tombstonesRef.current.exams[normExamId] = Date.now();
+      for (const [pId, entry] of Object.entries(tombstonesRef.current.papers)) {
+        if (entry.examId === normExamId) {
+          delete tombstonesRef.current.papers[pId];
+        }
+      }
+      persistDeletedTombstones(tombstonesRef.current);
+
+      setDismissedAnomalies((prev) => {
+        if (!prev[examId]) return prev;
+        const next = { ...prev };
+        delete next[examId];
+        persistDismissedAnomalies(next);
+        return next;
+      });
+
       const nextExams = examsRef.current.filter((e) => e.id !== examId);
       examsRef.current = nextExams;
       setExams(nextExams);
       setActiveExamId((cur) => (cur === examId ? (nextExams[0]?.id ?? '') : cur));
       clearExamDirty(examId);
-      void runCloudTask((uid) => deleteExamFromCloud(examId, uid));
+      void runCloudTask(
+        (uid) => deleteExamFromCloud(examId, uid),
+        () => {
+          delete tombstonesRef.current.exams[normExamId];
+          persistDeletedTombstones(tombstonesRef.current);
+        }
+      );
     },
     [clearExamDirty, refreshVaultStats, runCloudTask]
   );
@@ -625,9 +848,9 @@ export function useExamStore() {
       void runCloudTask(
         async (uid) => {
           await pushExamToCloud(snapshotExam, uid);
-          for (const p of snapshotExam.papers) {
-            await pushPaperToCloud(snapshotExam, p, uid);
-          }
+          await pushPapersBatchToCloud(snapshotExam, snapshotExam.papers, uid, {
+            skipParentEnsure: true,
+          });
         },
         () => clearExamDirty(examId)
       );
@@ -691,9 +914,9 @@ export function useExamStore() {
       void runCloudTask(
         async (uid) => {
           await pushExamToCloud(snapshotExam, uid);
-          for (const p of regradedPapers) {
-            await pushPaperToCloud(snapshotExam, p, uid);
-          }
+          await pushPapersBatchToCloud(snapshotExam, regradedPapers, uid, {
+            skipParentEnsure: true,
+          });
         },
         () => clearExamDirty(examId)
       );
@@ -737,9 +960,9 @@ export function useExamStore() {
       void runCloudTask(
         async (uid) => {
           await pushExamToCloud(snapshotExam, uid);
-          for (const p of snapshotExam.papers) {
-            await pushPaperToCloud(snapshotExam, p, uid);
-          }
+          await pushPapersBatchToCloud(snapshotExam, snapshotExam.papers, uid, {
+            skipParentEnsure: true,
+          });
         },
         () => clearExamDirty(examId)
       );
@@ -787,11 +1010,16 @@ export function useExamStore() {
   const saveGradedPaper = useCallback(
     (examId: string, paper: GradedPaper, replacePaperId?: string) => {
       const targetId = replacePaperId ?? paper.id;
-      const finalPaper: GradedPaper = { ...paper, id: targetId };
+      const thumbToSave = paper.thumbnailDataUrl;
+      const { thumbnailDataUrl: _omitThumb, ...paperWithoutThumb } = paper;
+      const finalPaper: GradedPaper = { ...paperWithoutThumb, id: targetId };
 
-      if (finalPaper.thumbnailDataUrl) {
-        vaultThumbsRef.current[targetId] = finalPaper.thumbnailDataUrl;
-        void savePaperThumbnailToVault(targetId, finalPaper.thumbnailDataUrl).then(refreshVaultStats);
+      delete tombstonesRef.current.papers[sanitizeId(targetId)];
+      persistDeletedTombstones(tombstonesRef.current);
+
+      if (thumbToSave) {
+        vaultThumbsRef.current[targetId] = thumbToSave;
+        void savePaperThumbnailToVault(targetId, thumbToSave).then(refreshVaultStats);
       }
 
       let parentExam: Exam | null = null;
@@ -823,19 +1051,24 @@ export function useExamStore() {
     (examId: string, batchPapers: GradedPaper[], policy: BatchDuplicatePolicy = 'overwrite') => {
       if (batchPapers.length === 0) return;
 
-      for (const p of batchPapers) {
+      const vaultSaves: Promise<void>[] = [];
+      const leanBatchPapers: GradedPaper[] = batchPapers.map((p) => {
         if (p.thumbnailDataUrl) {
           vaultThumbsRef.current[p.id] = p.thumbnailDataUrl;
-          void savePaperThumbnailToVault(p.id, p.thumbnailDataUrl);
+          vaultSaves.push(savePaperThumbnailToVault(p.id, p.thumbnailDataUrl));
         }
+        const { thumbnailDataUrl: _omitThumb, ...rest } = p;
+        return rest;
+      });
+      if (vaultSaves.length > 0) {
+        void Promise.allSettled(vaultSaves).then(refreshVaultStats);
       }
-      setTimeout(refreshVaultStats, 300);
 
       let parentExam: Exam | null = null;
       let mergedPapers: GradedPaper[] = [];
       const nextExams = examsRef.current.map((ex) => {
         if (ex.id !== examId) return ex;
-        mergedPapers = mergeBatchIntoPapers(ex.papers, batchPapers, policy);
+        mergedPapers = mergeBatchIntoPapers(ex.papers, leanBatchPapers, policy);
         parentExam = { ...ex, papers: mergedPapers };
         return parentExam;
       });
@@ -844,18 +1077,21 @@ export function useExamStore() {
       setExams(nextExams);
       if (!parentExam) return;
 
+      const batchIds = new Set(leanBatchPapers.map((p) => p.id));
+      const committedPapers = mergedPapers.filter((m) => batchIds.has(m.id));
+      for (const p of committedPapers) {
+        delete tombstonesRef.current.papers[sanitizeId(p.id)];
+      }
+      persistDeletedTombstones(tombstonesRef.current);
+
       const snapshotExam: Exam = parentExam;
       markExamDirty(examId);
       void runCloudTask(
         async (uid) => {
           await pushExamToCloud(snapshotExam, uid);
-          for (const p of batchPapers) {
-            const finalDoc =
-              mergedPapers.find(
-                (m) => m.id === p.id || (m.sbd === p.sbd && m.examCode === p.examCode)
-              ) ?? p;
-            await pushPaperToCloud(snapshotExam, finalDoc, uid);
-          }
+          await pushPapersBatchToCloud(snapshotExam, committedPapers, uid, {
+            skipParentEnsure: true,
+          });
         },
         () => clearExamDirty(examId)
       );
@@ -865,6 +1101,15 @@ export function useExamStore() {
 
   const deleteGradedPaper = useCallback(
     (examId: string, paperId: string) => {
+      const normPaperId = sanitizeId(paperId);
+      const normExamId = sanitizeId(examId);
+      tombstonesRef.current.papers[normPaperId] = {
+        examId: normExamId,
+        paperId: normPaperId,
+        deletedAt: Date.now(),
+      };
+      persistDeletedTombstones(tombstonesRef.current);
+
       delete vaultThumbsRef.current[paperId];
       void deletePaperThumbnailFromVault(paperId).then(refreshVaultStats);
       const nextExams = examsRef.current.map((ex) => {
@@ -876,7 +1121,13 @@ export function useExamStore() {
       });
       examsRef.current = nextExams;
       setExams(nextExams);
-      void runCloudTask((uid) => deletePaperFromCloud(examId, paperId, uid));
+      void runCloudTask(
+        (uid) => deletePaperFromCloud(examId, paperId, uid),
+        () => {
+          delete tombstonesRef.current.papers[normPaperId];
+          persistDeletedTombstones(tombstonesRef.current);
+        }
+      );
     },
     [refreshVaultStats, runCloudTask]
   );
@@ -954,9 +1205,9 @@ export function useExamStore() {
       void runCloudTask(
         async (uid) => {
           await pushExamToCloud(snapshotExam, uid);
-          for (const p of updatedPapers) {
-            await pushPaperToCloud(snapshotExam, p, uid);
-          }
+          await pushPapersBatchToCloud(snapshotExam, updatedPapers, uid, {
+            skipParentEnsure: true,
+          });
         },
         () => clearExamDirty(examId)
       );
@@ -998,13 +1249,52 @@ export function useExamStore() {
     [clearTemplateDirty, refreshVaultStats, runCloudTask]
   );
 
+  const dismissExamAnomaly = useCallback((examId: string, anomalyKey: string) => {
+    if (!examId || !anomalyKey) return;
+    setDismissedAnomalies((prev) => {
+      const existing = prev[examId] ?? [];
+      if (existing.includes(anomalyKey)) return prev;
+      const next = { ...prev, [examId]: [...existing, anomalyKey] };
+      persistDismissedAnomalies(next);
+      return next;
+    });
+  }, []);
+
+  const restoreExamAnomalies = useCallback((examId: string) => {
+    if (!examId) return;
+    setDismissedAnomalies((prev) => {
+      if (!prev[examId]) return prev;
+      const next = { ...prev };
+      delete next[examId];
+      persistDismissedAnomalies(next);
+      return next;
+    });
+  }, []);
+
+  const cleanupVaultOrphans = useCallback(async () => {
+    const activePaperIds: string[] = [];
+    for (const ex of examsRef.current) {
+      for (const p of ex.papers) {
+        activePaperIds.push(p.id);
+      }
+    }
+    const activeTemplateIds = templatesRef.current
+      .filter((t) => !t.isBuiltIn)
+      .map((t) => t.id);
+
+    const res = await cleanupOrphanedVaultMedia(activePaperIds, activeTemplateIds);
+    refreshVaultStats();
+    return res;
+  }, [refreshVaultStats]);
+
   const exportBackupJson = useCallback(() => {
     return triggerBackupJsonDownload(examsRef.current, templatesRef.current);
   }, []);
 
   const importBackupJson = useCallback(
     async (
-      rawJsonText: string
+      rawJsonText: string,
+      mode: BackupRestoreMode = 'merge'
     ): Promise<{ ok: true; examCount: number; templateCount: number } | { ok: false; error: string }> => {
       let parsed: unknown;
       try {
@@ -1030,36 +1320,81 @@ export function useExamStore() {
           await saveTemplatePreviewToVault(tpl.id, tpl.previewDataUrl);
         }
       }
-      refreshVaultStats();
 
-      const examMap = new Map(examsRef.current.map((e) => [e.id, e]));
-      for (const ex of validated.exams) {
-        examMap.set(ex.id, ex);
+      const leanValidatedExams = stripThumbnailsForLocalStorage(validated.exams);
+      const removedExamIds: string[] = [];
+      const removedTemplateIds: string[] = [];
+
+      let nextExams: Exam[];
+      let nextTpls: SheetTemplate[];
+
+      if (mode === 'replace') {
+        const incomingExamIds = new Set(leanValidatedExams.map((e) => sanitizeId(e.id)));
+        const incomingTplIds = new Set(validated.customTemplates.map((t) => sanitizeId(t.id)));
+        for (const oldEx of examsRef.current) {
+          const normOld = sanitizeId(oldEx.id);
+          if (!incomingExamIds.has(normOld)) {
+            removedExamIds.push(oldEx.id);
+            tombstonesRef.current.exams[normOld] = Date.now();
+            clearExamDirty(oldEx.id);
+          }
+        }
+        for (const oldTpl of templatesRef.current) {
+          if (!oldTpl.isBuiltIn && !incomingTplIds.has(sanitizeId(oldTpl.id))) {
+            removedTemplateIds.push(oldTpl.id);
+            clearTemplateDirty(oldTpl.id);
+          }
+        }
+        nextExams = leanValidatedExams;
+        nextTpls = validated.customTemplates;
+      } else {
+        const examMap = new Map(examsRef.current.map((e) => [e.id, e]));
+        for (const ex of leanValidatedExams) {
+          examMap.set(ex.id, ex);
+        }
+        nextExams = Array.from(examMap.values());
+
+        const tplMap = new Map(templatesRef.current.map((t) => [t.id, t]));
+        for (const t of validated.customTemplates) {
+          tplMap.set(t.id, t);
+        }
+        nextTpls = Array.from(tplMap.values());
+      }
+
+      for (const ex of leanValidatedExams) {
+        delete tombstonesRef.current.exams[sanitizeId(ex.id)];
+        for (const p of ex.papers) {
+          delete tombstonesRef.current.papers[sanitizeId(p.id)];
+        }
         markExamDirty(ex.id);
       }
-      const nextExams = Array.from(examMap.values());
-      examsRef.current = nextExams;
-      setExams(nextExams);
-      if (validated.exams[0]) {
-        setActiveExamId(validated.exams[0].id);
-      }
-
-      const tplMap = new Map(templatesRef.current.map((t) => [t.id, t]));
       for (const t of validated.customTemplates) {
-        tplMap.set(t.id, t);
         markTemplateDirty(t.id);
       }
-      const nextTpls = Array.from(tplMap.values());
+      persistDeletedTombstones(tombstonesRef.current);
+
+      examsRef.current = nextExams;
+      setExams(nextExams);
+      setActiveExamId(validated.exams[0]?.id ?? (mode === 'replace' ? '' : examsRef.current[0]?.id ?? ''));
+
       templatesRef.current = nextTpls;
       setCustomTemplates(nextTpls);
+      refreshVaultStats();
 
       // Push restored items to cloud if signed in
       void runCloudTask(async (uid) => {
-        for (const ex of validated.exams) {
+        for (const oldExId of removedExamIds) {
+          await deleteExamFromCloud(oldExId, uid);
+          delete tombstonesRef.current.exams[sanitizeId(oldExId)];
+        }
+        for (const oldTplId of removedTemplateIds) {
+          await deleteTemplateFromCloud(oldTplId, uid);
+        }
+        persistDeletedTombstones(tombstonesRef.current);
+
+        for (const ex of leanValidatedExams) {
           await pushExamToCloud(ex, uid);
-          for (const p of ex.papers) {
-            await pushPaperToCloud(ex, p, uid);
-          }
+          await pushPapersBatchToCloud(ex, ex.papers, uid, { skipParentEnsure: true });
           clearExamDirty(ex.id);
         }
         for (const t of validated.customTemplates) {
@@ -1077,39 +1412,84 @@ export function useExamStore() {
     [clearExamDirty, clearTemplateDirty, markExamDirty, markTemplateDirty, refreshVaultStats, runCloudTask]
   );
 
-  return {
-    exams,
-    activeExam,
-    activeExamId: activeExam?.id ?? '',
-    setActiveExamId,
-    customTemplates,
-    allTemplates,
-    vaultInfo,
-    cloudUser,
-    authReady,
-    signingIn,
-    syncStatus,
-    syncError,
-    lastSyncedAt,
-    signInWithGoogle,
-    signOutCloud,
-    syncNow,
-    createExam,
-    deleteExam,
-    updateExamConfig,
-    updateExamTemplate,
-    upsertAnswerKey,
-    upsertAnswerKeysBatch,
-    applyAnomalyFix,
-    deleteAnswerKey,
-    saveGradedPaper,
-    saveGradedPapersBatch,
-    deleteGradedPaper,
-    updatePaperDetails,
-    updateExamRoster,
-    upsertCustomTemplate,
-    deleteCustomTemplate,
-    exportBackupJson,
-    importBackupJson,
-  };
+  return useMemo(
+    () => ({
+      exams,
+      activeExam,
+      activeExamId: activeExam?.id ?? '',
+      setActiveExamId,
+      customTemplates,
+      allTemplates,
+      vaultInfo,
+      loadPaperThumbnail,
+      cleanupVaultOrphans,
+      dismissedAnomalies,
+      dismissExamAnomaly,
+      restoreExamAnomalies,
+      cloudUser,
+      authReady,
+      signingIn,
+      syncStatus,
+      syncError,
+      lastSyncedAt,
+      signInWithGoogle,
+      signOutCloud,
+      syncNow,
+      createExam,
+      deleteExam,
+      updateExamConfig,
+      updateExamTemplate,
+      upsertAnswerKey,
+      upsertAnswerKeysBatch,
+      applyAnomalyFix,
+      deleteAnswerKey,
+      saveGradedPaper,
+      saveGradedPapersBatch,
+      deleteGradedPaper,
+      updatePaperDetails,
+      updateExamRoster,
+      upsertCustomTemplate,
+      deleteCustomTemplate,
+      exportBackupJson,
+      importBackupJson,
+    }),
+    [
+      exams,
+      activeExam,
+      customTemplates,
+      allTemplates,
+      vaultInfo,
+      loadPaperThumbnail,
+      cleanupVaultOrphans,
+      dismissedAnomalies,
+      dismissExamAnomaly,
+      restoreExamAnomalies,
+      cloudUser,
+      authReady,
+      signingIn,
+      syncStatus,
+      syncError,
+      lastSyncedAt,
+      signInWithGoogle,
+      signOutCloud,
+      syncNow,
+      createExam,
+      deleteExam,
+      updateExamConfig,
+      updateExamTemplate,
+      upsertAnswerKey,
+      upsertAnswerKeysBatch,
+      applyAnomalyFix,
+      deleteAnswerKey,
+      saveGradedPaper,
+      saveGradedPapersBatch,
+      deleteGradedPaper,
+      updatePaperDetails,
+      updateExamRoster,
+      upsertCustomTemplate,
+      deleteCustomTemplate,
+      exportBackupJson,
+      importBackupJson,
+    ]
+  );
 }

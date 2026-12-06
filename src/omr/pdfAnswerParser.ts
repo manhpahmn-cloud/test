@@ -244,17 +244,17 @@ function parsePart1QuickLines(
     // Pattern A: Horizontal question header row ("Câu 1 | Câu 2 | ...") followed by choices row ("C | A | ...")
     const qHeaderCells: Array<{ q: number; x: number }> = [];
     for (const cell of line.cells) {
-      const m = cell.text.match(/^(?:c[aâ]u\s*)?(\d{1,2})\s*[:.]?$/i);
+      const m = cell.text.match(/^(?:c[aâ]u\s*)?(\d{1,3})\s*[:.]?$/i);
       if (m) {
         const q = Number(m[1]);
-        if (q >= 1 && q <= 40) qHeaderCells.push({ q, x: cell.x });
+        if (q >= 1 && q <= 120) qHeaderCells.push({ q, x: cell.x });
       } else {
         // Also handle multiple "Câu 1 Câu 2 Câu 3" merged in one cell
-        const multi = [...cell.text.matchAll(/c[aâ]u\s*(\d{1,2})\b/gi)];
+        const multi = [...cell.text.matchAll(/c[aâ]u\s*(\d{1,3})\b/gi)];
         if (multi.length >= 2) {
           multi.forEach((mm, idx) => {
             const q = Number(mm[1]);
-            if (q >= 1 && q <= 40) qHeaderCells.push({ q, x: cell.x + idx * 40 });
+            if (q >= 1 && q <= 120) qHeaderCells.push({ q, x: cell.x + idx * 40 });
           });
         }
       }
@@ -299,11 +299,11 @@ function parsePart1QuickLines(
 
     // Pattern B: Inline pairs "1. C  2. A" or "Câu 1: C" or "Câu 1 | C"
     const inlineMatches = [
-      ...line.text.matchAll(/(?:c[aâ]u\s*)?(\d{1,2})\s*(?:[:.\-–|)]\s*|\s+)([A-D])(?=\s|$|[;,|])/gi),
+      ...line.text.matchAll(/(?:c[aâ]u\s*)?(\d{1,3})\s*(?:[:.\-–|)]\s*|\s+)([A-D])(?=\s|$|[;,|])/gi),
     ];
     for (const m of inlineMatches) {
       const q = Number(m[1]);
-      if (q >= 1 && q <= 40) {
+      if (q >= 1 && q <= 120) {
         out[q] = m[2].toUpperCase() as Part1Choice;
       }
     }
@@ -317,13 +317,13 @@ function parsePart1DetailedLines(
   for (const line of lines) {
     const matches = [
       ...line.text.matchAll(
-        /c[aâ]u\s*(\d{1,2})\s*(?:\(\s*(?:ch[oọ]n|đ[aá]p\s*[aá]n)?\s*[:.]?\s*([A-D])\s*\)|[:.\-–]\s*(?:ch[oọ]n\s*)?([A-D])\b)/gi
+        /c[aâ]u\s*(\d{1,3})\s*(?:\(\s*(?:ch[oọ]n|đ[aá]p\s*[aá]n)?\s*[:.]?\s*([A-D])\s*\)|[:.\-–]\s*(?:ch[oọ]n\s*)?([A-D])\b)/gi
       ),
     ];
     for (const m of matches) {
       const q = Number(m[1]);
       const ch = (m[2] || m[3] || '').toUpperCase() as Part1Choice;
-      if (q >= 1 && q <= 40 && ['A', 'B', 'C', 'D'].includes(ch)) {
+      if (q >= 1 && q <= 120 && ['A', 'B', 'C', 'D'].includes(ch)) {
         if (!out[q]) out[q] = ch;
       }
     }

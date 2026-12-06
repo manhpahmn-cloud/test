@@ -56,14 +56,24 @@ service cloud.firestore {
         && cfg.part4MaxPoints is number && cfg.part4MaxPoints >= 0 && cfg.part4MaxPoints <= 10;
     }
 
+    function isValidAnswerKeyItem(item) {
+      return item is map
+        && item.keys().hasAll(['code', 'part1', 'part2', 'part3'])
+        && item.keys().hasOnly(['code', 'part1', 'part2', 'part3'])
+        && item.code is string
+        && item.code.size() >= 1
+        && item.code.size() <= 32
+        && item.part1 is map
+        && item.part2 is map
+        && item.part3 is map;
+    }
+
     function isValidAnswerKeysList(keys) {
       return keys is list
         && keys.size() <= 50
         && (keys.size() == 0 || (
-          keys[0] is map
-          && keys[0].code is string
-          && keys[0].code.size() >= 1
-          && keys[0].code.size() <= 32
+          isValidAnswerKeyItem(keys[0])
+          && isValidAnswerKeyItem(keys[keys.size() - 1])
         ));
     }
 
@@ -245,7 +255,8 @@ service cloud.firestore {
         match /papers/{paperId} {
           allow list: if isUserOwner(userId)
             && isValidId(examId)
-            && existing().ownerId == request.auth.uid;
+            && existing().ownerId == request.auth.uid
+            && isExamOwner(userId, examId);
 
           allow get: if isUserOwner(userId)
             && isValidId(examId)

@@ -12,8 +12,203 @@ const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const GEMINI_MODEL = 'gemini-4-hydrogen';
 const MAX_BATCH_ITEMS = 10;
+const MAX_PDF_PAGES = 6;
 const MAX_BASE64_LENGTH = 700_000; // ~525 KB raw image max per cropped name strip
+const SAFE_ITEM_ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
+
+function createApiRateLimiter(maxRequests: number, windowMs: number): express.RequestHandler {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+
+  return (req, res, next) => {
+    const now = Date.now();
+    if (hits.size > 500) {
+      for (const [key, entry] of hits.entries()) {
+        if (entry.resetAt <= now) {
+          hits.delete(key);
+        }
+      }
+    }
+
+    const clientKey = req.ip || req.socket.remoteAddress || 'unknown';
+    const existing = hits.get(clientKey);
+    if (!existing || existing.resetAt <= now) {
+      hits.set(clientKey, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+
+    if (existing.count >= maxRequests) {
+      res.status(429).json({
+        error: 'Bạn đã gửi quá nhiều yêu cầu AI trong thời gian ngắn. Vui lòng thử lại sau ít phút.',
+      });
+      return;
+    }
+
+    existing.count += 1;
+    next();
+  };
+}
+
+function handleGeminiRouteError(
+  res: express.Response,
+  err: unknown,
+  routeLabel: string,
+  messages: { forbidden: string; rateLimit: string; generic: string }
+): void {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+    res.status(403).json({ error: messages.forbidden });
+    return;
+  }
+  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+    res.status(429).json({ error: messages.rateLimit });
+    return;
+  }
+  console.error(`[${routeLabel}] Gemini request failed:`, msg);
+  res.status(500).json({ error: messages.generic });
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function sanitizeParsedAnswerKeys(rawKeys: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(rawKeys)) return [];
+  const cleanKeys: Array<Record<string, unknown>> = [];
+  for (const entry of rawKeys.slice(0, 50)) {
+    if (!isPlainObject(entry)) continue;
+    const code = typeof entry.code === 'string' ? entry.code.trim().slice(0, 32) : '';
+    const part1 = Array.isArray(entry.part1) ? entry.part1.filter(isPlainObject).slice(0, 120) : [];
+    const part2 = Array.isArray(entry.part2) ? entry.part2.filter(isPlainObject).slice(0, 20) : [];
+    const part3 = Array.isArray(entry.part3) ? entry.part3.filter(isPlainObject).slice(0, 20) : [];
+    cleanKeys.push({ code, part1, part2, part3 });
+  }
+  return cleanKeys;
+}
+
+function sanitizeNormalizedBox(
+  raw: unknown
+): { u0: number; v0: number; u1: number; v1: number } | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const u0Raw = Number(raw.u0);
+  const v0Raw = Number(raw.v0);
+  const u1Raw = Number(raw.u1);
+  const v1Raw = Number(raw.v1);
+  if (
+    !Number.isFinite(u0Raw) ||
+    !Number.isFinite(v0Raw) ||
+    !Number.isFinite(u1Raw) ||
+    !Number.isFinite(v1Raw)
+  ) {
+    return undefined;
+  }
+  const u0 = Math.max(0, Math.min(1, u0Raw));
+  const v0 = Math.max(0, Math.min(1, v0Raw));
+  const u1 = Math.max(0, Math.min(1, u1Raw));
+  const v1 = Math.max(0, Math.min(1, v1Raw));
+  if (u0 >= u1 || v0 >= v1) return undefined;
+  return { u0, v0, u1, v1 };
+}
+
+function sanitizeBoundedInt(val: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeAnalyzedTemplate(raw: unknown, aspectRatio: number): Record<string, unknown> {
+  const src = isPlainObject(raw) ? raw : {};
+  const fiducialStyle =
+    src.fiducialStyle === 'cv1239_ten_squares' ||
+    src.fiducialStyle === 'four_corners_black' ||
+    src.fiducialStyle === 'page_frame'
+      ? src.fiducialStyle
+      : 'four_corners_black';
+
+  const sbdBox = sanitizeNormalizedBox(src.sbdRegion);
+  const sbdRaw = isPlainObject(src.sbdRegion) ? src.sbdRegion : null;
+  const examCodeBox = sanitizeNormalizedBox(src.examCodeRegion);
+  const examCodeRaw = isPlainObject(src.examCodeRegion) ? src.examCodeRegion : null;
+
+  const part1Blocks = Array.isArray(src.part1Blocks)
+    ? src.part1Blocks
+        .slice(0, 20)
+        .map((blk) => {
+          const box = sanitizeNormalizedBox(blk);
+          if (!box || !isPlainObject(blk)) return null;
+          return {
+            ...box,
+            startQuestion: sanitizeBoundedInt(blk.startQuestion, 1, 1, 200),
+            questionCount: sanitizeBoundedInt(blk.questionCount, 10, 1, 60),
+            optionsCount: sanitizeBoundedInt(blk.optionsCount, 4, 2, 4),
+          };
+        })
+        .filter((b): b is NonNullable<typeof b> => b !== null)
+    : [];
+
+  const part2Blocks = Array.isArray(src.part2Blocks)
+    ? src.part2Blocks
+        .slice(0, 10)
+        .map((blk) => {
+          const box = sanitizeNormalizedBox(blk);
+          if (!box || !isPlainObject(blk)) return null;
+          return {
+            ...box,
+            startQuestion: sanitizeBoundedInt(blk.startQuestion, 1, 1, 100),
+            questionCount: sanitizeBoundedInt(blk.questionCount, 4, 1, 16),
+            subItems: sanitizeBoundedInt(blk.subItems, 4, 1, 4),
+          };
+        })
+        .filter((b): b is NonNullable<typeof b> => b !== null)
+    : [];
+
+  const part3Blocks = Array.isArray(src.part3Blocks)
+    ? src.part3Blocks
+        .slice(0, 10)
+        .map((blk) => {
+          const box = sanitizeNormalizedBox(blk);
+          if (!box || !isPlainObject(blk)) return null;
+          return {
+            ...box,
+            startQuestion: sanitizeBoundedInt(blk.startQuestion, 1, 1, 100),
+            questionCount: sanitizeBoundedInt(blk.questionCount, 6, 1, 12),
+            columnsPerQuestion: sanitizeBoundedInt(blk.columnsPerQuestion, 4, 2, 6),
+          };
+        })
+        .filter((b): b is NonNullable<typeof b> => b !== null)
+    : [];
+
+  return {
+    name: typeof src.name === 'string' ? src.name.trim().slice(0, 160) : '',
+    description: typeof src.description === 'string' ? src.description.trim().slice(0, 400) : '',
+    fiducialStyle,
+    hasSbd: typeof src.hasSbd === 'boolean' ? src.hasSbd : undefined,
+    sbdRegion:
+      sbdBox && sbdRaw
+        ? {
+            ...sbdBox,
+            columns: sanitizeBoundedInt(sbdRaw.columns, 6, 3, 10),
+            rows: sanitizeBoundedInt(sbdRaw.rows, 10, 10, 10),
+          }
+        : undefined,
+    hasExamCode: typeof src.hasExamCode === 'boolean' ? src.hasExamCode : undefined,
+    examCodeRegion:
+      examCodeBox && examCodeRaw
+        ? {
+            ...examCodeBox,
+            columns: sanitizeBoundedInt(examCodeRaw.columns, 3, 2, 6),
+            rows: sanitizeBoundedInt(examCodeRaw.rows, 10, 10, 10),
+          }
+        : undefined,
+    part1Blocks,
+    part2Blocks,
+    part3Blocks,
+    nameStripRegion: sanitizeNormalizedBox(src.nameStripRegion),
+    aspectRatio,
+  };
+}
 
 function createGenAIClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -58,26 +253,27 @@ function validateOcrItems(raw: unknown): { ok: true; items: OcrNameInputItem[] }
       return { ok: false, error: `Mục thứ ${i + 1} không hợp lệ.` };
     }
     const { id, mimeType, data } = item as Record<string, unknown>;
-    if (typeof id !== 'string' || id.trim().length === 0 || id.length > 100) {
+    const trimmedId = typeof id === 'string' ? id.trim() : '';
+    if (!trimmedId || trimmedId.length > 100 || !SAFE_ITEM_ID_REGEX.test(trimmedId)) {
       return { ok: false, error: `Mã định danh phiếu thứ ${i + 1} không hợp lệ.` };
     }
     if (typeof mimeType !== 'string' || !ALLOWED_MIME_TYPES.has(mimeType)) {
       return {
         ok: false,
-        error: `Định dạng ảnh không được hỗ trợ cho phiếu ${id} (chỉ hỗ trợ JPG, PNG, WEBP).`,
+        error: `Định dạng ảnh không được hỗ trợ cho phiếu ${trimmedId} (chỉ hỗ trợ JPG, PNG, WEBP).`,
       };
     }
     if (typeof data !== 'string' || data.length < 32 || data.length > MAX_BASE64_LENGTH) {
       return {
         ok: false,
-        error: `Kích thước vùng ảnh họ tên của phiếu ${id} không hợp lệ hoặc quá lớn.`,
+        error: `Kích thước vùng ảnh họ tên của phiếu ${trimmedId} không hợp lệ hoặc quá lớn.`,
       };
     }
     // Verify clean base64 characters only
     if (!/^[A-Za-z0-9+/=\s]+$/.test(data)) {
-      return { ok: false, error: `Dữ liệu ảnh base64 của phiếu ${id} không hợp lệ.` };
+      return { ok: false, error: `Dữ liệu ảnh base64 của phiếu ${trimmedId} không hợp lệ.` };
     }
-    items.push({ id: id.trim(), mimeType, data: data.replace(/\s+/g, '') });
+    items.push({ id: trimmedId, mimeType, data: data.replace(/\s+/g, '') });
   }
 
   return { ok: true, items };
@@ -99,7 +295,14 @@ function sanitizeStudentName(raw: string): string {
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self)');
+    next();
+  });
   app.use(express.json({ limit: '6mb' }));
+  const aiRateLimiter = createApiRateLimiter(60, 60_000);
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -110,9 +313,9 @@ async function startServer() {
 
   /**
    * Batch Vietnamese student name OCR endpoint using Gemini Vision (server-side only).
-   * Receives up to 8 tightly cropped "4. Họ và tên thí sinh" image strips from warped CV 1239 sheets.
+   * Receives up to 10 tightly cropped "4. Họ và tên thí sinh" image strips from warped CV 1239 sheets.
    */
-  app.post('/api/ocr/student-names', async (req, res) => {
+  app.post('/api/ocr/student-names', aiRateLimiter, async (req, res) => {
     const validated = validateOcrItems(req.body?.items);
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
@@ -155,7 +358,7 @@ async function startServer() {
 
       const callGeminiOcr = () =>
         ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: GEMINI_MODEL,
           contents: { parts },
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -252,23 +455,13 @@ async function startServer() {
 
       res.json({ results: normalizedResults });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
-        res.status(403).json({
-          error:
-            'Khóa GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại trong Settings > Secrets.',
-        });
-        return;
-      }
-      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
-        res.status(429).json({
-          error:
-            'Đã tạm chạm giới hạn lượt gọi AI đọc tên. Hệ thống vẫn giữ nguyên toàn bộ điểm OMR — bạn có thể thử đọc lại tên sau ít phút.',
-        });
-        return;
-      }
-      res.status(500).json({
-        error: 'Không thể nhận diện chữ viết tay lúc này. Điểm trắc nghiệm OMR vẫn được chấm chính xác.',
+      handleGeminiRouteError(res, err, 'POST /api/ocr/student-names', {
+        forbidden:
+          'Khóa GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại trong Settings > Secrets.',
+        rateLimit:
+          'Đã tạm chạm giới hạn lượt gọi AI đọc tên. Hệ thống vẫn giữ nguyên toàn bộ điểm OMR — bạn có thể thử đọc lại tên sau ít phút.',
+        generic:
+          'Không thể nhận diện chữ viết tay lúc này. Điểm trắc nghiệm OMR vẫn được chấm chính xác.',
       });
     }
   });
@@ -277,10 +470,12 @@ async function startServer() {
    * Server-side Gemini Vision fallback for scanned/image-only answer-key PDFs
    * (used when a PDF has no selectable text layer or uses an unusual non-standard table).
    */
-  app.post('/api/ocr/parse-answer-pdf', async (req, res) => {
+  app.post('/api/ocr/parse-answer-pdf', aiRateLimiter, async (req, res) => {
     const rawPages = req.body?.pages;
-    if (!Array.isArray(rawPages) || rawPages.length === 0 || rawPages.length > 8) {
-      res.status(400).json({ error: 'Cần gửi từ 1 đến 8 trang PDF để trích xuất đáp án.' });
+    if (!Array.isArray(rawPages) || rawPages.length === 0 || rawPages.length > MAX_PDF_PAGES) {
+      res.status(400).json({
+        error: `Cần gửi từ 1 đến ${MAX_PDF_PAGES} trang PDF để trích xuất đáp án.`,
+      });
       return;
     }
 
@@ -301,8 +496,21 @@ async function startServer() {
         res.status(400).json({ error: `Dữ liệu ảnh trang ${i + 1} không hợp lệ hoặc quá lớn.` });
         return;
       }
+      let pageNumber = i + 1;
+      if (p.pageNumber !== undefined) {
+        if (
+          typeof p.pageNumber !== 'number' ||
+          !Number.isInteger(p.pageNumber) ||
+          p.pageNumber < 1 ||
+          p.pageNumber > MAX_PDF_PAGES
+        ) {
+          res.status(400).json({ error: `Số trang thứ ${i + 1} không hợp lệ.` });
+          return;
+        }
+        pageNumber = p.pageNumber;
+      }
       validatedPages.push({
-        pageNumber: Number(p.pageNumber) || i + 1,
+        pageNumber,
         mimeType,
         data: data.replace(/\s+/g, ''),
       });
@@ -339,7 +547,7 @@ async function startServer() {
       }
 
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: GEMINI_MODEL,
         contents: { parts },
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -400,24 +608,25 @@ async function startServer() {
       });
 
       const rawText = (response.text ?? '').trim();
-      const parsed = JSON.parse(rawText || '{"keys":[]}') as { keys?: unknown[] };
-      res.json({ keys: Array.isArray(parsed.keys) ? parsed.keys : [] });
+      if (!rawText) {
+        res.status(502).json({ error: 'Dịch vụ AI không trả về dữ liệu bảng đáp án.' });
+        return;
+      }
+
+      let parsed: { keys?: unknown };
+      try {
+        parsed = JSON.parse(rawText) as { keys?: unknown };
+      } catch {
+        res.status(502).json({ error: 'Không thể phân tích kết quả JSON từ dịch vụ đọc PDF đáp án.' });
+        return;
+      }
+
+      res.json({ keys: sanitizeParsedAnswerKeys(parsed?.keys) });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
-        res.status(403).json({
-          error: 'Khóa GEMINI_API_KEY không hợp lệ. Vui lòng kiểm tra trong Settings > Secrets.',
-        });
-        return;
-      }
-      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
-        res.status(429).json({
-          error: 'Tạm chạm giới hạn lượt gọi AI đọc PDF scan. Vui lòng thử lại sau ít phút.',
-        });
-        return;
-      }
-      res.status(500).json({
-        error: 'Không thể trích xuất bảng đáp án từ file PDF scan này.',
+      handleGeminiRouteError(res, err, 'POST /api/ocr/parse-answer-pdf', {
+        forbidden: 'Khóa GEMINI_API_KEY không hợp lệ. Vui lòng kiểm tra trong Settings > Secrets.',
+        rateLimit: 'Tạm chạm giới hạn lượt gọi AI đọc PDF scan. Vui lòng thử lại sau ít phút.',
+        generic: 'Không thể trích xuất bảng đáp án từ file PDF scan này.',
       });
     }
   });
@@ -427,7 +636,7 @@ async function startServer() {
    * Detects normalized bounding regions (0..1) of SBD, Exam Code, and Parts I–III bubble grids
    * so teachers can import any custom multiple-choice sheet once and grade locally thereafter.
    */
-  app.post('/api/templates/analyze', async (req, res) => {
+  app.post('/api/templates/analyze', aiRateLimiter, async (req, res) => {
     const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
     const data = typeof req.body?.data === 'string' ? req.body.data : '';
     const aspectRatio =
@@ -455,7 +664,7 @@ async function startServer() {
 
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: GEMINI_MODEL,
         contents: {
           parts: [
             {
@@ -590,29 +799,28 @@ async function startServer() {
       });
 
       const rawText = (response.text ?? '').trim();
-      const parsed = JSON.parse(rawText || '{}') as Record<string, unknown>;
+      if (!rawText) {
+        res.status(502).json({ error: 'Dịch vụ AI không trả về dữ liệu phân tích mẫu phiếu.' });
+        return;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        res.status(502).json({ error: 'Không thể phân tích kết quả JSON từ dịch vụ phân tích mẫu phiếu.' });
+        return;
+      }
+
       res.json({
-        template: {
-          ...parsed,
-          aspectRatio,
-        },
+        template: sanitizeAnalyzedTemplate(parsed, aspectRatio),
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
-        res.status(403).json({
-          error: 'Khóa GEMINI_API_KEY không hợp lệ. Vui lòng kiểm tra trong Settings > Secrets.',
-        });
-        return;
-      }
-      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
-        res.status(429).json({
-          error: 'Tạm chạm giới hạn lượt gọi AI phân tích mẫu phiếu. Bạn có thể thử lại sau ít phút hoặc chỉnh lưới thủ công.',
-        });
-        return;
-      }
-      res.status(500).json({
-        error: 'Không thể phân tích mẫu phiếu lúc này. Bạn vẫn có thể cấu hình lưới ô tô thủ công.',
+      handleGeminiRouteError(res, err, 'POST /api/templates/analyze', {
+        forbidden: 'Khóa GEMINI_API_KEY không hợp lệ. Vui lòng kiểm tra trong Settings > Secrets.',
+        rateLimit:
+          'Tạm chạm giới hạn lượt gọi AI phân tích mẫu phiếu. Bạn có thể thử lại sau ít phút hoặc chỉnh lưới thủ công.',
+        generic: 'Không thể phân tích mẫu phiếu lúc này. Bạn vẫn có thể cấu hình lưới ô tô thủ công.',
       });
     }
   });
@@ -626,10 +834,21 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    const assetsDir = path.join(distDir, 'assets');
+    app.use('/assets', express.static(assetsDir, { maxAge: '1y', immutable: true }));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith(`${path.sep}index.html`) || filePath.endsWith('/index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get(/.*/, (_req, res) => {
       const indexPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexPath)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexPath);
       } else {
         res.status(404).send('Build output not found. Run npm run build first.');

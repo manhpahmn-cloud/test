@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   Archive,
@@ -18,7 +19,6 @@ import {
   Trash2,
   Users,
   Wrench,
-  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -35,22 +35,34 @@ import {
   computeQuestionAnalytics,
   detectAnswerKeyAnomalies,
 } from '../omr/scoring';
-import { exportExamToXlsx, lookupRosterName } from '../utils/excelExport';
+import { exportExamToXlsx } from '../utils/excelExport';
 import { downloadAllScoreSlipsZip, downloadSingleScoreSlipPng } from '../utils/scoreSlipRenderer';
 import {
   auditExamPapers,
   buildUpdatedPaperWithRegrade,
   computeRosterProgress,
   countAnswerDiffs,
+  lookupRosterName,
   type PaperIssueCode,
   type PaperQuickEditPatch,
 } from '../utils/rosterUtils';
+import { useVirtualList } from '../hooks/useVirtualList';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { ModalSheet } from './ui/ModalSheet';
+import { SegmentedTabs } from './ui/SegmentedTabs';
+import { SkeletonBlock } from './ui/SkeletonBlock';
+import { StatusBadge } from './ui/StatusBadge';
+import { Button } from './ui/Button';
 
 interface ResultsViewProps {
   exam: Exam;
+  dismissedAnomalies?: string[];
   onDeletePaper: (paperId: string) => void;
   onUpdatePaperDetails: (paperId: string, patch: PaperQuickEditPatch) => GradedPaper | null;
   onFixAnomaly: (anomaly: AnswerKeyAnomaly) => boolean;
+  onDismissAnomaly?: (anomalyKey: string) => void;
+  onRestoreAnomalies?: () => void;
+  onLoadPaperThumbnail?: (paperId: string) => Promise<string | null>;
   onOpenRoster: () => void;
   onStartScan: () => void;
 }
@@ -69,24 +81,43 @@ function cyclePart2Choice(current: Part2Choice | 'MULTI' | null | undefined): Pa
 
 export const ResultsView: React.FC<ResultsViewProps> = ({
   exam,
+  dismissedAnomalies = [],
   onDeletePaper,
   onUpdatePaperDetails,
   onFixAnomaly,
+  onDismissAnomaly,
+  onRestoreAnomalies,
+  onLoadPaperThumbnail,
   onOpenRoster,
   onStartScan,
 }) => {
   const [listView, setListView] = useState<'graded' | 'review' | 'missing'>('graded');
   const [reviewFilter, setReviewFilter] = useState<ReviewFilterType>('all');
+  const [codeFilter, setCodeFilter] = useState<string>('all');
+  const [scoreRangeFilter, setScoreRangeFilter] = useState<'all' | 'lt5' | '5to8' | 'gte8'>('all');
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [sortBy, setSortBy] = useState<'recent' | 'scoreDesc' | 'sbdAsc'>('recent');
   const [selectedPaperId, setSelectedPaperId] = useState<string | null>(null);
+  const [loadedDetailThumbUrl, setLoadedDetailThumbUrl] = useState<string | null>(null);
+  const [pendingDeletePaper, setPendingDeletePaper] = useState<GradedPaper | null>(null);
   const [exportNotice, setExportNotice] = useState('');
+  const [exportError, setExportError] = useState('');
   const [showMoreExport, setShowMoreExport] = useState(false);
   const [zipBusy, setZipBusy] = useState(false);
   const [zipProgress, setZipProgress] = useState('');
   const [downloadingPaperId, setDownloadingPaperId] = useState<string | null>(null);
   const [copiedMissing, setCopiedMissing] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   // Quick-edit & per-question re-evaluation draft state inside detail sheet
   const [draftSbd, setDraftSbd] = useState('');
@@ -124,10 +155,37 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     setSaveFeedback('');
   };
 
+  const [thumbLoading, setThumbLoading] = useState(false);
+
   useEffect(() => {
-    if (!selectedPaper) return;
+    if (!selectedPaper) {
+      setLoadedDetailThumbUrl(null);
+      setThumbLoading(false);
+      return;
+    }
     resetDraftFromPaper(selectedPaper);
-  }, [selectedPaper]);
+    if (selectedPaper.thumbnailDataUrl || !onLoadPaperThumbnail) {
+      setLoadedDetailThumbUrl(selectedPaper.thumbnailDataUrl ?? null);
+      setThumbLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadedDetailThumbUrl(null);
+    setThumbLoading(true);
+    void onLoadPaperThumbnail(selectedPaper.id)
+      .then((thumb) => {
+        if (!cancelled) {
+          setLoadedDetailThumbUrl(thumb);
+          setThumbLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setThumbLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPaper, onLoadPaperThumbnail]);
 
   useEffect(() => {
     if (!showMoreExport) return;
@@ -145,9 +203,24 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     () => computeRosterProgress(exam.roster, exam.papers),
     [exam.roster, exam.papers]
   );
-  const reviewSummary = useMemo(() => auditExamPapers(exam), [exam]);
-  const questionAnalytics = useMemo(() => computeQuestionAnalytics(exam), [exam]);
-  const anomalies = useMemo(() => detectAnswerKeyAnomalies(exam, 3), [exam]);
+  const reviewSummary = useMemo(
+    () => auditExamPapers(exam),
+    [exam.papers, exam.answerKeys, exam.config, exam.roster]
+  );
+  const questionAnalytics = useMemo(
+    () => computeQuestionAnalytics(exam),
+    [exam.papers, exam.answerKeys, exam.config]
+  );
+  const anomalies = useMemo(
+    () => detectAnswerKeyAnomalies(exam, 3),
+    [exam.papers, exam.answerKeys, exam.config]
+  );
+  const dismissedAnomalySet = useMemo(() => new Set(dismissedAnomalies), [dismissedAnomalies]);
+  const visibleAnomalies = useMemo(
+    () => anomalies.filter((an) => !dismissedAnomalySet.has(an.id)),
+    [anomalies, dismissedAnomalySet]
+  );
+  const hiddenAnomalyCount = anomalies.length - visibleAnomalies.length;
   const hardestQuestions = useMemo(
     () => questionAnalytics.filter((q) => q.accuracyPercent < 100).slice(0, 5),
     [questionAnalytics]
@@ -160,9 +233,24 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     }
   }, [reviewFilter, reviewSummary.countsByType]);
 
+  const availableExamCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const k of exam.answerKeys) set.add(k.code);
+    for (const p of exam.papers) {
+      if (p.examCode) set.add(p.examCode);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [exam.answerKeys, exam.papers]);
+
   const filteredPapers = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     const list = exam.papers.filter((p) => {
+      if (codeFilter !== 'all' && p.examCode !== codeFilter) return false;
+      if (scoreRangeFilter === 'lt5' && p.breakdown.totalScore >= 5) return false;
+      if (scoreRangeFilter === '5to8' && (p.breakdown.totalScore < 5 || p.breakdown.totalScore >= 8)) {
+        return false;
+      }
+      if (scoreRangeFilter === 'gte8' && p.breakdown.totalScore < 8) return false;
       if (!q) return true;
       return (
         p.sbd.toLowerCase().includes(q) ||
@@ -176,10 +264,17 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       if (sortBy === 'sbdAsc') return a.sbd.localeCompare(b.sbd, undefined, { numeric: true });
       return new Date(b.scannedAt).getTime() - new Date(a.scannedAt).getTime();
     });
-  }, [exam.papers, query, sortBy]);
+  }, [exam.papers, deferredQuery, sortBy, codeFilter, scoreRangeFilter]);
+
+  const gradedVirtual = useVirtualList(filteredPapers, {
+    itemHeight: 74,
+    overscan: 8,
+    initialCount: 40,
+  });
+  const useGradedVirtual = filteredPapers.length > 40;
 
   const filteredReviewRecords = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     return reviewSummary.flaggedRecords.filter((rec) => {
       if (reviewFilter !== 'all' && !rec.issues.some((i) => i.code === reviewFilter)) {
         return false;
@@ -192,22 +287,48 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         rec.issues.some((i) => i.label.toLowerCase().includes(q))
       );
     });
-  }, [reviewSummary.flaggedRecords, reviewFilter, query]);
+  }, [reviewSummary.flaggedRecords, reviewFilter, deferredQuery]);
+
+  const duplicateReviewGroups = useMemo(() => {
+    const groups = new Map<string, typeof filteredReviewRecords>();
+    for (const rec of filteredReviewRecords) {
+      if (rec.duplicateGroupSize >= 2 && rec.canonicalSbd) {
+        const list = groups.get(rec.canonicalSbd) ?? [];
+        list.push(rec);
+        groups.set(rec.canonicalSbd, list);
+      }
+    }
+    return Array.from(groups.entries()).filter(([, list]) => list.length >= 2);
+  }, [filteredReviewRecords]);
+
+  const duplicatePairPaperIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [, group] of duplicateReviewGroups) {
+      for (const rec of group) ids.add(rec.paper.id);
+    }
+    return ids;
+  }, [duplicateReviewGroups]);
+
+  const nonPairReviewRecords = useMemo(
+    () => filteredReviewRecords.filter((rec) => !duplicatePairPaperIds.has(rec.paper.id)),
+    [filteredReviewRecords, duplicatePairPaperIds]
+  );
 
   const filteredMissing = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     return rosterProgress.missingStudents.filter((s) => {
       if (!q) return true;
       return s.sbd.toLowerCase().includes(q) || s.name.toLowerCase().includes(q);
     });
-  }, [rosterProgress.missingStudents, query]);
+  }, [rosterProgress.missingStudents, deferredQuery]);
 
+  // Decoupled from draftSbd / draftName so typing metadata does not trigger re-grading
   const previewPaper = useMemo(() => {
     if (!selectedPaper) return null;
     const parsedPart4 = Number(draftPart4.replace(',', '.'));
     return buildUpdatedPaperWithRegrade(selectedPaper, exam, {
-      sbd: draftSbd,
-      studentName: draftName,
+      sbd: selectedPaper.sbd,
+      studentName: selectedPaper.studentName,
       examCode: draftExamCode,
       part4Score: Number.isFinite(parsedPart4) ? parsedPart4 : selectedPaper.part4Score,
       part1Overrides: draftPart1,
@@ -217,9 +338,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     });
   }, [
     selectedPaper,
-    exam,
-    draftSbd,
-    draftName,
+    exam.answerKeys,
+    exam.config,
     draftExamCode,
     draftPart4,
     draftPart1,
@@ -288,15 +408,22 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     }
   };
 
-  const handleExportXlsx = () => {
+  const handleExportXlsx = async () => {
     if (exam.papers.length === 0) return;
-    const filename = exportExamToXlsx(exam);
-    setExportNotice(
-      `Đã xuất ${exam.papers.length} bài thi ra file Excel "${filename}" (3 sheet: Bảng điểm, Chi tiết câu, Thống kê).`
-    );
+    setExportError('');
+    try {
+      const filename = await exportExamToXlsx(exam);
+      setExportNotice(
+        `Đã xuất ${exam.papers.length} bài thi ra file Excel "${filename}" (3 sheet: Bảng điểm, Chi tiết câu, Thống kê).`
+      );
+    } catch {
+      setExportNotice('');
+      setExportError('Không thể xuất file Excel lúc này. Vui lòng thử lại.');
+    }
   };
 
   const handleExportCsv = () => {
+    setExportError('');
     const csv = buildGradesCsv(exam);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -314,9 +441,13 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
   const handleDownloadSingleSlip = async (paper: GradedPaper) => {
     setDownloadingPaperId(paper.id);
+    setExportError('');
     try {
       const filename = await downloadSingleScoreSlipPng(paper, exam);
       setExportNotice(`Đã tải ảnh phiếu trả bài "${filename}".`);
+    } catch {
+      setExportNotice('');
+      setExportError(`Không thể tạo ảnh phiếu trả bài cho SBD ${paper.sbd}. Vui lòng thử lại.`);
     } finally {
       setDownloadingPaperId(null);
     }
@@ -327,11 +458,15 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     setShowMoreExport(false);
     setZipBusy(true);
     setZipProgress(`0/${exam.papers.length}`);
+    setExportError('');
     try {
       const filename = await downloadAllScoreSlipsZip(exam, (done, total) => {
         setZipProgress(`${done}/${total}`);
       });
       setExportNotice(`Đã xuất gói ${exam.papers.length} ảnh phiếu trả bài "${filename}".`);
+    } catch {
+      setExportNotice('');
+      setExportError('Không thể nén gói ảnh (.zip) lúc này. Vui lòng thử lại hoặc tải lẻ từng phiếu.');
     } finally {
       setZipBusy(false);
       setZipProgress('');
@@ -347,7 +482,13 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedMissing(true);
-      window.setTimeout(() => setCopiedMissing(false), 2000);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedMissing(false);
+      }, 2000);
     } catch {
       setExportNotice('Không thể sao chép tự động trên trình duyệt này.');
     }
@@ -360,39 +501,39 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       {/* Clean Header: 1 Primary Export CTA + Compact More Menu + Roster Button */}
       <div className="no-print flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs sm:text-sm text-slate-500">
+          <p className="text-xs sm:text-sm text-ink-muted">
             {exam.name} · {exam.subject}
           </p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
             Bảng điểm
           </h1>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="md"
             data-testid="results-open-roster-btn"
             onClick={onOpenRoster}
-            className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-xl transition whitespace-nowrap"
+            icon={<Users className="w-4 h-4 text-brand-text" aria-hidden="true" />}
           >
-            <Users className="w-4 h-4 text-[#0D5C63] shrink-0" aria-hidden="true" />
-            <span>
-              {rosterProgress.totalStudents > 0
-                ? `Danh sách lớp (${rosterProgress.totalStudents})`
-                : 'Danh sách lớp'}
-            </span>
-          </button>
+            {rosterProgress.totalStudents > 0
+              ? `Danh sách lớp (${rosterProgress.totalStudents})`
+              : 'Danh sách lớp'}
+          </Button>
 
-          <button
+          <Button
             type="button"
+            variant="primary"
+            size="md"
             data-testid="results-export-xlsx-btn"
             disabled={exam.papers.length === 0}
-            onClick={handleExportXlsx}
-            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] disabled:opacity-45 rounded-xl transition whitespace-nowrap"
+            onClick={() => void handleExportXlsx()}
+            icon={<FileSpreadsheet className="w-4 h-4" aria-hidden="true" />}
           >
-            <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Xuất Excel</span>
-          </button>
+            Xuất Excel
+          </Button>
 
           <div ref={moreMenuRef} className="relative">
             <button
@@ -400,38 +541,38 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               disabled={exam.papers.length === 0 || zipBusy}
               onClick={() => setShowMoreExport((v) => !v)}
               aria-expanded={showMoreExport}
-              className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-45 rounded-xl transition whitespace-nowrap"
+              className="focus-ring inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 text-sm font-medium text-ink-secondary bg-surface border border-border-subtle hover:bg-subtle disabled:opacity-45 rounded-xl transition whitespace-nowrap"
             >
               {zipBusy ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin text-[#0D5C63]" aria-hidden="true" />
+                  <Loader2 className="w-4 h-4 animate-spin text-brand-text" aria-hidden="true" />
                   <span>{zipProgress}</span>
                 </>
               ) : (
                 <>
                   <span>Xuất khác</span>
-                  <ChevronDown className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                  <ChevronDown className="w-4 h-4 text-ink-muted" aria-hidden="true" />
                 </>
               )}
             </button>
 
             {showMoreExport && (
-              <div className="absolute right-0 mt-1.5 w-56 bg-white rounded-xl border border-slate-200 shadow-lg py-1.5 z-30">
+              <div className="absolute right-0 mt-1.5 w-56 bg-surface rounded-xl border border-border-subtle shadow-lg py-1.5 z-30">
                 <button
                   type="button"
                   data-testid="results-export-zip-btn"
                   onClick={() => void handleDownloadAllZip()}
-                  className="w-full px-4 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                  className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle flex items-center gap-2.5"
                 >
-                  <Archive className="w-4 h-4 text-[#0D5C63]" aria-hidden="true" />
+                  <Archive className="w-4 h-4 text-brand-text" aria-hidden="true" />
                   <span>Tải ảnh bài chấm (.zip)</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleExportCsv}
-                  className="w-full px-4 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                  className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle flex items-center gap-2.5"
                 >
-                  <Download className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                  <Download className="w-4 h-4 text-ink-muted" aria-hidden="true" />
                   <span>Xuất tệp CSV</span>
                 </button>
                 <button
@@ -440,9 +581,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     setShowMoreExport(false);
                     window.print();
                   }}
-                  className="w-full px-4 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                  className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle flex items-center gap-2.5"
                 >
-                  <Printer className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                  <Printer className="w-4 h-4 text-ink-muted" aria-hidden="true" />
                   <span>In bảng điểm A4</span>
                 </button>
               </div>
@@ -452,95 +593,139 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       </div>
 
       {exportNotice && (
-        <p role="status" className="text-xs sm:text-sm font-medium text-emerald-700">
+        <p role="status" className="text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-300">
           {exportNotice}
+        </p>
+      )}
+      {exportError && (
+        <p role="alert" className="text-xs sm:text-sm font-medium text-rose-700 dark:text-rose-300">
+          {exportError}
         </p>
       )}
 
       {/* Answer-Key Anomaly Inspector */}
-      {anomalies.length > 0 && (
+      {visibleAnomalies.length > 0 && (
         <section
           data-testid="answer-key-anomaly-panel"
-          className="no-print bg-amber-50/80 border border-amber-200 rounded-2xl p-4 sm:p-5 space-y-3"
+          className="no-print bg-amber-50/85 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-800/70 rounded-2xl p-4 sm:p-5 space-y-3"
         >
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
-            <div className="min-w-0">
-              <h2 className="text-sm font-bold text-amber-950">
-                Nghi ngờ sai đáp án gốc ({anomalies.length} câu bất thường)
-              </h2>
-              <p className="text-xs text-amber-900/80 mt-0.5">
-                Đa số học sinh cùng mã đề chọn chung đáp án khác với đáp án đang lưu.
-              </p>
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <AlertTriangle className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-amber-950 dark:text-amber-200">
+                  Nghi ngờ sai đáp án gốc ({visibleAnomalies.length} câu bất thường)
+                </h2>
+                <p className="text-xs text-amber-900/80 dark:text-amber-200/80 mt-0.5">
+                  Đa số học sinh cùng mã đề chọn chung đáp án khác với đáp án đang lưu.
+                </p>
+              </div>
             </div>
+            {hiddenAnomalyCount > 0 && onRestoreAnomalies && (
+              <button
+                type="button"
+                onClick={onRestoreAnomalies}
+                className="focus-ring text-xs font-semibold text-amber-900 dark:text-amber-200 hover:underline rounded px-1.5 py-0.5 whitespace-nowrap shrink-0"
+              >
+                Hiện lại ({hiddenAnomalyCount})
+              </button>
+            )}
           </div>
 
-          <div className="divide-y divide-amber-200/70 bg-white rounded-xl border border-amber-200/70 overflow-hidden">
-            {anomalies.map((an) => (
+          <div className="divide-y divide-amber-200/70 dark:divide-amber-800/60 bg-surface rounded-xl border border-amber-200/70 dark:border-amber-800/60 overflow-hidden">
+            {visibleAnomalies.map((an) => (
               <div
                 key={an.id}
                 data-testid={`anomaly-row-${an.id}`}
                 className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-900">{an.label}</p>
-                  <p className="text-xs text-slate-600 mt-0.5 font-mono tabular-nums">
-                    Đang lưu: <strong className="text-rose-700">{an.currentAnswer}</strong> ({an.correctCount}/{an.sampleSize} đúng) · Đa số chọn:{' '}
-                    <strong className="text-emerald-700">{an.suggestedAnswer}</strong> ({an.suggestedPercent}%)
+                  <p className="text-sm font-semibold text-ink">{an.label}</p>
+                  <p className="text-xs text-ink-secondary mt-0.5 font-mono tabular-nums">
+                    Đang lưu: <strong className="text-rose-700 dark:text-rose-300">{an.currentAnswer}</strong> ({an.correctCount}/{an.sampleSize} đúng) · Đa số chọn:{' '}
+                    <strong className="text-emerald-700 dark:text-emerald-300">{an.suggestedAnswer}</strong> ({an.suggestedPercent}%)
                   </p>
                 </div>
-                <button
-                  type="button"
-                  data-testid={`fix-anomaly-${an.id}`}
-                  onClick={() => {
-                    const ok = onFixAnomaly(an);
-                    if (ok) {
-                      setExportNotice(
-                        `Đã đổi đáp án ${an.label} sang "${an.suggestedAnswer}" và tự chấm lại toàn bộ bài Mã đề ${an.examCode}.`
-                      );
-                    }
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] rounded-xl transition whitespace-nowrap shrink-0"
-                >
-                  <Wrench className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Đổi sang {an.suggestedAnswer} & chấm lại</span>
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {onDismissAnomaly && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      data-testid={`dismiss-anomaly-${an.id}`}
+                      onClick={() => onDismissAnomaly(an.id)}
+                      className="text-xs"
+                    >
+                      Bỏ qua
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    data-testid={`fix-anomaly-${an.id}`}
+                    onClick={() => {
+                      const ok = onFixAnomaly(an);
+                      if (ok) {
+                        setExportNotice(
+                          `Đã đổi đáp án ${an.label} sang "${an.suggestedAnswer}" và tự chấm lại toàn bộ bài Mã đề ${an.examCode}.`
+                        );
+                      }
+                    }}
+                    icon={<Wrench className="w-3.5 h-3.5" aria-hidden="true" />}
+                    className="text-xs"
+                  >
+                    Đổi sang {an.suggestedAnswer} & chấm lại
+                  </Button>
+                </div>
               </div>
             ))}
           </div>
         </section>
       )}
+      {visibleAnomalies.length === 0 && hiddenAnomalyCount > 0 && onRestoreAnomalies && (
+        <div className="no-print flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-subtle border border-border-subtle text-xs text-ink-secondary">
+          <span>Đã ẩn {hiddenAnomalyCount} cảnh báo nghi ngờ đáp án gốc.</span>
+          <button
+            type="button"
+            onClick={onRestoreAnomalies}
+            className="focus-ring font-semibold text-brand-text hover:underline rounded px-1.5 py-0.5 whitespace-nowrap"
+          >
+            Hiện lại cảnh báo
+          </button>
+        </div>
+      )}
 
-      {/* Clean Single-Surface 4-KPI Summary Strip */}
-      <section className="no-print bg-white rounded-2xl border border-slate-200/75 grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-100 overflow-hidden">
-        <div className="p-4 sm:p-5">
-          <p className="text-xs text-slate-500">
+      {/* Clean Single-Surface 4-KPI Summary Strip (2x2 balanced grid on mobile, 4-col on desktop) */}
+      <section className="no-print bg-border-subtle rounded-2xl border border-border-subtle grid grid-cols-2 lg:grid-cols-4 gap-px overflow-hidden">
+        <div className="bg-surface p-4 sm:p-5">
+          <p className="text-xs text-ink-muted">
             {rosterProgress.totalStudents > 0 ? 'Tiến độ lớp' : 'Đã chấm'}
           </p>
           <p
             data-testid="results-total-count"
-            className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-slate-900"
+            className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-ink"
           >
             {rosterProgress.totalStudents > 0
               ? `${rosterProgress.gradedFromRosterCount}/${rosterProgress.totalStudents}`
               : stats.count}
           </p>
         </div>
-        <div className="p-4 sm:p-5">
-          <p className="text-xs text-slate-500">Điểm trung bình</p>
-          <p className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-[#0D5C63]">
+        <div className="bg-surface p-4 sm:p-5">
+          <p className="text-xs text-ink-muted">Điểm trung bình</p>
+          <p className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-brand-text">
             {stats.count > 0 ? stats.average.toFixed(2) : '—'}
           </p>
         </div>
-        <div className="p-4 sm:p-5">
-          <p className="text-xs text-slate-500">Cao / Thấp nhất</p>
-          <p className="mt-1 text-lg sm:text-2xl font-bold font-mono tabular-nums text-slate-900 whitespace-nowrap">
+        <div className="bg-surface p-4 sm:p-5">
+          <p className="text-xs text-ink-muted">Cao / Thấp nhất</p>
+          <p className="mt-1 text-lg sm:text-2xl font-bold font-mono tabular-nums text-ink whitespace-nowrap">
             {stats.count > 0 ? `${stats.highest.toFixed(2)} / ${stats.lowest.toFixed(2)}` : '—'}
           </p>
         </div>
-        <div className="p-4 sm:p-5">
-          <p className="text-xs text-slate-500">Đạt từ trung bình</p>
-          <p className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-emerald-700">
+        <div className="bg-surface p-4 sm:p-5">
+          <p className="text-xs text-ink-muted">Đạt từ trung bình</p>
+          <p className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
             {stats.count > 0 ? `${stats.passRate}%` : '—'}
           </p>
         </div>
@@ -548,71 +733,81 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
       {/* Main Content Split: Graded/Missing List + Compact Analytics */}
       <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-8 bg-white border border-slate-200/75 rounded-2xl overflow-hidden">
+        <section className="lg:col-span-8 bg-surface border border-border-subtle rounded-2xl overflow-hidden">
           {/* Segmented Tabs + Search Bar */}
-          <div className="p-4 border-b border-slate-100 space-y-3">
+          <div className="p-4 border-b border-border-subtle space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl overflow-x-auto max-w-full">
-                <button
-                  type="button"
-                  data-testid="results-tab-graded"
-                  onClick={() => setListView('graded')}
-                  className={`min-h-[38px] px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition whitespace-nowrap shrink-0 ${
-                    listView === 'graded'
-                      ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Đã chấm ({exam.papers.length})
-                </button>
-                <button
-                  type="button"
-                  data-testid="results-tab-review"
-                  onClick={() => setListView('review')}
-                  className={`min-h-[38px] px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition whitespace-nowrap shrink-0 ${
-                    listView === 'review'
-                      ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                      : reviewSummary.totalFlagged > 0
-                        ? 'text-amber-700 hover:text-amber-900 font-medium'
-                        : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Cần rà soát ({reviewSummary.totalFlagged})
-                </button>
-                <button
-                  type="button"
-                  data-testid="results-tab-missing"
-                  onClick={() => setListView('missing')}
-                  className={`min-h-[38px] px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition whitespace-nowrap shrink-0 ${
-                    listView === 'missing'
-                      ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Chưa chấm ({rosterProgress.missingStudents.length})
-                </button>
-              </div>
+              <SegmentedTabs
+                layoutId="results-list-tabs"
+                ariaLabel="Chế độ xem danh sách kết quả"
+                value={listView}
+                onChange={setListView}
+                tabs={[
+                  { id: 'graded', label: `Đã chấm (${exam.papers.length})`, testId: 'results-tab-graded' },
+                  {
+                    id: 'review',
+                    label: `Cần rà soát (${reviewSummary.totalFlagged})`,
+                    testId: 'results-tab-review',
+                    tone: reviewSummary.totalFlagged > 0 ? 'warning' : 'default',
+                  },
+                  {
+                    id: 'missing',
+                    label: `Chưa chấm (${rosterProgress.missingStudents.length})`,
+                    testId: 'results-tab-missing',
+                  },
+                ]}
+              />
 
               {listView === 'graded' && exam.papers.length > 0 && (
-                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
-                  {(
-                    [
-                      ['recent', 'Mới nhất'],
-                      ['scoreDesc', 'Điểm cao'],
-                      ['sbdAsc', 'SBD'],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setSortBy(key)}
-                      className={`min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg transition whitespace-nowrap ${
-                        sortBy === key ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Lọc theo mã đề"
+                    data-testid="results-code-filter"
+                    value={codeFilter}
+                    onChange={(e) => setCodeFilter(e.target.value)}
+                    className="focus-ring min-h-[38px] px-2.5 py-1 text-base sm:text-xs font-medium text-ink-secondary bg-subtle border border-border-subtle rounded-xl"
+                  >
+                    <option value="all">Mọi mã đề</option>
+                    {availableExamCodes.map((c) => (
+                      <option key={c} value={c}>
+                        Đề {c}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Lọc theo khoảng điểm"
+                    data-testid="results-score-filter"
+                    value={scoreRangeFilter}
+                    onChange={(e) =>
+                      setScoreRangeFilter(e.target.value as 'all' | 'lt5' | '5to8' | 'gte8')
+                    }
+                    className="focus-ring min-h-[38px] px-2.5 py-1 text-base sm:text-xs font-medium text-ink-secondary bg-subtle border border-border-subtle rounded-xl"
+                  >
+                    <option value="all">Mọi mức điểm</option>
+                    <option value="lt5">&lt; 5.0 điểm</option>
+                    <option value="5to8">5.0 – &lt; 8.0</option>
+                    <option value="gte8">&ge; 8.0 điểm</option>
+                  </select>
+                  <div className="flex items-center gap-1 p-1 bg-subtle rounded-xl border border-border-subtle">
+                    {(
+                      [
+                        ['recent', 'Mới nhất'],
+                        ['scoreDesc', 'Điểm cao'],
+                        ['sbdAsc', 'SBD'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setSortBy(key)}
+                        className={`focus-ring min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg transition whitespace-nowrap ${
+                          sortBy === key ? 'bg-surface text-ink shadow-xs' : 'text-ink-secondary'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -621,10 +816,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                   type="button"
                   data-testid="copy-missing-students-btn"
                   onClick={() => void handleCopyMissingList()}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#0D5C63] bg-[#0D5C63]/8 hover:bg-[#0D5C63]/14 rounded-xl transition whitespace-nowrap"
+                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-brand-text bg-brand-soft hover:opacity-90 rounded-xl transition whitespace-nowrap"
                 >
                   {copiedMissing ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                   ) : (
                     <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
@@ -656,10 +851,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                       type="button"
                       data-testid={`review-filter-${code}`}
                       onClick={() => setReviewFilter(code)}
-                      className={`min-h-[36px] px-3 py-1 text-xs font-medium rounded-lg border transition whitespace-nowrap ${
+                      className={`focus-ring min-h-[36px] px-3 py-1 text-xs font-medium rounded-lg border transition whitespace-nowrap ${
                         reviewFilter === code
-                          ? 'border-[#0D5C63] bg-[#0D5C63] text-white font-semibold'
-                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                          ? 'border-brand bg-brand text-white font-semibold'
+                          : 'border-border-subtle bg-surface text-ink-secondary hover:border-border-strong hover:text-ink'
                       }`}
                     >
                       {label}
@@ -670,9 +865,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
             {/* Quiet 1-line jump notice when graded tab has flagged papers */}
             {listView === 'graded' && reviewSummary.totalFlagged > 0 && (
-              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/75 text-xs text-amber-900">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
                 <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
                   <span className="truncate">
                     Có <strong>{reviewSummary.totalFlagged}</strong> bài cần rà soát
                     {reviewSummary.countsByType.duplicate_sbd > 0
@@ -686,7 +881,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setListView('review')}
-                  className="font-semibold text-[#0D5C63] hover:underline whitespace-nowrap shrink-0"
+                  className="focus-ring font-semibold text-brand-text hover:underline rounded px-1.5 py-0.5 whitespace-nowrap shrink-0"
                 >
                   Rà soát ngay
                 </button>
@@ -698,7 +893,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               (listView === 'missing' && rosterProgress.missingStudents.length > 0)) && (
               <div className="relative">
                 <Search
-                  className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                   aria-hidden="true"
                 />
                 <label htmlFor="search-papers" className="sr-only">
@@ -716,7 +911,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         ? 'Tìm trong danh sách bài cần rà soát...'
                         : 'Tìm học sinh chưa chấm theo SBD hoặc họ tên...'
                   }
-                  className="w-full min-h-[42px] pl-10 pr-3.5 py-2 text-sm bg-slate-50 border border-slate-200/80 rounded-xl focus:outline-none focus:bg-white focus:border-[#0D5C63]"
+                  className="focus-ring w-full min-h-[42px] pl-10 pr-3.5 py-2 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
                 />
               </div>
             )}
@@ -726,62 +921,75 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           {listView === 'graded' ? (
             exam.papers.length === 0 ? (
               <div className="p-10 text-center space-y-3">
-                <p className="text-base font-semibold text-slate-900">Chưa có bài chấm nào</p>
-                <p className="text-sm text-slate-500 max-w-sm mx-auto">
+                <p className="text-base font-semibold text-ink">Chưa có bài chấm nào</p>
+                <p className="text-sm text-ink-muted max-w-sm mx-auto">
                   Quét phiếu bằng camera iPhone hoặc chấm hàng loạt để kết quả hiển thị ngay tại đây.
                 </p>
-                <button
+                <Button
                   type="button"
+                  variant="primary"
+                  size="md"
                   onClick={onStartScan}
-                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] rounded-xl transition"
+                  icon={<Camera className="w-4 h-4" aria-hidden="true" />}
                 >
-                  <Camera className="w-4 h-4" />
-                  <span>Bắt đầu quét phiếu</span>
-                </button>
+                  Bắt đầu quét phiếu
+                </Button>
               </div>
             ) : (
-              <div className="divide-y divide-slate-100">
-                {filteredPapers.map((paper) => {
+              <div
+                ref={useGradedVirtual ? gradedVirtual.containerRef : undefined}
+                onScroll={useGradedVirtual ? gradedVirtual.onScroll : undefined}
+                className={`divide-y divide-border-subtle ${
+                  useGradedVirtual ? 'max-h-[640px] overflow-y-auto' : ''
+                }`}
+              >
+                {useGradedVirtual && gradedVirtual.topPadding > 0 && (
+                  <div style={{ height: gradedVirtual.topPadding }} aria-hidden="true" />
+                )}
+                {(useGradedVirtual
+                  ? gradedVirtual.virtualItems.map((v) => v.item)
+                  : filteredPapers
+                ).map((paper) => {
                   const audit = reviewSummary.recordsByPaperId[paper.id];
                   const missingKey = audit?.issues.some((i) => i.code === 'missing_key');
                   const isDuplicate = (audit?.duplicateGroupSize ?? 0) >= 2;
                   return (
                     <div
                       key={paper.id}
-                      className="flex items-center justify-between gap-2.5 px-4 py-3.5 hover:bg-slate-50/75 transition"
+                      className="flex items-center justify-between gap-2.5 px-4 py-3.5 hover:bg-subtle/60 transition"
                     >
                       <button
                         type="button"
                         data-testid={`paper-row-${paper.sbd}`}
                         onClick={() => setSelectedPaperId(paper.id)}
-                        className="flex-1 min-w-0 text-left flex items-center justify-between gap-4"
+                        className="focus-ring rounded-xl flex-1 min-w-0 text-left flex items-center justify-between gap-4"
                       >
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                          <div className="flex items-center gap-2 text-sm font-semibold text-ink">
                             <span className="font-mono tabular-nums">{paper.sbd}</span>
                             {paper.studentName && (
                               <>
-                                <span aria-hidden="true" className="text-slate-300">·</span>
-                                <span className="truncate font-normal text-slate-700">
+                                <span aria-hidden="true" className="text-border-strong">·</span>
+                                <span className="truncate font-normal text-ink-secondary">
                                   {paper.studentName}
                                 </span>
                               </>
                             )}
                           </div>
-                          <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums flex flex-wrap items-center gap-x-2">
-                            <span className={missingKey ? 'text-amber-700 font-medium' : ''}>
+                          <div className="mt-0.5 text-xs text-ink-muted font-mono tabular-nums flex flex-wrap items-center gap-x-2">
+                            <span className={missingKey ? 'text-amber-700 dark:text-amber-300 font-medium' : ''}>
                               Đề {paper.examCode}
                               {missingKey ? ' (thiếu đáp án)' : ''}
                             </span>
                             {isDuplicate && (
                               <>
-                                <span aria-hidden="true" className="text-slate-300">·</span>
-                                <span className="text-rose-700 font-sans font-medium">
+                                <span aria-hidden="true" className="text-border-strong">·</span>
+                                <span className="text-rose-700 dark:text-rose-300 font-sans font-medium">
                                   Trùng SBD
                                 </span>
                               </>
                             )}
-                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span aria-hidden="true" className="text-border-strong">·</span>
                             <span>P.I {paper.breakdown.part1Score.toFixed(2)}</span>
                             {exam.config.part2Count > 0 && (
                               <span>· P.II {paper.breakdown.part2Score.toFixed(2)}</span>
@@ -790,7 +998,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                               <span>· P.III {paper.breakdown.part3Score.toFixed(2)}</span>
                             )}
                             {paper.part4Score > 0 && (
-                              <span className="text-[#0D5C63] font-medium">
+                              <span className="text-brand-text font-medium">
                                 · TL +{paper.part4Score.toFixed(2)}
                               </span>
                             )}
@@ -798,10 +1006,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         </div>
 
                         <div className="text-right shrink-0">
-                          <div className="text-lg font-bold font-mono tabular-nums text-slate-900">
+                          <div className="text-lg font-bold font-mono tabular-nums text-ink">
                             {paper.breakdown.totalScore.toFixed(2)}
                           </div>
-                          <div className="text-[11px] font-mono tabular-nums text-slate-400">
+                          <div className="text-[11px] font-mono tabular-nums text-ink-muted">
                             / {paper.breakdown.totalMax.toFixed(2)}đ
                           </div>
                         </div>
@@ -813,7 +1021,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                           onClick={() => setSelectedPaperId(paper.id)}
                           aria-label={`Sửa nhanh bài thi SBD ${paper.sbd}`}
                           title="Sửa nhanh & Phúc khảo từng câu"
-                          className="hidden sm:flex min-h-[42px] min-w-[42px] items-center justify-center text-slate-400 hover:text-[#0D5C63] hover:bg-[#0D5C63]/8 rounded-xl transition"
+                          className="focus-ring hidden sm:flex min-h-[42px] min-w-[42px] items-center justify-center text-ink-muted hover:text-brand-text hover:bg-brand-soft rounded-xl transition"
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
@@ -824,7 +1032,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                           onClick={() => void handleDownloadSingleSlip(paper)}
                           aria-label={`Tải ảnh bài chấm SBD ${paper.sbd}`}
                           title="Tải ảnh phiếu trả bài (.png)"
-                          className="min-h-[42px] min-w-[42px] flex items-center justify-center text-slate-400 hover:text-[#0D5C63] hover:bg-[#0D5C63]/8 rounded-xl transition"
+                          className="focus-ring min-h-[42px] min-w-[42px] flex items-center justify-center text-ink-muted hover:text-brand-text hover:bg-brand-soft rounded-xl transition"
                         >
                           {downloadingPaperId === paper.id ? (
                             <Loader2 className="w-4 h-4 animate-spin" />
@@ -834,9 +1042,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeletePaper(paper.id)}
+                          onClick={() => setPendingDeletePaper(paper)}
                           aria-label={`Xóa bài thi SBD ${paper.sbd}`}
-                          className="min-h-[42px] min-w-[42px] flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition"
+                          className="focus-ring min-h-[42px] min-w-[42px] flex items-center justify-center text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -844,27 +1052,120 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     </div>
                   );
                 })}
+                {useGradedVirtual && gradedVirtual.bottomPadding > 0 && (
+                  <div style={{ height: gradedVirtual.bottomPadding }} aria-hidden="true" />
+                )}
               </div>
             )
           ) : listView === 'review' ? (
             /* VIEW 2: NEEDS REVIEW (DUPLICATE SBD, MISSING KEY, UNLISTED, OMR WARNINGS) */
             reviewSummary.totalFlagged === 0 ? (
               <div className="p-10 text-center space-y-2">
-                <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" aria-hidden="true" />
-                <p className="text-base font-semibold text-slate-900">
+                <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" aria-hidden="true" />
+                <p className="text-base font-semibold text-ink">
                   Không còn bài nào cần rà soát
                 </p>
-                <p className="text-sm text-slate-500 max-w-md mx-auto">
+                <p className="text-sm text-ink-muted max-w-md mx-auto">
                   Toàn bộ bài đã chấm không bị trùng SBD, khớp mã đề đáp án và không có cảnh báo tô mờ.
                 </p>
               </div>
             ) : filteredReviewRecords.length === 0 ? (
-              <div className="p-8 text-center text-sm text-slate-500">
+              <div className="p-8 text-center text-sm text-ink-muted">
                 Không tìm thấy bài phù hợp với từ khóa hoặc bộ lọc đang chọn.
               </div>
             ) : (
-              <div className="divide-y divide-slate-100">
-                {filteredReviewRecords.map((rec) => {
+              <div className="divide-y divide-border-subtle">
+                {duplicateReviewGroups.map(([canonicalSbd, group]) => (
+                  <div
+                    key={`dup-${canonicalSbd}`}
+                    data-testid={`duplicate-sbd-group-${canonicalSbd}`}
+                    className="p-4 bg-rose-500/8 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-800 dark:text-rose-300">
+                        <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+                        <span>
+                          Trùng SBD <span className="font-mono">{group[0]?.paper.sbd || canonicalSbd}</span> ({group.length} bài) — chọn 1 bài giữ lại
+                        </span>
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {group.map((rec) => {
+                        const p = rec.paper;
+                        const scanTime = new Date(p.scannedAt).toLocaleTimeString('vi-VN', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        });
+                        return (
+                          <div
+                            key={p.id}
+                            className="bg-surface border border-rose-300/70 dark:border-rose-800/70 rounded-xl p-3 flex flex-col justify-between gap-3"
+                          >
+                            <div className="flex items-start gap-3">
+                              {p.thumbnailDataUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedPaperId(p.id)}
+                                  className="focus-ring w-12 h-16 rounded-lg overflow-hidden border border-border-subtle bg-subtle shrink-0"
+                                >
+                                  <img
+                                    src={p.thumbnailDataUrl}
+                                    alt={`Phiếu ${p.sbd}`}
+                                    className="w-full h-full object-cover"
+                                  />
+                                </button>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <span className="font-mono text-lg font-bold text-ink tabular-nums">
+                                    {p.breakdown.totalScore.toFixed(2)}đ
+                                  </span>
+                                  <span className="font-mono text-xs text-ink-muted">
+                                    Đề {p.examCode} · {scanTime}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-ink-secondary truncate mt-0.5">
+                                  {p.studentName || 'Chưa có họ tên'}
+                                </p>
+                                <p className="text-[11px] text-ink-muted font-mono tabular-nums mt-0.5">
+                                  P.I {p.breakdown.part1Score.toFixed(2)} · P.II {p.breakdown.part2Score.toFixed(2)} · P.III {p.breakdown.part3Score.toFixed(2)}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                data-testid={`keep-dup-paper-${p.id}`}
+                                onClick={() => {
+                                  for (const other of group) {
+                                    if (other.paper.id !== p.id) {
+                                      onDeletePaper(other.paper.id);
+                                    }
+                                  }
+                                  setExportNotice(
+                                    `Đã giữ lại bài SBD ${p.sbd} (${p.breakdown.totalScore.toFixed(2)}đ) và xóa ${group.length - 1} bản trùng.`
+                                  );
+                                }}
+                                className="focus-ring flex-1 min-h-[40px] px-3 py-1.5 text-xs font-semibold text-white bg-brand hover:bg-brand-hover rounded-lg transition"
+                              >
+                                Giữ bài này & xóa bài kia
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedPaperId(p.id)}
+                                className="focus-ring min-h-[40px] px-3 py-1.5 text-xs font-medium text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-lg transition"
+                              >
+                                Xem
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+                {nonPairReviewRecords.map((rec) => {
                   const { paper, issues, duplicateGroupSize } = rec;
                   const scanTime = new Date(paper.scannedAt).toLocaleTimeString('vi-VN', {
                     hour: '2-digit',
@@ -874,45 +1175,44 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     <div
                       key={paper.id}
                       data-testid={`review-row-${paper.id}`}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 hover:bg-slate-50/75 transition"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 hover:bg-subtle/60 transition"
                     >
                       <button
                         type="button"
                         onClick={() => setSelectedPaperId(paper.id)}
-                        className="flex-1 min-w-0 text-left space-y-1"
+                        className="focus-ring rounded-xl flex-1 min-w-0 text-left space-y-1"
                       >
-                        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                        <div className="flex items-center gap-2 text-sm font-semibold text-ink">
                           <span className="font-mono tabular-nums">{paper.sbd}</span>
                           {paper.studentName && (
                             <>
-                              <span aria-hidden="true" className="text-slate-300">·</span>
-                              <span className="truncate font-normal text-slate-700">
+                              <span aria-hidden="true" className="text-border-strong">·</span>
+                              <span className="truncate font-normal text-ink-secondary">
                                 {paper.studentName}
                               </span>
                             </>
                           )}
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className="font-mono tabular-nums text-xs font-medium text-slate-500">
+                          <span aria-hidden="true" className="text-border-strong">·</span>
+                          <span className="font-mono tabular-nums text-xs font-medium text-ink-muted">
                             Đề {paper.examCode}
                           </span>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className="font-mono tabular-nums text-xs text-slate-400">
+                          <span aria-hidden="true" className="text-border-strong">·</span>
+                          <span className="font-mono tabular-nums text-xs text-ink-muted">
                             {scanTime}
                           </span>
                         </div>
 
-                        {/* Clean unboxed semantic reasons separated by middot */}
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                           {issues.map((issue, idx) => (
                             <React.Fragment key={issue.code}>
                               {idx > 0 && (
-                                <span aria-hidden="true" className="text-slate-300">·</span>
+                                <span aria-hidden="true" className="text-border-strong">·</span>
                               )}
                               <span
                                 className={
                                   issue.severity === 'error'
-                                    ? 'font-medium text-rose-700'
-                                    : 'font-medium text-amber-700'
+                                    ? 'font-medium text-rose-700 dark:text-rose-300'
+                                    : 'font-medium text-amber-700 dark:text-amber-300'
                                 }
                               >
                                 {issue.label}
@@ -923,28 +1223,28 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                       </button>
 
                       <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
-                        <span className="font-mono tabular-nums text-base font-bold text-slate-900">
+                        <span className="font-mono tabular-nums text-base font-bold text-ink">
                           {paper.breakdown.totalScore.toFixed(2)}đ
                         </span>
                         <button
                           type="button"
                           onClick={() => setSelectedPaperId(paper.id)}
-                          className="min-h-[40px] px-3 py-1.5 text-xs font-semibold text-[#0D5C63] bg-teal-50 hover:bg-teal-100/80 rounded-xl transition whitespace-nowrap"
+                          className="focus-ring min-h-[40px] px-3 py-1.5 text-xs font-semibold text-brand-text bg-brand-soft hover:opacity-90 rounded-xl transition whitespace-nowrap"
                         >
                           Sửa bài
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeletePaper(paper.id)}
+                          onClick={() => setPendingDeletePaper(paper)}
                           aria-label={
                             duplicateGroupSize >= 2
                               ? `Xóa bản trùng SBD ${paper.sbd}`
                               : `Xóa bài thi SBD ${paper.sbd}`
                           }
-                          className={`min-h-[40px] px-2.5 py-1.5 text-xs font-medium rounded-xl transition whitespace-nowrap inline-flex items-center gap-1 ${
+                          className={`focus-ring min-h-[40px] px-2.5 py-1.5 text-xs font-medium rounded-xl transition whitespace-nowrap inline-flex items-center gap-1 ${
                             duplicateGroupSize >= 2
-                              ? 'text-rose-700 bg-rose-50 hover:bg-rose-100/80'
-                              : 'text-slate-500 hover:text-rose-600 hover:bg-rose-50'
+                              ? 'text-rose-700 dark:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20'
+                              : 'text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10'
                           }`}
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -954,6 +1254,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     </div>
                   );
                 })}
+                {useGradedVirtual && gradedVirtual.bottomPadding > 0 && (
+                  <div style={{ height: gradedVirtual.bottomPadding }} aria-hidden="true" />
+                )}
               </div>
             )
           ) : (
@@ -961,34 +1264,35 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             <div>
               {rosterProgress.totalStudents === 0 ? (
                 <div className="p-10 text-center space-y-3">
-                  <Users className="w-8 h-8 text-slate-300 mx-auto" aria-hidden="true" />
-                  <p className="text-base font-semibold text-slate-900">
+                  <Users className="w-8 h-8 text-ink-muted mx-auto" aria-hidden="true" />
+                  <p className="text-base font-semibold text-ink">
                     Chưa nạp danh sách lớp cho kỳ thi này
                   </p>
-                  <p className="text-sm text-slate-500 max-w-md mx-auto">
+                  <p className="text-sm text-ink-muted max-w-md mx-auto">
                     Nạp danh sách SBD & Họ tên từ Excel hoặc dán nhanh để hệ thống tự báo học sinh nào chưa nộp bài và tự ghép tên khi quét.
                   </p>
-                  <button
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="md"
                     onClick={onOpenRoster}
-                    className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] rounded-xl transition"
+                    icon={<Users className="w-4 h-4" aria-hidden="true" />}
                   >
-                    <Users className="w-4 h-4" />
-                    <span>Nạp danh sách lớp ngay</span>
-                  </button>
+                    Nạp danh sách lớp ngay
+                  </Button>
                 </div>
               ) : rosterProgress.missingStudents.length === 0 ? (
                 <div className="p-10 text-center space-y-2">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" aria-hidden="true" />
-                  <p className="text-base font-semibold text-slate-900">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" aria-hidden="true" />
+                  <p className="text-base font-semibold text-ink">
                     Đã chấm đủ {rosterProgress.totalStudents}/{rosterProgress.totalStudents} học sinh
                   </p>
-                  <p className="text-sm text-slate-500">
+                  <p className="text-sm text-ink-muted">
                     Không còn học sinh nào trong danh sách lớp bị thiếu bài thi.
                   </p>
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100">
+                <div className="divide-y divide-border-subtle">
                   {filteredMissing.map((student) => (
                     <div
                       key={student.sbd}
@@ -996,23 +1300,21 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2.5 text-sm">
-                          <span className="font-mono tabular-nums font-semibold text-slate-900">
+                          <span className="font-mono tabular-nums font-semibold text-ink">
                             {student.sbd}
                           </span>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className="text-slate-800 truncate">{student.name}</span>
+                          <span aria-hidden="true" className="text-border-strong">·</span>
+                          <span className="text-ink-secondary truncate">{student.name}</span>
                         </div>
                       </div>
-                      <span className="text-xs font-medium text-amber-700 whitespace-nowrap shrink-0">
-                        Chưa có bài
-                      </span>
+                      <StatusBadge tone="warning">Chưa có bài</StatusBadge>
                     </div>
                   ))}
                 </div>
               )}
 
               {rosterProgress.unlistedPapers.length > 0 && (
-                <div className="px-4 py-3 bg-slate-50 border-t border-slate-100 text-xs text-slate-600">
+                <div className="px-4 py-3 bg-subtle border-t border-border-subtle text-xs text-ink-secondary">
                   Lưu ý: Có {rosterProgress.unlistedPapers.length} bài đã chấm mang SBD chưa nằm trong danh sách lớp (
                   {rosterProgress.unlistedPapers
                     .slice(0, 4)
@@ -1028,10 +1330,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         {/* Right: Compact Distribution + Hardest Questions */}
         <aside className="lg:col-span-4 space-y-5">
           {exam.papers.length > 0 && (
-            <div className="bg-white border border-slate-200/75 rounded-2xl p-5 space-y-4">
+            <div className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-4">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Phổ điểm (thang 10)</h2>
-                <p className="text-xs text-slate-500 mt-0.5">Phân bố số lượng bài theo 5 mức điểm.</p>
+                <h2 className="text-sm font-semibold text-ink">Phổ điểm (thang 10)</h2>
+                <p className="text-xs text-ink-muted mt-0.5">Phân bố số lượng bài theo 5 mức điểm.</p>
               </div>
 
               <div className="space-y-2.5">
@@ -1040,13 +1342,15 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                   return (
                     <div key={BUCKET_LABELS[i]} className="space-y-1">
                       <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                        <span className="text-slate-600">{BUCKET_LABELS[i]}</span>
-                        <span className="font-semibold text-slate-900">{count} bài</span>
+                        <span className="text-ink-secondary">{BUCKET_LABELS[i]}</span>
+                        <span className="font-semibold text-ink">{count} bài</span>
                       </div>
-                      <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-[#0D5C63] transition-all duration-300"
-                          style={{ width: `${count > 0 ? Math.max(8, pct) : 0}%` }}
+                      <div className="h-2 w-full rounded-full bg-subtle overflow-hidden">
+                        <motion.div
+                          className="h-full rounded-full bg-brand"
+                          initial={{ width: 0 }}
+                          animate={{ width: `${count > 0 ? Math.max(8, pct) : 0}%` }}
+                          transition={{ duration: 0.4, ease: 'easeOut' }}
                         />
                       </div>
                     </div>
@@ -1059,13 +1363,13 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           {hardestQuestions.length > 0 && (
             <div
               data-testid="item-analysis-card"
-              className="bg-white border border-slate-200/75 rounded-2xl p-5 space-y-3.5"
+              className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-3.5"
             >
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">
+                <h2 className="text-sm font-semibold text-ink">
                   Câu hay sai nhất
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-ink-muted mt-0.5">
                   Tỷ lệ làm đúng trên {exam.papers.length} bài để ôn tập lại trên lớp.
                 </p>
               </div>
@@ -1074,17 +1378,19 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 {hardestQuestions.map((q) => (
                   <div key={q.id} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-slate-800">{q.label}</span>
-                      <span className="font-mono tabular-nums text-slate-600">
+                      <span className="font-medium text-ink">{q.label}</span>
+                      <span className="font-mono tabular-nums text-ink-secondary">
                         {q.correctCount}/{q.totalCount} ({q.accuracyPercent}%)
                       </span>
                     </div>
-                    <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                      <div
+                    <div className="h-1.5 w-full rounded-full bg-subtle overflow-hidden">
+                      <motion.div
                         className={`h-full rounded-full ${
                           q.accuracyPercent < 50 ? 'bg-rose-500' : 'bg-amber-500'
                         }`}
-                        style={{ width: `${Math.max(6, q.accuracyPercent)}%` }}
+                        initial={{ width: 0 }}
+                        animate={{ width: `${Math.max(6, q.accuracyPercent)}%` }}
+                        transition={{ duration: 0.4, ease: 'easeOut' }}
                       />
                     </div>
                   </div>
@@ -1097,566 +1403,546 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
       {/* Graded Paper Detail & Post-Grading Re-Evaluation Sheet / Modal */}
       {selectedPaper && previewPaper && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/45 backdrop-blur-xs p-0 sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="paper-detail-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setSelectedPaperId(null);
-          }}
-        >
-          <div className="w-full sm:max-w-2xl max-h-[92vh] flex flex-col bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden">
-            {/* Sheet Top Header */}
-            <div className="px-6 pt-4 pb-3 border-b border-slate-100 shrink-0">
-              <div className="w-10 h-1.5 bg-slate-200 rounded-full mx-auto mb-3 sm:hidden" />
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <p className="text-xs text-slate-500 font-mono">
-                    Chấm lúc {new Date(selectedPaper.scannedAt).toLocaleString('vi-VN')}
-                  </p>
-                  <h2 id="paper-detail-title" className="mt-0.5 text-lg font-bold text-slate-900">
-                    Chi tiết & Phúc khảo bài chấm
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedPaperId(null)}
-                  aria-label="Đóng chi tiết bài chấm"
-                  className="min-h-[44px] min-w-[44px] -mr-2 -mt-2 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Scrollable Body */}
-            <form
-              id="quick-edit-paper-form"
-              onSubmit={handleSaveQuickEdit}
-              className="flex-1 overflow-y-auto px-6 py-5 space-y-5"
-            >
-              {/* Quick Metadata Fields: SBD, Name, Exam Code, Part IV Essay */}
-              <div className="space-y-3.5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="quick-edit-sbd" className="block text-xs font-medium text-slate-600">
-                      Số báo danh (SBD)
-                    </label>
-                    <input
-                      id="quick-edit-sbd"
-                      data-testid="quick-edit-sbd-input"
-                      type="text"
-                      inputMode="numeric"
-                      value={draftSbd}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setDraftSbd(val);
-                        setSaveFeedback('');
-                        const rosterHit = lookupRosterName(exam.roster, val);
-                        if (rosterHit && (!draftName.trim() || selectedPaper.studentNameSource === 'roster')) {
-                          setDraftName(rosterHit);
-                        }
-                      }}
-                      className="mt-1 w-full min-h-[42px] px-3 py-1.5 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#0D5C63]"
-                    />
-                    {matchedDraftRosterName && matchedDraftRosterName !== draftName && (
-                      <button
-                        type="button"
-                        onClick={() => setDraftName(matchedDraftRosterName)}
-                        className="mt-1 text-xs text-[#0D5C63] hover:underline"
-                      >
-                        Khớp danh sách lớp: {matchedDraftRosterName} (bấm để điền)
-                      </button>
-                    )}
-                  </div>
-
-                  <div>
-                    <label htmlFor="detail-student-name" className="block text-xs font-medium text-slate-600">
-                      Họ và tên học sinh
-                    </label>
-                    <input
-                      id="detail-student-name"
-                      data-testid="quick-edit-name-input"
-                      type="text"
-                      value={draftName}
-                      onChange={(e) => {
-                        setDraftName(e.target.value);
-                        setSaveFeedback('');
-                      }}
-                      placeholder="Nhập họ tên..."
-                      className="mt-1 w-full min-h-[42px] px-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#0D5C63]"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="quick-edit-code" className="block text-xs font-medium text-slate-600">
-                      Mã đề (đổi mã sẽ tự chấm lại điểm)
-                    </label>
-                    <div className="mt-1 flex items-center gap-2 flex-wrap">
-                      <input
-                        id="quick-edit-code"
-                        data-testid="quick-edit-code-input"
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={4}
-                        value={draftExamCode}
-                        onChange={(e) => {
-                          setDraftExamCode(e.target.value.replace(/\D/g, '').slice(0, 4));
-                          setSaveFeedback('');
-                        }}
-                        className="w-24 min-h-[42px] px-3 py-1.5 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#0D5C63]"
-                      />
-                      {exam.answerKeys.length > 0 && (
-                        <div className="flex items-center gap-1 flex-wrap">
-                          {exam.answerKeys.slice(0, 5).map((k) => (
-                            <button
-                              key={k.code}
-                              type="button"
-                              onClick={() => {
-                                setDraftExamCode(k.code);
-                                setSaveFeedback('');
-                              }}
-                              className={`min-h-[38px] px-2.5 py-1 text-xs font-mono rounded-lg border transition ${
-                                draftExamCode === k.code
-                                  ? 'border-[#0D5C63] bg-[#0D5C63] text-white font-semibold'
-                                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                              }`}
-                            >
-                              {k.code}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="quick-edit-part4" className="block text-xs font-medium text-slate-600">
-                      Điểm tự luận (Phần IV){' '}
-                      {exam.config.includePart4Essay ? `(tối đa ${exam.config.part4MaxPoints}đ)` : '(tùy chọn)'}
-                    </label>
-                    <input
-                      id="quick-edit-part4"
-                      data-testid="quick-edit-part4-input"
-                      type="number"
-                      step="0.25"
-                      min={0}
-                      max={exam.config.includePart4Essay ? exam.config.part4MaxPoints : 10}
-                      value={draftPart4}
-                      onChange={(e) => {
-                        setDraftPart4(e.target.value);
-                        setSaveFeedback('');
-                      }}
-                      className="mt-1 w-full min-h-[42px] px-3 py-1.5 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#0D5C63]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Live Score Preview Bar with Delta & Diff Summary */}
-              <div className="space-y-2">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-                  <div className="p-3 rounded-xl bg-[#0D5C63]/6 border border-[#0D5C63]/15">
-                    <div className="text-xs text-slate-600">Tổng điểm</div>
-                    <div
-                      data-testid="quick-edit-preview-total"
-                      className="mt-0.5 text-xl font-bold font-mono tabular-nums text-[#0D5C63]"
-                    >
-                      {previewPaper.breakdown.totalScore.toFixed(2)}
-                    </div>
-                    {Math.abs(scoreDelta) > 0.001 && (
-                      <div
-                        data-testid="quick-edit-score-delta"
-                        className={`text-[11px] font-mono tabular-nums font-semibold ${
-                          scoreDelta > 0 ? 'text-emerald-700' : 'text-rose-700'
-                        }`}
-                      >
-                        {scoreDelta > 0 ? `+${scoreDelta.toFixed(2)}đ` : `${scoreDelta.toFixed(2)}đ`}
-                      </div>
-                    )}
-                  </div>
-                  <div className="p-3 rounded-xl bg-slate-50">
-                    <div className="text-xs text-slate-500">Phần I</div>
-                    <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-slate-900">
-                      {previewPaper.breakdown.part1Score.toFixed(2)}/{previewPaper.breakdown.part1Max.toFixed(2)}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-xl bg-slate-50">
-                    <div className="text-xs text-slate-500">Phần II</div>
-                    <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-slate-900">
-                      {previewPaper.breakdown.part2Score.toFixed(2)}/{previewPaper.breakdown.part2Max.toFixed(2)}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-xl bg-slate-50">
-                    <div className="text-xs text-slate-500">Phần III</div>
-                    <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-slate-900">
-                      {previewPaper.breakdown.part3Score.toFixed(2)}/{previewPaper.breakdown.part3Max.toFixed(2)}
-                    </div>
-                  </div>
-                </div>
-
-                {modifiedQuestionCount > 0 && (
-                  <p className="text-xs text-[#0D5C63] font-medium">
-                    Đang sửa nháp {modifiedQuestionCount} câu bài làm · Điểm cũ{' '}
-                    <span className="font-mono tabular-nums">
-                      {selectedPaper.breakdown.totalScore.toFixed(2)}đ
-                    </span>{' '}
-                    → mới{' '}
-                    <span className="font-mono tabular-nums font-semibold">
-                      {previewPaper.breakdown.totalScore.toFixed(2)}đ
-                    </span>
-                  </p>
-                )}
-              </div>
-
-              {/* OMR Scan Warnings with 1-Tap Clear Toggle */}
-              {(selectedPaper.detected.warnings?.length ?? 0) > 0 && (
-                <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200/80 space-y-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-amber-950 inline-flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden="true" />
-                      <span>Cảnh báo khi quét ({selectedPaper.detected.warnings.length})</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftClearWarnings((v) => !v);
-                        setSaveFeedback('');
-                      }}
-                      className={`min-h-[32px] px-2.5 py-1 rounded-lg font-semibold transition whitespace-nowrap ${
-                        draftClearWarnings
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-white border border-amber-300 text-amber-900 hover:bg-amber-100/60'
-                      }`}
-                    >
-                      {draftClearWarnings ? 'Sẽ xóa cảnh báo khi lưu' : 'Đánh dấu đã kiểm tra'}
-                    </button>
-                  </div>
-                  {!draftClearWarnings && (
-                    <ul className="list-disc pl-4 space-y-0.5 text-amber-900/90">
-                      {selectedPaper.detected.warnings.slice(0, 4).map((w, i) => (
-                        <li key={i}>{w}</li>
-                      ))}
-                      {selectedPaper.detected.warnings.length > 4 && (
-                        <li>và {selectedPaper.detected.warnings.length - 4} cảnh báo khác...</li>
-                      )}
-                    </ul>
-                  )}
-                </div>
-              )}
-
-              {saveFeedback && (
-                <p role="status" className="text-xs font-medium text-emerald-700">
-                  {saveFeedback}
-                </p>
-              )}
-
-              {selectedPaper.thumbnailDataUrl && (
-                <div className="rounded-xl overflow-hidden border border-slate-200/80">
-                  <img
-                    src={selectedPaper.thumbnailDataUrl}
-                    alt={`Ảnh phiếu đã chấm của SBD ${selectedPaper.sbd}`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-auto block"
-                  />
-                </div>
-              )}
-
-              {/* Interactive Per-Question Override Section (Part I, II, III) */}
-              <div className="space-y-5 text-xs pt-3 border-t border-slate-100">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Sửa trực tiếp từng câu bài làm (Phúc khảo)
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Chạm vào câu bị tô mờ hoặc máy đọc nhầm để đổi đáp án và tự chấm lại ngay.
-                    </p>
-                  </div>
-                </div>
-
-                {/* PART I: Tap question -> Inline safe 5-button chooser */}
-                {previewPaper.breakdown.part1Items.length > 0 && (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold text-slate-700">
-                        Phần I ({previewPaper.breakdown.part1CorrectCount}/{previewPaper.breakdown.part1Items.length} đúng)
-                      </h4>
-                      <span className="text-[11px] text-slate-400">Chạm ô câu để chọn A/B/C/D</span>
-                    </div>
-
-                    {activeP1Question !== null && (() => {
-                      const activeItem = previewPaper.breakdown.part1Items.find(
-                        (it) => it.question === activeP1Question
-                      );
-                      if (!activeItem) return null;
-                      return (
-                        <div
-                          data-testid="part1-inline-chooser"
-                          className="p-3.5 rounded-xl bg-slate-50 border border-[#0D5C63]/30 space-y-2.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-slate-900 font-mono tabular-nums">
-                              Câu {activeItem.question} · Đáp án chuẩn:{' '}
-                              <span className="text-[#0D5C63]">{activeItem.correct ?? 'Chưa có'}</span>
-                            </span>
-                            <div className="flex items-center gap-2">
-                              {activeItem.question < previewPaper.breakdown.part1Items.length && (
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveP1Question(activeItem.question + 1)}
-                                  className="text-xs font-semibold text-[#0D5C63] hover:underline"
-                                >
-                                  Câu tiếp →
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => setActiveP1Question(null)}
-                                className="text-xs text-slate-500 hover:text-slate-800"
-                              >
-                                Đóng
-                              </button>
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-5 gap-1.5">
-                            {P1_CHOICES.map((ch) => {
-                              const isPicked = activeItem.selected === ch;
-                              return (
-                                <button
-                                  key={ch}
-                                  type="button"
-                                  data-testid={`p1-pick-${activeItem.question}-${ch}`}
-                                  onClick={() => {
-                                    setDraftPart1((prev) => ({
-                                      ...prev,
-                                      [activeItem.question]: ch,
-                                    }));
-                                    setSaveFeedback('');
-                                  }}
-                                  className={`min-h-[44px] rounded-xl font-mono text-sm font-bold border transition ${
-                                    isPicked
-                                      ? 'border-[#0D5C63] bg-[#0D5C63] text-white'
-                                      : 'border-slate-200 bg-white text-slate-800 hover:border-[#0D5C63]'
-                                  }`}
-                                >
-                                  {ch}
-                                </button>
-                              );
-                            })}
-                            <button
-                              type="button"
-                              data-testid={`p1-pick-${activeItem.question}-blank`}
-                              onClick={() => {
-                                setDraftPart1((prev) => ({
-                                  ...prev,
-                                  [activeItem.question]: null,
-                                }));
-                                setSaveFeedback('');
-                              }}
-                              className={`min-h-[44px] rounded-xl text-xs font-semibold border transition ${
-                                activeItem.selected === null
-                                  ? 'border-slate-700 bg-slate-800 text-white'
-                                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-400'
-                              }`}
-                            >
-                              Trống
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 font-mono tabular-nums">
-                      {previewPaper.breakdown.part1Items.map((it) => {
-                        const isSelected = activeP1Question === it.question;
-                        const origVal = selectedPaper.detected.part1?.[it.question] ?? null;
-                        const isModified = origVal !== it.selected;
-                        return (
-                          <button
-                            key={it.question}
-                            type="button"
-                            data-testid={`p1-cell-${it.question}`}
-                            onClick={() =>
-                              setActiveP1Question((cur) => (cur === it.question ? null : it.question))
-                            }
-                            className={`min-h-[44px] px-2.5 py-2 rounded-xl border flex items-center justify-between transition text-left ${
-                              isSelected
-                                ? 'ring-2 ring-[#0D5C63] border-[#0D5C63] bg-white text-slate-900'
-                                : it.isCorrect
-                                  ? 'bg-emerald-50/70 border-emerald-200/80 text-emerald-950 hover:border-emerald-400'
-                                  : 'bg-rose-50/70 border-rose-200/80 text-rose-950 hover:border-rose-400'
-                            }`}
-                          >
-                            <span className="truncate">
-                              {it.question}. <strong>{it.selected ?? '—'}</strong>
-                              {isModified ? '*' : ''}
-                            </span>
-                            {it.isCorrect ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
-                            ) : (
-                              <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" aria-hidden="true" />
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* PART II: Tap a/b/c/d directly to cycle Đ / S / — */}
-                {previewPaper.breakdown.part2Items.length > 0 && (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold text-slate-700">Phần II (Đúng / Sai)</h4>
-                      <span className="text-[11px] text-slate-400">Chạm từng ý để đổi Đ / S / Trống</span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono tabular-nums">
-                      {previewPaper.breakdown.part2Items.map((it) => (
-                        <div
-                          key={it.question}
-                          className="p-3 rounded-xl border border-slate-200/80 bg-white space-y-2"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="font-semibold text-slate-900">Câu {it.question}</span>
-                            <span className="font-semibold text-[#0D5C63]">
-                              +{it.points.toFixed(2)}đ ({it.correctSubCount}/4)
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-4 gap-1.5">
-                            {P2_SUBS.map((sub) => {
-                              const subRes = it.subResults[sub];
-                              const displayVal = subRes.selected === 'D' ? 'Đ' : subRes.selected === 'S' ? 'S' : '—';
-                              return (
-                                <button
-                                  key={sub}
-                                  type="button"
-                                  data-testid={`p2-cell-${it.question}-${sub}`}
-                                  onClick={() => {
-                                    const nextChoice = cyclePart2Choice(subRes.selected);
-                                    setDraftPart2((prev) => ({
-                                      ...prev,
-                                      [it.question]: {
-                                        ...(prev[it.question] ?? {}),
-                                        [sub]: nextChoice,
-                                      },
-                                    }));
-                                    setSaveFeedback('');
-                                  }}
-                                  className={`min-h-[42px] rounded-lg border text-xs font-semibold transition ${
-                                    subRes.isCorrect
-                                      ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900 hover:border-emerald-400'
-                                      : 'bg-rose-50/70 border-rose-200 text-rose-900 hover:border-rose-400'
-                                  }`}
-                                >
-                                  {sub}:{displayVal}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* PART III: Inline decimal quick-input */}
-                {previewPaper.breakdown.part3Items.length > 0 && (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold text-slate-700">Phần III (Trả lời ngắn)</h4>
-                      <span className="text-[11px] text-slate-400">Sửa trực tiếp số học sinh tô</span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono tabular-nums">
-                      {previewPaper.breakdown.part3Items.map((it) => (
-                        <div
-                          key={it.question}
-                          className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
-                            it.isCorrect
-                              ? 'bg-emerald-50/60 border-emerald-200/80'
-                              : 'bg-rose-50/50 border-rose-200/80'
-                          }`}
-                        >
-                          <label
-                            htmlFor={`p3-input-${it.question}`}
-                            className="font-semibold text-slate-800 whitespace-nowrap"
-                          >
-                            C{it.question}
-                          </label>
-                          <input
-                            id={`p3-input-${it.question}`}
-                            data-testid={`p3-input-${it.question}`}
-                            type="text"
-                            inputMode="decimal"
-                            maxLength={6}
-                            value={draftPart3[it.question] ?? ''}
-                            onChange={(e) => {
-                              const cleaned = e.target.value.replace(/[^0-9,.-]/g, '').slice(0, 6);
-                              setDraftPart3((prev) => ({
-                                ...prev,
-                                [it.question]: cleaned,
-                              }));
-                              setSaveFeedback('');
-                            }}
-                            placeholder="Trống"
-                            className="w-24 min-h-[38px] px-2.5 py-1 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#0D5C63]"
-                          />
-                          <span className="text-[11px] text-slate-600 whitespace-nowrap">
-                            {it.isCorrect ? (
-                              <span className="text-emerald-700 font-semibold">+{it.points}đ</span>
-                            ) : (
-                              <span>ĐA: {it.correct || '—'}</span>
-                            )}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </form>
-
-            {/* Sticky Thumb-Zone Footer Action Bar */}
-            <div className="px-6 py-3.5 border-t border-slate-100 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <button
+        <ModalSheet
+          open
+          onClose={() => setSelectedPaperId(null)}
+          size="lg"
+          title="Chi tiết & Phúc khảo bài chấm"
+          subtitle={`Chấm lúc ${new Date(selectedPaper.scannedAt).toLocaleString('vi-VN')}`}
+          closeLabel="Đóng chi tiết bài chấm"
+          footer={
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button
                 type="button"
+                variant="secondary"
+                size="md"
                 onClick={() => void handleDownloadSingleSlip(selectedPaper)}
-                className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 rounded-xl transition whitespace-nowrap"
+                icon={<ImageDown className="w-4 h-4" aria-hidden="true" />}
               >
-                <ImageDown className="w-4 h-4" aria-hidden="true" />
-                <span>Tải ảnh (.png)</span>
-              </button>
+                Tải ảnh (.png)
+              </Button>
 
               <div className="flex items-center gap-2 ml-auto">
                 {hasQuickEditChanges && (
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="md"
                     data-testid="quick-edit-reset-btn"
                     onClick={() => resetDraftFromPaper(selectedPaper)}
-                    className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition whitespace-nowrap"
+                    icon={<RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />}
                   >
-                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Khôi phục</span>
-                  </button>
+                    Khôi phục
+                  </Button>
                 )}
 
-                <button
+                <Button
                   type="submit"
+                  variant="primary"
+                  size="md"
                   form="quick-edit-paper-form"
                   data-testid="quick-edit-save-btn"
                   disabled={!hasQuickEditChanges}
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-[#0D5C63] hover:bg-[#09474D] disabled:opacity-45 rounded-xl transition whitespace-nowrap"
+                  icon={<Check className="w-4 h-4" aria-hidden="true" />}
                 >
-                  <Check className="w-4 h-4" aria-hidden="true" />
-                  <span>Lưu thay đổi</span>
-                </button>
+                  Lưu thay đổi
+                </Button>
               </div>
             </div>
-          </div>
-        </div>
+          }
+        >
+          <form
+            id="quick-edit-paper-form"
+            onSubmit={handleSaveQuickEdit}
+            className="space-y-5"
+          >
+            {/* Quick Metadata Fields: SBD, Name, Exam Code, Part IV Essay */}
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="quick-edit-sbd" className="block text-xs font-medium text-ink-secondary">
+                    Số báo danh (SBD)
+                  </label>
+                  <input
+                    id="quick-edit-sbd"
+                    data-testid="quick-edit-sbd-input"
+                    type="text"
+                    inputMode="numeric"
+                    value={draftSbd}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraftSbd(val);
+                      setSaveFeedback('');
+                      const rosterHit = lookupRosterName(exam.roster, val);
+                      if (rosterHit && (!draftName.trim() || selectedPaper.studentNameSource === 'roster')) {
+                        setDraftName(rosterHit);
+                      }
+                    }}
+                    className="focus-ring mt-1 w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm font-mono bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+                  />
+                  {matchedDraftRosterName && matchedDraftRosterName !== draftName && (
+                    <button
+                      type="button"
+                      onClick={() => setDraftName(matchedDraftRosterName)}
+                      className="focus-ring mt-1 text-xs text-brand-text hover:underline rounded px-1"
+                    >
+                      Khớp danh sách lớp: {matchedDraftRosterName} (bấm để điền)
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="detail-student-name" className="block text-xs font-medium text-ink-secondary">
+                    Họ và tên học sinh
+                  </label>
+                  <input
+                    id="detail-student-name"
+                    data-testid="quick-edit-name-input"
+                    type="text"
+                    value={draftName}
+                    onChange={(e) => {
+                      setDraftName(e.target.value);
+                      setSaveFeedback('');
+                    }}
+                    placeholder="Nhập họ tên..."
+                    className="focus-ring mt-1 w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="quick-edit-code" className="block text-xs font-medium text-ink-secondary">
+                    Mã đề (đổi mã sẽ tự chấm lại điểm)
+                  </label>
+                  <div className="mt-1 flex items-center gap-2 flex-wrap">
+                    <input
+                      id="quick-edit-code"
+                      data-testid="quick-edit-code-input"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={draftExamCode}
+                      onChange={(e) => {
+                        setDraftExamCode(e.target.value.replace(/\D/g, '').slice(0, 4));
+                        setSaveFeedback('');
+                      }}
+                      className="focus-ring w-24 min-h-[42px] px-3 py-1.5 text-base sm:text-sm font-mono bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+                    />
+                    {exam.answerKeys.length > 0 && (
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {exam.answerKeys.slice(0, 5).map((k) => (
+                          <button
+                            key={k.code}
+                            type="button"
+                            onClick={() => {
+                              setDraftExamCode(k.code);
+                              setSaveFeedback('');
+                            }}
+                            className={`focus-ring min-h-[38px] px-2.5 py-1 text-xs font-mono rounded-lg border transition ${
+                              draftExamCode === k.code
+                                ? 'border-brand bg-brand text-white font-semibold'
+                                : 'border-border-subtle bg-surface text-ink-secondary hover:border-border-strong'
+                            }`}
+                          >
+                            {k.code}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="quick-edit-part4" className="block text-xs font-medium text-ink-secondary">
+                    Điểm tự luận (Phần IV){' '}
+                    {exam.config.includePart4Essay ? `(tối đa ${exam.config.part4MaxPoints}đ)` : '(tùy chọn)'}
+                  </label>
+                  <input
+                    id="quick-edit-part4"
+                    data-testid="quick-edit-part4-input"
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    max={exam.config.includePart4Essay ? exam.config.part4MaxPoints : 10}
+                    value={draftPart4}
+                    onChange={(e) => {
+                      setDraftPart4(e.target.value);
+                      setSaveFeedback('');
+                    }}
+                    className="focus-ring mt-1 w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm font-mono bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Live Score Preview Bar with Delta & Diff Summary */}
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                <div className="p-3 rounded-xl bg-brand-soft border border-brand/20">
+                  <div className="text-xs text-ink-secondary">Tổng điểm</div>
+                  <div
+                    data-testid="quick-edit-preview-total"
+                    className="mt-0.5 text-xl font-bold font-mono tabular-nums text-brand-text"
+                  >
+                    {previewPaper.breakdown.totalScore.toFixed(2)}
+                  </div>
+                  {Math.abs(scoreDelta) > 0.001 && (
+                    <div
+                      data-testid="quick-edit-score-delta"
+                      className={`text-[11px] font-mono tabular-nums font-semibold ${
+                        scoreDelta > 0
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : 'text-rose-700 dark:text-rose-300'
+                      }`}
+                    >
+                      {scoreDelta > 0 ? `+${scoreDelta.toFixed(2)}đ` : `${scoreDelta.toFixed(2)}đ`}
+                    </div>
+                  )}
+                </div>
+                <div className="p-3 rounded-xl bg-subtle">
+                  <div className="text-xs text-ink-muted">Phần I</div>
+                  <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-ink">
+                    {previewPaper.breakdown.part1Score.toFixed(2)}/{previewPaper.breakdown.part1Max.toFixed(2)}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-subtle">
+                  <div className="text-xs text-ink-muted">Phần II</div>
+                  <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-ink">
+                    {previewPaper.breakdown.part2Score.toFixed(2)}/{previewPaper.breakdown.part2Max.toFixed(2)}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-subtle">
+                  <div className="text-xs text-ink-muted">Phần III</div>
+                  <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-ink">
+                    {previewPaper.breakdown.part3Score.toFixed(2)}/{previewPaper.breakdown.part3Max.toFixed(2)}
+                  </div>
+                </div>
+              </div>
+
+              {modifiedQuestionCount > 0 && (
+                <p className="text-xs text-brand-text font-medium">
+                  Đang sửa nháp {modifiedQuestionCount} câu bài làm · Điểm cũ{' '}
+                  <span className="font-mono tabular-nums">
+                    {selectedPaper.breakdown.totalScore.toFixed(2)}đ
+                  </span>{' '}
+                  → mới{' '}
+                  <span className="font-mono tabular-nums font-semibold">
+                    {previewPaper.breakdown.totalScore.toFixed(2)}đ
+                  </span>
+                </p>
+              )}
+            </div>
+
+            {/* OMR Scan Warnings with 1-Tap Clear Toggle */}
+            {(selectedPaper.detected.warnings?.length ?? 0) > 0 && (
+              <div className="p-3.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-amber-950 dark:text-amber-200 inline-flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                    <span>Cảnh báo khi quét ({selectedPaper.detected.warnings.length})</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftClearWarnings((v) => !v);
+                      setSaveFeedback('');
+                    }}
+                    className={`focus-ring min-h-[32px] px-2.5 py-1 rounded-lg font-semibold transition whitespace-nowrap ${
+                      draftClearWarnings
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-surface border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 dark:hover:bg-amber-900/40'
+                    }`}
+                  >
+                    {draftClearWarnings ? 'Sẽ xóa cảnh báo khi lưu' : 'Đánh dấu đã kiểm tra'}
+                  </button>
+                </div>
+                {!draftClearWarnings && (
+                  <ul className="list-disc pl-4 space-y-0.5 text-amber-900/90 dark:text-amber-200/90">
+                    {selectedPaper.detected.warnings.slice(0, 4).map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                    {selectedPaper.detected.warnings.length > 4 && (
+                      <li>và {selectedPaper.detected.warnings.length - 4} cảnh báo khác...</li>
+                    )}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {saveFeedback && (
+              <p role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                {saveFeedback}
+              </p>
+            )}
+
+            {thumbLoading && !selectedPaper.thumbnailDataUrl && !loadedDetailThumbUrl ? (
+              <SkeletonBlock className="h-44 rounded-xl" />
+            ) : (selectedPaper.thumbnailDataUrl || loadedDetailThumbUrl) ? (
+              <div className="rounded-xl overflow-hidden border border-border-subtle">
+                <img
+                  src={selectedPaper.thumbnailDataUrl || loadedDetailThumbUrl || ''}
+                  alt={`Ảnh phiếu đã chấm của SBD ${selectedPaper.sbd}`}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-auto block"
+                />
+              </div>
+            ) : null}
+
+            {/* Interactive Per-Question Override Section (Part I, II, III) */}
+            <div className="space-y-5 text-xs pt-3 border-t border-border-subtle">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-ink">
+                    Sửa trực tiếp từng câu bài làm (Phúc khảo)
+                  </h3>
+                  <p className="text-xs text-ink-muted mt-0.5">
+                    Chạm vào câu bị tô mờ hoặc máy đọc nhầm để đổi đáp án và tự chấm lại ngay.
+                  </p>
+                </div>
+              </div>
+
+              {/* PART I */}
+              {previewPaper.breakdown.part1Items.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold text-ink-secondary">
+                      Phần I ({previewPaper.breakdown.part1CorrectCount}/{previewPaper.breakdown.part1Items.length} đúng)
+                    </h4>
+                    <span className="text-[11px] text-ink-muted">Chạm ô câu để chọn A/B/C/D</span>
+                  </div>
+
+                  {activeP1Question !== null && (() => {
+                    const activeItem = previewPaper.breakdown.part1Items.find(
+                      (it) => it.question === activeP1Question
+                    );
+                    if (!activeItem) return null;
+                    return (
+                      <div
+                        data-testid="part1-inline-chooser"
+                        className="p-3.5 rounded-xl bg-subtle border border-brand/35 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-ink font-mono tabular-nums">
+                            Câu {activeItem.question} · Đáp án chuẩn:{' '}
+                            <span className="text-brand-text">{activeItem.correct ?? 'Chưa có'}</span>
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {activeItem.question < previewPaper.breakdown.part1Items.length && (
+                              <button
+                                type="button"
+                                onClick={() => setActiveP1Question(activeItem.question + 1)}
+                                className="focus-ring text-xs font-semibold text-brand-text hover:underline rounded px-1"
+                              >
+                                Câu tiếp →
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setActiveP1Question(null)}
+                              className="focus-ring text-xs text-ink-muted hover:text-ink rounded px-1"
+                            >
+                              Đóng
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-5 gap-1.5">
+                          {P1_CHOICES.map((ch) => {
+                            const isPicked = activeItem.selected === ch;
+                            return (
+                              <button
+                                key={ch}
+                                type="button"
+                                data-testid={`p1-pick-${activeItem.question}-${ch}`}
+                                onClick={() => {
+                                  setDraftPart1((prev) => ({
+                                    ...prev,
+                                    [activeItem.question]: ch,
+                                  }));
+                                  setSaveFeedback('');
+                                }}
+                                className={`focus-ring min-h-[44px] rounded-xl font-mono text-sm font-bold border transition ${
+                                  isPicked
+                                    ? 'border-brand bg-brand text-white'
+                                    : 'border-border-subtle bg-surface text-ink hover:border-brand'
+                                }`}
+                              >
+                                {ch}
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            data-testid={`p1-pick-${activeItem.question}-blank`}
+                            onClick={() => {
+                              setDraftPart1((prev) => ({
+                                ...prev,
+                                [activeItem.question]: null,
+                              }));
+                              setSaveFeedback('');
+                            }}
+                            className={`focus-ring min-h-[44px] rounded-xl text-xs font-semibold border transition ${
+                              activeItem.selected === null
+                                ? 'border-ink bg-ink text-canvas'
+                                : 'border-border-subtle bg-surface text-ink-secondary hover:border-border-strong'
+                            }`}
+                          >
+                            Trống
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 font-mono tabular-nums">
+                    {previewPaper.breakdown.part1Items.map((it) => {
+                      const isSelected = activeP1Question === it.question;
+                      const origVal = selectedPaper.detected.part1?.[it.question] ?? null;
+                      const isModified = origVal !== it.selected;
+                      return (
+                        <button
+                          key={it.question}
+                          type="button"
+                          data-testid={`p1-cell-${it.question}`}
+                          onClick={() =>
+                            setActiveP1Question((cur) => (cur === it.question ? null : it.question))
+                          }
+                          className={`focus-ring min-h-[44px] px-2.5 py-2 rounded-xl border flex items-center justify-between transition text-left ${
+                            isSelected
+                              ? 'ring-2 ring-brand border-brand bg-surface text-ink'
+                              : it.isCorrect
+                                ? 'bg-emerald-50/75 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-950 dark:text-emerald-200 hover:border-emerald-400'
+                                : 'bg-rose-50/75 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/70 text-rose-950 dark:text-rose-200 hover:border-rose-400'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {it.question}. <strong>{it.selected ?? '—'}</strong>
+                            {isModified ? '*' : ''}
+                          </span>
+                          {it.isCorrect ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* PART II */}
+              {previewPaper.breakdown.part2Items.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold text-ink-secondary">Phần II (Đúng / Sai)</h4>
+                    <span className="text-[11px] text-ink-muted">Chạm từng ý để đổi Đ / S / Trống</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono tabular-nums">
+                    {previewPaper.breakdown.part2Items.map((it) => (
+                      <div
+                        key={it.question}
+                        className="p-3 rounded-xl border border-border-subtle bg-surface space-y-2"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-ink">Câu {it.question}</span>
+                          <span className="font-semibold text-brand-text">
+                            +{it.points.toFixed(2)}đ ({it.correctSubCount}/4)
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {P2_SUBS.map((sub) => {
+                            const subRes = it.subResults[sub];
+                            const displayVal = subRes.selected === 'D' ? 'Đ' : subRes.selected === 'S' ? 'S' : '—';
+                            return (
+                              <button
+                                key={sub}
+                                type="button"
+                                data-testid={`p2-cell-${it.question}-${sub}`}
+                                onClick={() => {
+                                  const nextChoice = cyclePart2Choice(subRes.selected);
+                                  setDraftPart2((prev) => ({
+                                    ...prev,
+                                    [it.question]: {
+                                      ...(prev[it.question] ?? {}),
+                                      [sub]: nextChoice,
+                                    },
+                                  }));
+                                  setSaveFeedback('');
+                                }}
+                                className={`focus-ring min-h-[42px] rounded-lg border text-xs font-semibold transition ${
+                                  subRes.isCorrect
+                                    ? 'bg-emerald-50/80 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200 hover:border-emerald-400'
+                                    : 'bg-rose-50/75 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/70 text-rose-900 dark:text-rose-200 hover:border-rose-400'
+                                }`}
+                              >
+                                {sub}:{displayVal}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* PART III */}
+              {previewPaper.breakdown.part3Items.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold text-ink-secondary">Phần III (Trả lời ngắn)</h4>
+                    <span className="text-[11px] text-ink-muted">Sửa trực tiếp số học sinh tô</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono tabular-nums">
+                    {previewPaper.breakdown.part3Items.map((it) => (
+                      <div
+                        key={it.question}
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                          it.isCorrect
+                            ? 'bg-emerald-50/65 dark:bg-emerald-950/45 border-emerald-200/80 dark:border-emerald-800/70'
+                            : 'bg-rose-50/55 dark:bg-rose-950/45 border-rose-200/80 dark:border-rose-800/70'
+                        }`}
+                      >
+                        <label
+                          htmlFor={`p3-input-${it.question}`}
+                          className="font-semibold text-ink whitespace-nowrap"
+                        >
+                          C{it.question}
+                        </label>
+                        <input
+                          id={`p3-input-${it.question}`}
+                          data-testid={`p3-input-${it.question}`}
+                          type="text"
+                          inputMode="decimal"
+                          maxLength={6}
+                          value={draftPart3[it.question] ?? ''}
+                          onChange={(e) => {
+                            const cleaned = e.target.value.replace(/[^0-9,.-]/g, '').slice(0, 6);
+                            setDraftPart3((prev) => ({
+                              ...prev,
+                              [it.question]: cleaned,
+                            }));
+                            setSaveFeedback('');
+                          }}
+                          placeholder="Trống"
+                          className="focus-ring w-24 min-h-[38px] px-2.5 py-1 text-base sm:text-sm font-mono bg-surface text-ink border border-border-subtle rounded-lg focus:border-brand"
+                        />
+                        <span className="text-[11px] text-ink-secondary whitespace-nowrap">
+                          {it.isCorrect ? (
+                            <span className="text-emerald-700 dark:text-emerald-300 font-semibold">+{it.points}đ</span>
+                          ) : (
+                            <span>ĐA: {it.correct || '—'}</span>
+                          )}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </form>
+        </ModalSheet>
       )}
 
       {/* Clean A4 Printable Exam Results Table */}
@@ -1680,6 +1966,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               <th>Phần I</th>
               <th>Phần II</th>
               <th>Phần III</th>
+              {exam.config.includePart4Essay && <th>Tự luận (P.IV)</th>}
               <th>Tổng điểm</th>
             </tr>
           </thead>
@@ -1693,6 +1980,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 <td>{p.breakdown.part1Score.toFixed(2)}</td>
                 <td>{p.breakdown.part2Score.toFixed(2)}</td>
                 <td>{p.breakdown.part3Score.toFixed(2)}</td>
+                {exam.config.includePart4Essay && (
+                  <td>{(p.part4Score ?? 0).toFixed(2)}</td>
+                )}
                 <td>
                   <strong>{p.breakdown.totalScore.toFixed(2)}</strong>
                 </td>
@@ -1701,6 +1991,29 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeletePaper)}
+        title="Xóa bài chấm?"
+        description={
+          pendingDeletePaper
+            ? `Bài thi SBD ${pendingDeletePaper.sbd}${
+                pendingDeletePaper.studentName ? ` (${pendingDeletePaper.studentName})` : ''
+              } · ${pendingDeletePaper.breakdown.totalScore.toFixed(2)} điểm sẽ bị xóa khỏi kỳ thi này.`
+            : ''
+        }
+        confirmLabel="Xóa bài chấm"
+        onCancel={() => setPendingDeletePaper(null)}
+        onConfirm={() => {
+          if (pendingDeletePaper) {
+            onDeletePaper(pendingDeletePaper.id);
+            if (selectedPaperId === pendingDeletePaper.id) {
+              setSelectedPaperId(null);
+            }
+          }
+          setPendingDeletePaper(null);
+        }}
+      />
     </div>
   );
 };

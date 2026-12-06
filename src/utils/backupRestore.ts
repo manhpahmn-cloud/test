@@ -1,5 +1,7 @@
 import type { Exam, SheetTemplate } from '../types/exam';
 
+export type BackupRestoreMode = 'merge' | 'replace';
+
 export interface WorkspaceBackupPayload {
   schemaVersion: 2;
   exportedAt: string;
@@ -23,6 +25,93 @@ export function buildWorkspaceBackupPayload(
 
 function isSafeId(val: unknown): val is string {
   return typeof val === 'string' && val.trim().length > 0 && val.length <= 128;
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeRoster(raw: unknown): Record<string, string> | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const clean: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (count >= 500) break;
+    const key = k.trim().slice(0, 32);
+    if (!key || FORBIDDEN_RECORD_KEYS.has(key) || typeof v !== 'string') continue;
+    clean[key] = v.trim().slice(0, 160);
+    count += 1;
+  }
+  return count > 0 ? clean : undefined;
+}
+
+function sanitizeAnswerKeys(rawList: unknown[]): Exam['answerKeys'] {
+  const clean: Exam['answerKeys'] = [];
+  for (const item of rawList.slice(0, 50)) {
+    if (!isPlainObject(item) || typeof item.code !== 'string') continue;
+    const code = item.code.trim().slice(0, 32);
+    if (!code) continue;
+    clean.push({
+      code,
+      part1: isPlainObject(item.part1)
+        ? (item.part1 as Exam['answerKeys'][number]['part1'])
+        : {},
+      part2: isPlainObject(item.part2)
+        ? (item.part2 as Exam['answerKeys'][number]['part2'])
+        : {},
+      part3: isPlainObject(item.part3)
+        ? (item.part3 as Exam['answerKeys'][number]['part3'])
+        : {},
+    });
+  }
+  return clean;
+}
+
+function sanitizePapers(rawList: unknown[], examId: string): Exam['papers'] {
+  const clean: Exam['papers'] = [];
+  for (const item of rawList.slice(0, 1000)) {
+    if (!isPlainObject(item) || !isSafeId(item.id)) continue;
+    if (!isPlainObject(item.detected) || !isPlainObject(item.breakdown)) continue;
+    const rawPart4 = Number(item.part4Score);
+    const part4Score = Number.isFinite(rawPart4) ? Math.max(0, Math.min(10, rawPart4)) : 0;
+    const source =
+      item.studentNameSource === 'roster' ||
+      item.studentNameSource === 'ai' ||
+      item.studentNameSource === 'manual' ||
+      item.studentNameSource === 'none'
+        ? item.studentNameSource
+        : 'none';
+
+    clean.push({
+      id: item.id.trim().replace(/[^a-zA-Z0-9_\-]/g, '_'),
+      examId,
+      sbd: typeof item.sbd === 'string' ? item.sbd.slice(0, 32) : '',
+      studentName:
+        typeof item.studentName === 'string' && item.studentName.trim()
+          ? item.studentName.trim().slice(0, 160)
+          : undefined,
+      studentNameSource: source,
+      examCode: typeof item.examCode === 'string' ? item.examCode.slice(0, 32) : '',
+      templateIdUsed:
+        typeof item.templateIdUsed === 'string' && /^[a-zA-Z0-9_\-]+$/.test(item.templateIdUsed)
+          ? item.templateIdUsed
+          : undefined,
+      scannedAt:
+        typeof item.scannedAt === 'string' && item.scannedAt.trim()
+          ? item.scannedAt.slice(0, 64)
+          : new Date().toISOString(),
+      part4Score,
+      detected: item.detected as unknown as Exam['papers'][number]['detected'],
+      breakdown: item.breakdown as unknown as Exam['papers'][number]['breakdown'],
+      thumbnailDataUrl:
+        typeof item.thumbnailDataUrl === 'string' && item.thumbnailDataUrl.startsWith('data:image/')
+          ? item.thumbnailDataUrl
+          : undefined,
+    });
+  }
+  return clean;
 }
 
 /**
@@ -62,8 +151,9 @@ export function validateWorkspaceBackupPayload(
     }
 
     const cfg = ex.config as Record<string, unknown>;
+    const normalizedExamId = ex.id.trim().replace(/[^a-zA-Z0-9_\-]/g, '_');
     cleanExams.push({
-      id: ex.id.trim().replace(/[^a-zA-Z0-9_\-]/g, '_'),
+      id: normalizedExamId,
       name: ex.name.trim().slice(0, 200),
       subject: typeof ex.subject === 'string' && ex.subject.trim() ? ex.subject.trim().slice(0, 120) : 'Tổng hợp',
       date:
@@ -85,12 +175,9 @@ export function validateWorkspaceBackupPayload(
         includePart4Essay: Boolean(cfg.includePart4Essay),
         part4MaxPoints: Math.max(0, Math.min(10, Number(cfg.part4MaxPoints) || 0)),
       },
-      answerKeys: (ex.answerKeys as Exam['answerKeys']).slice(0, 50),
-      papers: (ex.papers as Exam['papers']).slice(0, 1000),
-      roster:
-        ex.roster && typeof ex.roster === 'object' && !Array.isArray(ex.roster)
-          ? (ex.roster as Record<string, string>)
-          : undefined,
+      answerKeys: sanitizeAnswerKeys(ex.answerKeys),
+      papers: sanitizePapers(ex.papers, normalizedExamId),
+      roster: sanitizeRoster(ex.roster),
     });
   }
 

@@ -53,7 +53,7 @@ export interface BatchSummary {
   codeStats: BatchCodeStat[];
 }
 
-export type BatchDuplicatePolicy = 'overwrite' | 'keepBoth';
+export type BatchDuplicatePolicy = 'overwrite' | 'keepBoth' | 'skip';
 
 /**
  * Classifies a graded batch item's review status based on alignment, answer key match, and warnings.
@@ -166,6 +166,7 @@ export function summarizeBatchResults(items: BatchItem[], answerKeys: AnswerKey[
 /**
  * Merges a batch of newly graded papers into an exam's existing paper list atomically.
  * - 'overwrite': replaces any existing paper sharing the same valid SBD (and keeps last if duplicate within batch).
+ * - 'skip': skips incoming papers whose valid SBD already exists in `existingPapers` (and keeps first within batch).
  * - 'keepBoth': appends all batch papers as distinct entries.
  */
 export function mergeBatchIntoPapers(
@@ -179,7 +180,30 @@ export function mergeBatchIntoPapers(
     return [...batchPapers, ...existingPapers];
   }
 
-  // Deduplicate within the incoming batch (later entries win for identical clean SBD)
+  if (policy === 'skip') {
+    const existingSbdSet = new Set<string>();
+    for (const p of existingPapers) {
+      const cleanSbd = p.sbd.trim();
+      if (cleanSbd && !cleanSbd.includes('?')) {
+        existingSbdSet.add(cleanSbd);
+      }
+    }
+
+    const acceptedIncoming: GradedPaper[] = [];
+    for (const paper of batchPapers) {
+      const cleanSbd = paper.sbd.trim();
+      if (!cleanSbd || cleanSbd.includes('?')) {
+        acceptedIncoming.push(paper);
+      } else if (!existingSbdSet.has(cleanSbd)) {
+        existingSbdSet.add(cleanSbd);
+        acceptedIncoming.push(paper);
+      }
+    }
+
+    return [...acceptedIncoming, ...existingPapers];
+  }
+
+  // 'overwrite': Deduplicate within the incoming batch (later entries win for identical clean SBD)
   const incomingBySbd = new Map<string, GradedPaper>();
   const incomingNoSbd: GradedPaper[] = [];
 

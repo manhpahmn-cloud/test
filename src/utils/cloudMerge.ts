@@ -7,34 +7,53 @@ export function sanitizeId(raw: string): string {
 
 /**
  * Pure bidirectional merge between local workspace exams and cloud Firestore exams.
- * Preserves IndexedDB thumbnails (`vaultThumbs`) and prevents stale cloud documents
- * from overwriting local exams/papers that are still marked dirty (`dirtyExamIds`).
+ * Preserves IndexedDB thumbnails (`vaultThumbs`), prevents stale cloud documents
+ * from overwriting local exams/papers that are still marked dirty (`dirtyExamIds`),
+ * and filters out locally-deleted tombstones (`deletedExamIds` / `deletedPaperIds`).
  */
 export function mergeExamsLocalAndCloud(
   localExams: Exam[],
   cloudExams: Exam[],
   vaultThumbs: Record<string, string>,
-  dirtyExamIds?: ReadonlySet<string>
+  dirtyExamIds?: ReadonlySet<string>,
+  deletedExamIds?: ReadonlySet<string>,
+  deletedPaperIds?: ReadonlySet<string>
 ): Exam[] {
   const byNormId = new Map<string, Exam>();
   for (const ex of localExams) {
-    byNormId.set(sanitizeId(ex.id), ex);
+    const normId = sanitizeId(ex.id);
+    if (deletedExamIds?.has(normId) || deletedExamIds?.has(ex.id)) continue;
+    byNormId.set(normId, {
+      ...ex,
+      papers: deletedPaperIds
+        ? ex.papers.filter((p) => !deletedPaperIds.has(sanitizeId(p.id)) && !deletedPaperIds.has(p.id))
+        : ex.papers,
+    });
   }
 
   for (const cex of cloudExams) {
     const normId = sanitizeId(cex.id);
+    if (deletedExamIds?.has(normId) || deletedExamIds?.has(cex.id)) {
+      continue;
+    }
+
     const existingLocal = byNormId.get(normId);
     const isDirty = Boolean(dirtyExamIds?.has(normId) || dirtyExamIds?.has(cex.id));
 
     const paperMap = new Map<string, GradedPaper>();
     if (existingLocal) {
       for (const lp of existingLocal.papers) {
-        paperMap.set(sanitizeId(lp.id), lp);
+        const lpNorm = sanitizeId(lp.id);
+        if (deletedPaperIds?.has(lpNorm) || deletedPaperIds?.has(lp.id)) continue;
+        paperMap.set(lpNorm, lp);
       }
     }
 
     for (const cp of cex.papers) {
       const pNormId = sanitizeId(cp.id);
+      if (deletedPaperIds?.has(pNormId) || deletedPaperIds?.has(cp.id)) {
+        continue;
+      }
       const localPaper = paperMap.get(pNormId);
       const localThumb =
         vaultThumbs[cp.id] ??

@@ -1,5 +1,5 @@
-import JSZip from 'jszip';
 import type { Exam, GradedPaper, Part2SubKey } from '../types/exam';
+import { loadPaperThumbnailFromVault, releaseCanvas } from './mediaVault';
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -44,7 +44,8 @@ export async function renderGradedScoreSlipCanvas(
   paper: GradedPaper,
   exam: Exam
 ): Promise<HTMLCanvasElement> {
-  const thumbImg = paper.thumbnailDataUrl ? await loadImage(paper.thumbnailDataUrl) : null;
+  const rawThumb = paper.thumbnailDataUrl || (await loadPaperThumbnailFromVault(paper.id));
+  const thumbImg = rawThumb ? await loadImage(rawThumb) : null;
   const hasPhoto = Boolean(thumbImg && thumbImg.naturalWidth > 40);
 
   const W = hasPhoto ? 1420 : 1040;
@@ -331,21 +332,31 @@ function buildSlipFilename(paper: GradedPaper): string {
 
 export async function downloadSingleScoreSlipPng(paper: GradedPaper, exam: Exam): Promise<string> {
   const canvas = await renderGradedScoreSlipCanvas(paper, exam);
-  const filename = buildSlipFilename(paper);
-  const dataUrl = canvas.toDataURL('image/png');
-  const a = document.createElement('a');
-  a.href = dataUrl;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  return filename;
+  try {
+    const filename = buildSlipFilename(paper);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) {
+      throw new Error('Không thể tạo ảnh phiếu báo điểm PNG.');
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    return filename;
+  } finally {
+    releaseCanvas(canvas);
+  }
 }
 
 export async function downloadAllScoreSlipsZip(
   exam: Exam,
   onProgress?: (done: number, total: number) => void
 ): Promise<string> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const folder = zip.folder('Phieu_Tra_Bai') ?? zip;
   const usedNames = new Set<string>();
@@ -353,17 +364,24 @@ export async function downloadAllScoreSlipsZip(
   for (let i = 0; i < exam.papers.length; i++) {
     const paper = exam.papers[i];
     const canvas = await renderGradedScoreSlipCanvas(paper, exam);
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-    if (blob) {
-      let name = buildSlipFilename(paper);
-      let suffix = 2;
-      while (usedNames.has(name)) {
-        name = name.replace(/\.png$/, `_${suffix++}.png`);
+    try {
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (blob) {
+        let name = buildSlipFilename(paper);
+        let suffix = 2;
+        while (usedNames.has(name)) {
+          name = name.replace(/\.png$/, `_${suffix++}.png`);
+        }
+        usedNames.add(name);
+        folder.file(name, blob);
       }
-      usedNames.add(name);
-      folder.file(name, blob);
+    } finally {
+      releaseCanvas(canvas);
     }
     onProgress?.(i + 1, exam.papers.length);
+    if (i < exam.papers.length - 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
   }
 
   const zipBlob = await zip.generateAsync({ type: 'blob' });
@@ -380,6 +398,6 @@ export async function downloadAllScoreSlipsZip(
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
   return filename;
 }
