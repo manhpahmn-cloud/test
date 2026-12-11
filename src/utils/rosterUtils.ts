@@ -6,9 +6,10 @@ import type {
   Part1Choice,
   Part2Choice,
   Part2SubKey,
+  SavedClassRoster,
   StudentNameSource,
 } from '../types/exam';
-import { gradeSheet, splitPart3ToColumns } from '../omr/scoring';
+import { computeExamStats, gradeSheet, splitPart3ToColumns } from '../omr/scoring';
 
 /**
  * Normalizes a Vietnamese exam registration number (SBD) while preserving leading zeros.
@@ -495,5 +496,128 @@ export function buildUpdatedPaperWithRegrade(
     detected: nextDetected,
     breakdown: nextBreakdown,
   };
+}
+
+export interface ClassComparisonRow {
+  classId: string;
+  className: string;
+  totalStudents: number;
+  gradedCount: number;
+  averageScore: number;
+  passRate: number;
+  highestScore: number;
+  lowestScore: number;
+  distribution: [number, number, number, number, number];
+}
+
+/**
+ * Merges multiple SavedClassRoster entries into a single SBD -> student name map.
+ */
+export function mergeSavedClassRosters(
+  classes: readonly SavedClassRoster[]
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  for (const cls of classes) {
+    for (const [rawSbd, rawName] of Object.entries(cls.students ?? {})) {
+      const cleanSbd = normalizeSbd(rawSbd);
+      const cleanName = typeof rawName === 'string' ? rawName.trim() : '';
+      if (cleanSbd && cleanName) {
+        merged[cleanSbd] = cleanName;
+      }
+    }
+  }
+  return merged;
+}
+
+/**
+ * Computes per-class average score, pass rate, and 5-bucket score distribution
+ * for graded papers matched against a set of SavedClassRoster entries.
+ */
+export function computeMultiClassComparison(
+  papers: readonly GradedPaper[],
+  classes: readonly SavedClassRoster[]
+): ClassComparisonRow[] {
+  if (classes.length === 0) return [];
+
+  // Map canonical SBD -> matching class index (first match wins if duplicate across classes)
+  const sbdToClassIndex = new Map<string, number>();
+  const classPapers: GradedPaper[][] = classes.map(() => []);
+
+  classes.forEach((cls, idx) => {
+    for (const rawSbd of Object.keys(cls.students ?? {})) {
+      const key = canonicalSbdKey(rawSbd);
+      if (key && !sbdToClassIndex.has(key)) {
+        sbdToClassIndex.set(key, idx);
+      }
+    }
+  });
+
+  const unmatched: GradedPaper[] = [];
+  for (const p of papers) {
+    const key = canonicalSbdKey(p.sbd);
+    const idx = key ? sbdToClassIndex.get(key) : undefined;
+    if (idx !== undefined) {
+      classPapers[idx].push(p);
+    } else {
+      unmatched.push(p);
+    }
+  }
+
+  const rows: ClassComparisonRow[] = classes.map((cls, idx) => {
+    const subset = classPapers[idx];
+    const stats = computeExamStats(subset);
+    return {
+      classId: cls.id,
+      className: cls.name,
+      totalStudents: Object.keys(cls.students ?? {}).length,
+      gradedCount: subset.length,
+      averageScore: stats.average,
+      passRate: stats.passRate,
+      highestScore: stats.highest,
+      lowestScore: stats.lowest,
+      distribution: stats.distribution as [number, number, number, number, number],
+    };
+  });
+
+  const matchedAny = rows.some((r) => r.gradedCount > 0);
+  if (matchedAny && unmatched.length > 0) {
+    const stats = computeExamStats(unmatched);
+    rows.push({
+      classId: '__unassigned__',
+      className: 'Chưa xếp lớp',
+      totalStudents: unmatched.length,
+      gradedCount: unmatched.length,
+      averageScore: stats.average,
+      passRate: stats.passRate,
+      highestScore: stats.highest,
+      lowestScore: stats.lowest,
+      distribution: stats.distribution as [number, number, number, number, number],
+    });
+  }
+
+  return rows;
+}
+
+/**
+ * Compares graded exams (e.g., separate exam entries per class sharing the same subject/test).
+ */
+export function computeCrossExamComparison(exams: readonly Exam[]): ClassComparisonRow[] {
+  return exams
+    .filter((ex) => ex.papers.length > 0)
+    .map((ex) => {
+      const stats = computeExamStats(ex.papers);
+      const rosterCount = ex.roster ? Object.keys(ex.roster).length : 0;
+      return {
+        classId: ex.id,
+        className: ex.name,
+        totalStudents: rosterCount,
+        gradedCount: ex.papers.length,
+        averageScore: stats.average,
+        passRate: stats.passRate,
+        highestScore: stats.highest,
+        lowestScore: stats.lowest,
+        distribution: stats.distribution as [number, number, number, number, number],
+      };
+    });
 }
 

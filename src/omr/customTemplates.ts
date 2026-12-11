@@ -43,6 +43,7 @@ import {
   warpAndScanSheetRgba,
 } from './detector';
 import { joinPart3Columns } from './scoring';
+import { calibrateSheetSensitivity } from './calibration';
 
 export function buildDetectFiducialOptions(
   preferredTemplateId: string | undefined,
@@ -2488,7 +2489,8 @@ export function scanWarpedCustomTemplate(
   innerH: number,
   template: SheetTemplate,
   config: ExamConfig,
-  sensitivity = 0.24
+  sensitivity = 0.24,
+  autoCalibrate = false
 ): { detected: DetectedSheetData; alignmentSignal: number } {
   const geom = template.geometry;
   const warnings: string[] = [];
@@ -2503,8 +2505,8 @@ export function scanWarpedCustomTemplate(
     return res.fillScore;
   };
 
-  // 1. SBD (with column baseline subtraction for forms that print 0..9 digits inside bubbles)
-  const sbdDigits: (string | null)[] = [];
+  // Pass 1: Sample all regions so optional auto-threshold calibration inspects the full sheet distribution
+  const sbdGroups: number[][] = [];
   if (geom.sbdRegion) {
     const r = geom.sbdRegion;
     const cols = getGridColsU(r.u0, r.u1, r.columns, r.colCoordsU);
@@ -2513,23 +2515,11 @@ export function scanWarpedCustomTemplate(
       const rawScores = rows.map((rv) => sample(cols[c], rv, r.radiusU, r.radiusV));
       const sorted = [...rawScores].sort((a, b) => a - b);
       const baseline = sorted[Math.floor(sorted.length * 0.4)] ?? 0;
-      const adjusted = rawScores.map((s) => Math.max(0, s - baseline * 0.85));
-      const picked = pickFromScores(adjusted, sensitivity);
-      confidences.push(picked.confidence);
-      if (picked.multi || picked.index === null) {
-        sbdDigits.push(null);
-      } else {
-        sbdDigits.push(String(picked.index));
-      }
+      sbdGroups.push(rawScores.map((s) => Math.max(0, s - baseline * 0.85)));
     }
   }
-  const sbd = sbdDigits.length > 0 ? sbdDigits.map((d) => d ?? '?').join('') : '';
-  if (sbd.includes('?')) {
-    warnings.push(`Số báo danh đọc chưa đủ chữ số (${sbd}).`);
-  }
 
-  // 2. Exam Code (with column baseline subtraction for printed digit watermarks)
-  const examCodeDigits: (string | null)[] = [];
+  const examCodeGroups: number[][] = [];
   if (geom.examCodeRegion) {
     const r = geom.examCodeRegion;
     const cols = getGridColsU(r.u0, r.u1, r.columns, r.colCoordsU);
@@ -2538,14 +2528,101 @@ export function scanWarpedCustomTemplate(
       const rawScores = rows.map((rv) => sample(cols[c], rv, r.radiusU, r.radiusV));
       const sorted = [...rawScores].sort((a, b) => a - b);
       const baseline = sorted[Math.floor(sorted.length * 0.4)] ?? 0;
-      const adjusted = rawScores.map((s) => Math.max(0, s - baseline * 0.85));
-      const picked = pickFromScores(adjusted, sensitivity);
-      confidences.push(picked.confidence);
-      if (picked.multi || picked.index === null) {
-        examCodeDigits.push(null);
-      } else {
-        examCodeDigits.push(String(picked.index));
+      examCodeGroups.push(rawScores.map((s) => Math.max(0, s - baseline * 0.85)));
+    }
+  }
+
+  const p1Entries: Array<{ qNum: number; scores: number[] }> = [];
+  for (const blk of geom.part1Blocks) {
+    const cols = getGridColsU(blk.u0, blk.u1, Math.max(2, Math.min(4, blk.optionsCount)), blk.colCoordsU);
+    const rows = getGridRowsV(blk.v0, blk.v1, blk.questionCount, blk.rowCoordsV);
+    for (let qi = 0; qi < rows.length; qi++) {
+      const qNum = blk.startQuestion + qi;
+      if (qNum > config.part1Count) continue;
+      p1Entries.push({
+        qNum,
+        scores: cols.map((cu) => sample(cu, rows[qi], blk.radiusU, blk.radiusV)),
+      });
+    }
+  }
+
+  const p2Entries: Array<{ qNum: number; subs: number[][] }> = [];
+  for (const blk of geom.part2Blocks ?? []) {
+    const cols = getGridColsU(blk.u0, blk.u1, blk.questionCount * 2, blk.colCoordsU);
+    const subCount = Math.min(4, Math.max(1, blk.subItems));
+    const rows = getGridRowsV(blk.v0, blk.v1, subCount, blk.rowCoordsV);
+    for (let qi = 0; qi < blk.questionCount; qi++) {
+      const qNum = blk.startQuestion + qi;
+      if (qNum > config.part2Count) continue;
+      const subs: number[][] = [];
+      for (let si = 0; si < rows.length; si++) {
+        subs.push([
+          sample(cols[qi * 2], rows[si], blk.radiusU, blk.radiusV),
+          sample(cols[qi * 2 + 1], rows[si], blk.radiusU, blk.radiusV),
+        ]);
       }
+      p2Entries.push({ qNum, subs });
+    }
+  }
+
+  const p3Entries: Array<{ qNum: number; cols: Array<{ allowed: number[]; scores: number[] }> }> = [];
+  for (const blk of geom.part3Blocks ?? []) {
+    const cols = getGridColsU(blk.u0, blk.u1, blk.questionCount * blk.columnsPerQuestion, blk.colCoordsU);
+    const rows = getGridRowsV(blk.v0, blk.v1, 12, blk.rowCoordsV);
+    for (let qi = 0; qi < blk.questionCount; qi++) {
+      const qNum = blk.startQuestion + qi;
+      if (qNum > config.part3Count) continue;
+      const qCols: Array<{ allowed: number[]; scores: number[] }> = [];
+      for (let ci = 0; ci < blk.columnsPerQuestion; ci++) {
+        const allowed = getPart3AllowedRowIndices(ci);
+        const scores = allowed.map((ri) =>
+          sample(cols[qi * blk.columnsPerQuestion + ci], rows[ri], blk.radiusU, blk.radiusV)
+        );
+        qCols.push({ allowed, scores });
+      }
+      p3Entries.push({ qNum, cols: qCols });
+    }
+  }
+
+  const calibration = autoCalibrate
+    ? calibrateSheetSensitivity(
+        [
+          ...sbdGroups,
+          ...examCodeGroups,
+          ...p1Entries.map((e) => e.scores),
+          ...p2Entries.flatMap((e) => e.subs),
+          ...p3Entries.flatMap((e) => e.cols.map((c) => c.scores)),
+        ],
+        sensitivity
+      )
+    : null;
+  const effectiveSens = calibration ? calibration.effectiveSensitivity : sensitivity;
+
+  // 1. SBD
+  const sbdDigits: (string | null)[] = [];
+  for (const adjusted of sbdGroups) {
+    const picked = pickFromScores(adjusted, effectiveSens);
+    confidences.push(picked.confidence);
+    if (picked.multi || picked.index === null) {
+      sbdDigits.push(null);
+    } else {
+      sbdDigits.push(String(picked.index));
+    }
+  }
+  const sbd = sbdDigits.length > 0 ? sbdDigits.map((d) => d ?? '?').join('') : '';
+  if (sbd.includes('?')) {
+    warnings.push(`Số báo danh đọc chưa đủ chữ số (${sbd}).`);
+  }
+
+  // 2. Exam Code
+  const examCodeDigits: (string | null)[] = [];
+  for (const adjusted of examCodeGroups) {
+    const picked = pickFromScores(adjusted, effectiveSens);
+    confidences.push(picked.confidence);
+    if (picked.multi || picked.index === null) {
+      examCodeDigits.push(null);
+    } else {
+      examCodeDigits.push(String(picked.index));
     }
   }
   const rawExamCode = examCodeDigits.map((d) => d ?? '?').join('');
@@ -2558,88 +2635,63 @@ export function scanWarpedCustomTemplate(
   // 3. Part I
   const part1: DetectedSheetData['part1'] = {};
   const p1Choices: Part1Choice[] = ['A', 'B', 'C', 'D'];
-  for (const blk of geom.part1Blocks) {
-    const cols = getGridColsU(blk.u0, blk.u1, Math.max(2, Math.min(4, blk.optionsCount)), blk.colCoordsU);
-    const rows = getGridRowsV(blk.v0, blk.v1, blk.questionCount, blk.rowCoordsV);
-    for (let qi = 0; qi < rows.length; qi++) {
-      const qNum = blk.startQuestion + qi;
-      if (qNum > config.part1Count) continue;
-      const scores = cols.map((cu) => sample(cu, rows[qi], blk.radiusU, blk.radiusV));
-      const picked = pickFromScores(scores, sensitivity);
-      confidences.push(picked.confidence);
-      if (picked.multi) {
-        part1[qNum] = 'MULTI';
+  for (const entry of p1Entries) {
+    const qNum = entry.qNum;
+    const picked = pickFromScores(entry.scores, effectiveSens);
+    confidences.push(picked.confidence);
+    if (picked.multi) {
+      part1[qNum] = 'MULTI';
         warnings.push(`Phần I - Câu ${qNum}: tô nhiều hơn 1 phương án.`);
-      } else if (picked.index !== null) {
-        part1[qNum] = p1Choices[picked.index] ?? null;
-      } else {
-        part1[qNum] = null;
-      }
+    } else if (picked.index !== null) {
+      part1[qNum] = p1Choices[picked.index] ?? null;
+    } else {
+      part1[qNum] = null;
     }
   }
 
   // 4. Part II
   const part2: DetectedSheetData['part2'] = {};
   const subKeys: Part2SubKey[] = ['a', 'b', 'c', 'd'];
-  for (const blk of geom.part2Blocks ?? []) {
-    const cols = getGridColsU(blk.u0, blk.u1, blk.questionCount * 2, blk.colCoordsU);
-    const subCount = Math.min(4, Math.max(1, blk.subItems));
-    const rows = getGridRowsV(blk.v0, blk.v1, subCount, blk.rowCoordsV);
-    for (let qi = 0; qi < blk.questionCount; qi++) {
-      const qNum = blk.startQuestion + qi;
-      if (qNum > config.part2Count) continue;
-      const rowObj: Record<Part2SubKey, Part2Choice | 'MULTI' | null> = {
-        a: null,
-        b: null,
-        c: null,
-        d: null,
-      };
-      for (let si = 0; si < rows.length; si++) {
-        const dScore = sample(cols[qi * 2], rows[si], blk.radiusU, blk.radiusV);
-        const sScore = sample(cols[qi * 2 + 1], rows[si], blk.radiusU, blk.radiusV);
-        const picked = pickFromScores([dScore, sScore], sensitivity);
-        confidences.push(picked.confidence);
-        const sk = subKeys[si];
-        if (picked.multi) {
-          rowObj[sk] = 'MULTI';
-        } else if (picked.index === 0) {
-          rowObj[sk] = 'D';
-        } else if (picked.index === 1) {
-          rowObj[sk] = 'S';
-        }
+  for (const entry of p2Entries) {
+    const rowObj: Record<Part2SubKey, Part2Choice | 'MULTI' | null> = {
+      a: null,
+      b: null,
+      c: null,
+      d: null,
+    };
+    for (let si = 0; si < entry.subs.length; si++) {
+      const picked = pickFromScores(entry.subs[si], effectiveSens);
+      confidences.push(picked.confidence);
+      const sk = subKeys[si];
+      if (picked.multi) {
+        rowObj[sk] = 'MULTI';
+      } else if (picked.index === 0) {
+        rowObj[sk] = 'D';
+      } else if (picked.index === 1) {
+        rowObj[sk] = 'S';
       }
-      part2[qNum] = rowObj;
     }
+    part2[entry.qNum] = rowObj;
   }
 
   // 5. Part III
   const part3: DetectedSheetData['part3'] = {};
   const part3Columns: DetectedSheetData['part3Columns'] = {};
-  for (const blk of geom.part3Blocks ?? []) {
-    const cols = getGridColsU(blk.u0, blk.u1, blk.questionCount * blk.columnsPerQuestion, blk.colCoordsU);
-    const rows = getGridRowsV(blk.v0, blk.v1, 12, blk.rowCoordsV);
-    for (let qi = 0; qi < blk.questionCount; qi++) {
-      const qNum = blk.startQuestion + qi;
-      if (qNum > config.part3Count) continue;
-      const colVals: (string | null)[] = [];
-      for (let ci = 0; ci < blk.columnsPerQuestion; ci++) {
-        const allowed = getPart3AllowedRowIndices(ci);
-        const scores = allowed.map((ri) =>
-          sample(cols[qi * blk.columnsPerQuestion + ci], rows[ri], blk.radiusU, blk.radiusV)
-        );
-        const picked = pickFromScores(scores, sensitivity);
-        confidences.push(picked.confidence);
-        if (picked.multi) {
-          colVals.push('?');
-        } else if (picked.index !== null) {
-          colVals.push(PART3_ROW_SYMBOLS[allowed[picked.index]]);
-        } else {
-          colVals.push(null);
-        }
+  for (const entry of p3Entries) {
+    const colVals: (string | null)[] = [];
+    for (const col of entry.cols) {
+      const picked = pickFromScores(col.scores, effectiveSens);
+      confidences.push(picked.confidence);
+      if (picked.multi) {
+        colVals.push('?');
+      } else if (picked.index !== null) {
+        colVals.push(PART3_ROW_SYMBOLS[col.allowed[picked.index]]);
+      } else {
+        colVals.push(null);
       }
-      part3Columns[qNum] = colVals;
-      part3[qNum] = joinPart3Columns(colVals);
     }
+    part3Columns[entry.qNum] = colVals;
+    part3[entry.qNum] = joinPart3Columns(colVals);
   }
 
   const averageConfidence =
@@ -2662,6 +2714,13 @@ export function scanWarpedCustomTemplate(
       averageConfidence,
       templateIdUsed: template.id,
       templateNameUsed: template.name,
+      ...(calibration
+        ? {
+            calibratedSensitivity: calibration.effectiveSensitivity,
+            autoCalibrated: calibration.adjusted,
+            calibrationReason: calibration.reason,
+          }
+        : {}),
     },
     alignmentSignal,
   };
@@ -2794,7 +2853,8 @@ export function warpAndScanWithTemplateAutoDetect(
   sensitivity: number,
   allTemplates: SheetTemplate[],
   preferredTemplateId: string = 'auto',
-  verifiedCv1239InnerMarkers = 0
+  verifiedCv1239InnerMarkers = 0,
+  autoCalibrate = false
 ): WarpAndScanTemplateResult {
   const templates =
     allTemplates.length > 0 ? allTemplates : [CV1239_BUILT_IN_TEMPLATE];
@@ -2805,7 +2865,7 @@ export function warpAndScanWithTemplateAutoDetect(
     flipped180: boolean
   ): WarpAndScanTemplateResult & { gridHitRate: number } => {
     if (tpl.id === BUILT_IN_CV1239_TEMPLATE_ID) {
-      const res = warpAndScanSheetRgba(rgba, srcW, srcH, useQuad, config, sensitivity);
+      const res = warpAndScanSheetRgba(rgba, srcW, srcH, useQuad, config, sensitivity, autoCalibrate);
       const answeredP1 = Object.values(res.detected.part1).filter((v) => v && v !== 'MULTI').length;
       const cleanSbd = !res.detected.sbd.includes('?') ? 0.12 : 0;
       const cleanCode = !res.detected.examCode.includes('?') ? 0.12 : 0;
@@ -2870,7 +2930,8 @@ export function warpAndScanWithTemplateAutoDetect(
       warped.innerH,
       tpl,
       config,
-      sensitivity
+      sensitivity,
+      autoCalibrate
     );
 
     const answeredP1 = Object.values(detected.part1).filter((v) => v && v !== 'MULTI').length;

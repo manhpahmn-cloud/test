@@ -2615,6 +2615,350 @@ test('Wave 2: omrWorkerClient falls back cleanly in Node environment', async () 
   assert.ok(res.breakdown !== null);
 });
 
+test('Frame quality analyzer detects blur, glare, low-light, and sharp frames accurately', async () => {
+  const { assessFrameQuality } = await import('./calibration');
+  const w = 160;
+  const h = 120;
+
+  // 1. Sharp high-contrast checkerboard frame -> no issue
+  const sharp = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4;
+      const v = ((Math.floor(x / 3) + Math.floor(y / 3)) % 2 === 0) ? 210 : 70;
+      sharp[p] = v;
+      sharp[p + 1] = v;
+      sharp[p + 2] = v;
+      sharp[p + 3] = 255;
+    }
+  }
+  const sharpRes = assessFrameQuality(sharp, w, h);
+  assert.equal(sharpRes.issue, null);
+  assert.equal(sharpRes.isBlurry, false);
+  assert.equal(sharpRes.isGlare, false);
+  assert.equal(sharpRes.isLowLight, false);
+
+  // 2. Smooth uniform gray frame -> blurry
+  const blurry = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    const p = i * 4;
+    blurry[p] = 155;
+    blurry[p + 1] = 155;
+    blurry[p + 2] = 155;
+    blurry[p + 3] = 255;
+  }
+  const blurRes = assessFrameQuality(blurry, w, h);
+  assert.equal(blurRes.isBlurry, true);
+  assert.equal(blurRes.issue, 'blur');
+  assert.ok(blurRes.hint && blurRes.hint.length > 0);
+
+  // 3. Over-exposed specular glare frame -> glare
+  const glared = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4;
+      const v = x < w * 0.7 ? 252 : 90;
+      glared[p] = v;
+      glared[p + 1] = v;
+      glared[p + 2] = v;
+      glared[p + 3] = 255;
+    }
+  }
+  const glareRes = assessFrameQuality(glared, w, h);
+  assert.equal(glareRes.isGlare, true);
+  assert.equal(glareRes.issue, 'glare');
+
+  // 4. Dark low-light frame -> low_light
+  const dark = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4;
+      const v = ((x + y) % 2 === 0) ? 48 : 30;
+      dark[p] = v;
+      dark[p + 1] = v;
+      dark[p + 2] = v;
+      dark[p + 3] = 255;
+    }
+  }
+  const darkRes = assessFrameQuality(dark, w, h);
+  assert.equal(darkRes.isLowLight, true);
+  assert.equal(darkRes.issue, 'low_light');
+});
+
+test('Auto-threshold calibration recovers faint 2B pencil CV 1239 sheets while staying safe on blank sheets', async () => {
+  const { calibrateSheetSensitivity } = await import('./calibration');
+  const { analyzeWarpedSheetRgba } = await import('./detector');
+
+  // Unit check: faint 2B pencil cluster around 0.17–0.20 vs empty 0.02–0.05
+  const faintGroups = Array.from({ length: 16 }, () => [0.03, 0.18, 0.04, 0.02]);
+  const calFaint = calibrateSheetSensitivity(faintGroups, 0.24);
+  assert.equal(calFaint.adjusted, true);
+  assert.ok(
+    calFaint.effectiveSensitivity < 0.18,
+    `Expected calibrated threshold < 0.18, got ${calFaint.effectiveSensitivity}`
+  );
+  assert.ok(calFaint.effectiveSensitivity >= 0.12);
+
+  // Unit check: completely blank sheet stays conservative at base sensitivity
+  const blankGroups = Array.from({ length: 16 }, () => [0.02, 0.03, 0.04, 0.02]);
+  const calBlank = calibrateSheetSensitivity(blankGroups, 0.24);
+  assert.equal(calBlank.adjusted, false);
+  assert.equal(calBlank.effectiveSensitivity, 0.24);
+
+  // Synthetic warped CV 1239 sheet with faint 2B pencil marks (luma 198 on 245 white paper -> ~0.18 darkness)
+  const buf = new Uint8ClampedArray(WARP_WIDTH * WARP_HEIGHT * 4);
+  for (let i = 0; i < WARP_WIDTH * WARP_HEIGHT; i++) {
+    const p = i * 4;
+    buf[p] = 245;
+    buf[p + 1] = 245;
+    buf[p + 2] = 245;
+    buf[p + 3] = 255;
+  }
+
+  const fillCircle = (u: number, v: number, ru: number, luma: number) => {
+    const cx = u * WARP_WIDTH;
+    const cy = v * WARP_HEIGHT;
+    const r = ru * WARP_WIDTH;
+    const r2 = r * r;
+    const x0 = Math.max(0, Math.floor(cx - r));
+    const x1 = Math.min(WARP_WIDTH - 1, Math.ceil(cx + r));
+    const y0 = Math.max(0, Math.floor(cy - r));
+    const y1 = Math.min(WARP_HEIGHT - 1, Math.ceil(cy + r));
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        const dy = y - cy;
+        if (dx * dx + dy * dy <= r2) {
+          const p = (y * WARP_WIDTH + x) * 4;
+          buf[p] = luma;
+          buf[p + 1] = luma;
+          buf[p + 2] = luma;
+        }
+      }
+    }
+  };
+
+  const targetSbd = '24010589';
+  for (let c = 0; c < 8; c++) {
+    fillCircle(SBD_COLS_U[c], SBD_ROWS_V[Number(targetSbd[c])], SBD_RADIUS_U, 198);
+  }
+  const targetCode = '0102';
+  for (let c = 0; c < 4; c++) {
+    fillCircle(EXAM_CODE_COLS_U[c], EXAM_CODE_ROWS_V[Number(targetCode[c])], EXAM_CODE_RADIUS_U, 198);
+  }
+  const targetP1: Part1Choice[] = ['A', 'C', 'B', 'D', 'A', 'B', 'C', 'D', 'D', 'A', 'B', 'C'];
+  const opts: Part1Choice[] = ['A', 'B', 'C', 'D'];
+  for (let q = 1; q <= 12; q++) {
+    const block = Math.floor((q - 1) / 10);
+    const row = (q - 1) % 10;
+    const oi = opts.indexOf(targetP1[q - 1]);
+    fillCircle(PART1_BLOCK_COLS_U[block][oi], PART1_ROWS_V[row], PART1_RADIUS_U, 198);
+  }
+
+  const cfg: ExamConfig = {
+    part1Count: 12,
+    part1PointsPerQ: 0.25,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0.5,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+
+  // Manual 0.24 misses faint pencil marks
+  const manualRes = analyzeWarpedSheetRgba(
+    buf,
+    WARP_WIDTH,
+    WARP_HEIGHT,
+    0,
+    0,
+    WARP_WIDTH,
+    WARP_HEIGHT,
+    cfg,
+    0.24,
+    false
+  );
+  assert.equal(manualRes.sbd, '????????');
+
+  // Auto-calibrated recovers SBD, exam code, and all 12 answers
+  const autoRes = analyzeWarpedSheetRgba(
+    buf,
+    WARP_WIDTH,
+    WARP_HEIGHT,
+    0,
+    0,
+    WARP_WIDTH,
+    WARP_HEIGHT,
+    cfg,
+    0.24,
+    true
+  );
+  assert.equal(autoRes.autoCalibrated, true);
+  assert.ok((autoRes.calibratedSensitivity ?? 1) < 0.20);
+  assert.equal(autoRes.sbd, targetSbd);
+  assert.equal(autoRes.examCode, targetCode);
+  for (let q = 1; q <= 12; q++) {
+    assert.equal(autoRes.part1[q], targetP1[q - 1], `Auto-calibrated Q${q} mismatch`);
+  }
+
+  // Blank warped sheet with autoCalibrate=true produces zero false positives
+  const blankBuf = new Uint8ClampedArray(WARP_WIDTH * WARP_HEIGHT * 4);
+  blankBuf.fill(245);
+  const blankRes = analyzeWarpedSheetRgba(
+    blankBuf,
+    WARP_WIDTH,
+    WARP_HEIGHT,
+    0,
+    0,
+    WARP_WIDTH,
+    WARP_HEIGHT,
+    cfg,
+    0.24,
+    true
+  );
+  assert.equal(blankRes.autoCalibrated, false);
+  assert.equal(blankRes.sbd, '????????');
+  for (let q = 1; q <= 12; q++) {
+    assert.equal(blankRes.part1[q], null, `Blank sheet Q${q} should stay null`);
+  }
+});
+
+test('Saved Class Rosters merge, multi-class comparison, cross-exam comparison, and backup round-trip', async () => {
+  const {
+    mergeSavedClassRosters,
+    computeMultiClassComparison,
+    computeCrossExamComparison,
+  } = await import('../utils/rosterUtils');
+  const { buildWorkspaceBackupPayload, validateWorkspaceBackupPayload } = await import(
+    '../utils/backupRestore'
+  );
+
+  const class12A1 = {
+    id: 'cls-12a1',
+    name: '12A1',
+    students: { '001234': 'Nguyễn Văn A', '001235': 'Trần Thị B' },
+    updatedAt: '2026-05-20T08:00:00.000Z',
+  };
+  const class12A2 = {
+    id: 'cls-12a2',
+    name: '12A2',
+    students: { '002001': 'Lê Văn C', '002002': 'Phạm Thị D' },
+    updatedAt: '2026-05-20T08:00:00.000Z',
+  };
+
+  const mergedRoster = mergeSavedClassRosters([class12A1, class12A2]);
+  assert.equal(Object.keys(mergedRoster).length, 4);
+  assert.equal(mergedRoster['001234'], 'Nguyễn Văn A');
+  assert.equal(mergedRoster['002002'], 'Phạm Thị D');
+
+  const cfg: ExamConfig = {
+    part1Count: 20,
+    part1PointsPerQ: 0.5,
+    part2Count: 0,
+    part2MaxPointsPerQ: 0,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const key = createEmptyAnswerKey('0101', cfg);
+  for (let q = 1; q <= 20; q++) {
+    key.part1[q] = 'A';
+  }
+
+  const makeScoredPaper = (id: string, sbd: string, totalScore: number): GradedPaper => {
+    const correctCount = Math.round(totalScore / 0.5);
+    const part1: Record<number, Part1Choice | null> = {};
+    for (let q = 1; q <= 20; q++) {
+      part1[q] = q <= correctCount ? 'A' : 'B';
+    }
+    const detected = {
+      sbd,
+      sbdDigits: [],
+      examCode: '0101',
+      examCodeDigits: [],
+      part1,
+      part2: {},
+      part3: {},
+      part3Columns: {},
+      warnings: [],
+      averageConfidence: 1,
+    };
+    return {
+      id,
+      examId: 'ex-multi',
+      sbd,
+      examCode: '0101',
+      scannedAt: '2026-05-20T09:00:00.000Z',
+      detected,
+      part4Score: 0,
+      breakdown: gradeSheet(detected, key, cfg, 0),
+    };
+  };
+
+  // Note: '1234' matches '001234' via leading-zero normalization; '999999' goes to Chưa xếp lớp
+  const papers: GradedPaper[] = [
+    makeScoredPaper('p1', '1234', 9.0),
+    makeScoredPaper('p2', '001235', 7.0),
+    makeScoredPaper('p3', '002001', 4.0),
+    makeScoredPaper('p4', '002002', 6.0),
+    makeScoredPaper('p5', '999999', 8.5),
+  ];
+
+  const rows = computeMultiClassComparison(papers, [class12A1, class12A2]);
+  assert.equal(rows.length, 3);
+  const rowA1 = rows.find((r) => r.classId === 'cls-12a1')!;
+  const rowA2 = rows.find((r) => r.classId === 'cls-12a2')!;
+  const rowUnassigned = rows.find((r) => r.classId === '__unassigned__')!;
+  assert.equal(rowA1.gradedCount, 2);
+  assert.equal(rowA1.averageScore, 8);
+  assert.equal(rowA1.passRate, 100);
+  assert.equal(rowA2.gradedCount, 2);
+  assert.equal(rowA2.averageScore, 5);
+  assert.equal(rowA2.passRate, 50);
+  assert.equal(rowUnassigned.gradedCount, 1);
+
+  const examA: Exam = {
+    id: 'ex-a',
+    name: 'Toán 12A1',
+    subject: 'Toán',
+    date: '2026-05-20',
+    presetId: 'toan-2025',
+    config: cfg,
+    answerKeys: [key],
+    papers: [makeScoredPaper('ea1', '001234', 9.0)],
+  };
+  const examB: Exam = {
+    id: 'ex-b',
+    name: 'Toán 12A2',
+    subject: 'Toán',
+    date: '2026-05-20',
+    presetId: 'toan-2025',
+    config: cfg,
+    answerKeys: [key],
+    papers: [makeScoredPaper('eb1', '002001', 5.0)],
+  };
+  const crossRows = computeCrossExamComparison([examA, examB]);
+  assert.equal(crossRows.length, 2);
+  assert.equal(crossRows[0].averageScore, 9);
+  assert.equal(crossRows[1].averageScore, 5);
+
+  // Backup round-trip with savedClassRosters & prototype-pollution sanitization
+  const backup = buildWorkspaceBackupPayload([examA], [], [class12A1, class12A2]);
+  const rawWithProto = JSON.parse(JSON.stringify(backup)) as Record<string, unknown>;
+  const rostersArr = rawWithProto.savedClassRosters as Array<{ students: Record<string, string> }>;
+  rostersArr[0].students['__proto__'] = 'bad';
+  const validated = validateWorkspaceBackupPayload(rawWithProto);
+  assert.equal(validated.ok, true);
+  if (validated.ok) {
+    assert.equal(validated.savedClassRosters.length, 2);
+    assert.equal(Object.prototype.hasOwnProperty.call(validated.savedClassRosters[0].students, '__proto__'), false);
+    assert.equal(validated.savedClassRosters[0].students['001234'], 'Nguyễn Văn A');
+  }
+});
+
+
 
 
 

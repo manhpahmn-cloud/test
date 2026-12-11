@@ -278,6 +278,7 @@ export default function App() {
             exams={store.exams}
             activeExam={activeExam}
             templates={store.allTemplates}
+            savedClassRosters={store.savedClassRosters}
             onSelectExam={store.setActiveExamId}
             onCreateExam={store.createExam}
             onDeleteExam={store.deleteExam}
@@ -351,6 +352,9 @@ export default function App() {
           <Suspense fallback={<ViewLoadingFallback />}>
             <ResultsView
               exam={activeExam}
+              allExams={store.exams}
+              savedClassRosters={store.savedClassRosters}
+              linkedClassIds={store.examClassIdsMap[activeExam.id] ?? []}
               dismissedAnomalies={store.dismissedAnomalies[activeExam.id] ?? []}
               onDeletePaper={(paperId) => store.deleteGradedPaper(activeExam.id, paperId)}
               onUpdatePaperDetails={(paperId, patch) =>
@@ -426,7 +430,16 @@ export default function App() {
         <Suspense fallback={<ModalLoadingFallback />}>
           <RosterDrawerModal
             exam={activeExam}
+            savedClassRosters={store.savedClassRosters}
+            linkedClassIds={store.examClassIdsMap[activeExam.id] ?? []}
             onUpdateRoster={(roster) => store.updateExamRoster(activeExam.id, roster)}
+            onUpsertSavedClass={(name, students, existingId) =>
+              store.upsertSavedClassRoster({ id: existingId, name, students })
+            }
+            onDeleteSavedClass={store.deleteSavedClassRoster}
+            onApplySavedClasses={(classIds, mode) =>
+              store.setExamClassRosterIds(activeExam.id, classIds, mode)
+            }
             onClose={() => setShowRosterModal(false)}
           />
         </Suspense>

@@ -1,9 +1,11 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookmarkPlus,
   Check,
   ClipboardPaste,
   Copy,
   FileSpreadsheet,
+  FolderOpen,
   Pencil,
   Plus,
   Search,
@@ -11,7 +13,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { Exam } from '../types/exam';
+import type { Exam, SavedClassRoster } from '../types/exam';
 import { parseClassRosterFile } from '../utils/excelExport';
 import { computeRosterProgress, normalizeSbd, parseRosterText } from '../utils/rosterUtils';
 import { useVirtualList } from '../hooks/useVirtualList';
@@ -23,13 +25,27 @@ import { Button } from './ui/Button';
 
 interface RosterDrawerModalProps {
   exam: Exam;
+  savedClassRosters?: SavedClassRoster[];
+  linkedClassIds?: string[];
   onUpdateRoster: (roster: Record<string, string> | undefined) => void;
+  onUpsertSavedClass?: (
+    name: string,
+    students: Record<string, string>,
+    existingId?: string
+  ) => SavedClassRoster | null;
+  onDeleteSavedClass?: (classId: string) => void;
+  onApplySavedClasses?: (classIds: string[], applyMode?: 'merge' | 'replace') => void;
   onClose: () => void;
 }
 
 export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
   exam,
+  savedClassRosters = [],
+  linkedClassIds = [],
   onUpdateRoster,
+  onUpsertSavedClass,
+  onDeleteSavedClass,
+  onApplySavedClasses,
   onClose,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -45,6 +61,8 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
   const [notice, setNotice] = useState('');
   const [copiedMissing, setCopiedMissing] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [saveClassName, setSaveClassName] = useState('');
+  const [pendingDeleteClass, setPendingDeleteClass] = useState<SavedClassRoster | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const deferredSearch = useDeferredValue(search);
 
@@ -161,6 +179,52 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
     onUpdateRoster(next);
     setEditingSbd(null);
     setNotice(`Đã cập nhật ${cleanSbd} · ${cleanName}.`);
+  };
+
+  const handleSaveCurrentAsClass = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpsertSavedClass) return;
+    const cleanName = saveClassName.trim();
+    if (!cleanName) {
+      setNotice('Nhập tên lớp trước khi lưu vào Kho (ví dụ: 12A1).');
+      return;
+    }
+    if (progress.totalStudents === 0) {
+      setNotice('Cần có ít nhất 1 học sinh trong danh sách hiện tại để lưu lớp.');
+      return;
+    }
+    const existing = savedClassRosters.find(
+      (c) => c.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    const saved = onUpsertSavedClass(cleanName, roster, existing?.id);
+    if (saved) {
+      if (onApplySavedClasses && !linkedClassIds.includes(saved.id)) {
+        onApplySavedClasses([...linkedClassIds, saved.id], 'merge');
+      }
+      setSaveClassName('');
+      setNotice(
+        existing
+          ? `Đã cập nhật lớp "${saved.name}" (${Object.keys(saved.students).length} HS) trong Kho Danh sách.`
+          : `Đã lưu lớp "${saved.name}" (${Object.keys(saved.students).length} HS) vào Kho dùng chung cho mọi kỳ thi.`
+      );
+    }
+  };
+
+  const handleLoadSavedClass = (cls: SavedClassRoster, mode: 'merge' | 'replace') => {
+    if (onApplySavedClasses) {
+      const nextIds =
+        mode === 'replace'
+          ? [cls.id]
+          : Array.from(new Set([...linkedClassIds, cls.id]));
+      onApplySavedClasses(nextIds, mode);
+    } else {
+      onUpdateRoster(mode === 'replace' ? { ...cls.students } : { ...roster, ...cls.students });
+    }
+    setNotice(
+      mode === 'replace'
+        ? `Đã thay thế bằng danh sách lớp "${cls.name}" (${Object.keys(cls.students).length} HS).`
+        : `Đã nạp gộp lớp "${cls.name}" (${Object.keys(cls.students).length} HS) vào kỳ thi này.`
+    );
   };
 
   const handleCopyMissing = async () => {
@@ -312,6 +376,104 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
           <p role="status" className="text-xs font-medium text-brand-text">
             {notice}
           </p>
+        )}
+
+        {/* Reusable Class Roster Library */}
+        {(onUpsertSavedClass || savedClassRosters.length > 0) && (
+          <div
+            data-testid="saved-class-library"
+            className="p-4 rounded-2xl bg-subtle/70 border border-border-subtle space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FolderOpen className="w-4 h-4 text-brand-text" aria-hidden="true" />
+                <div>
+                  <h3 className="text-xs font-semibold text-ink">
+                    Kho Danh sách Lớp dùng lại ({savedClassRosters.length})
+                  </h3>
+                  <p className="text-[11px] text-ink-muted">
+                    Lưu lớp 12A1, 12A2... một lần để dùng chung cho mọi kỳ thi & so sánh điểm giữa các lớp.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {onUpsertSavedClass && progress.totalStudents > 0 && (
+              <form onSubmit={handleSaveCurrentAsClass} className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={saveClassName}
+                  onChange={(e) => setSaveClassName(e.target.value)}
+                  placeholder="Đặt tên lớp để lưu (vd: 12A1)..."
+                  aria-label="Tên lớp lưu vào kho"
+                  data-testid="save-class-name-input"
+                  className="focus-ring flex-1 min-h-[40px] px-3 py-1.5 text-base sm:text-xs bg-surface text-ink border border-border-subtle rounded-xl focus:border-brand"
+                />
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="save-class-roster-btn"
+                  icon={<BookmarkPlus className="w-3.5 h-3.5" aria-hidden="true" />}
+                >
+                  Lưu lớp hiện tại ({progress.totalStudents} HS)
+                </Button>
+              </form>
+            )}
+
+            {savedClassRosters.length > 0 ? (
+              <div className="space-y-1.5">
+                {savedClassRosters.map((cls) => {
+                  const count = Object.keys(cls.students).length;
+                  const isLinked = linkedClassIds.includes(cls.id);
+                  return (
+                    <div
+                      key={cls.id}
+                      className="px-3 py-2 rounded-xl bg-surface border border-border-subtle flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-ink truncate">{cls.name}</span>
+                        <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+                          {count} HS
+                        </span>
+                        {isLinked && <StatusBadge tone="brand">Đang gắn</StatusBadge>}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleLoadSavedClass(cls, 'merge')}
+                          className="focus-ring min-h-[32px] px-2.5 py-1 text-[11px] font-semibold text-brand-text bg-brand-soft hover:opacity-90 rounded-lg transition whitespace-nowrap"
+                        >
+                          Nạp gộp
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleLoadSavedClass(cls, 'replace')}
+                          className="focus-ring min-h-[32px] px-2.5 py-1 text-[11px] font-medium text-ink-secondary hover:text-ink bg-subtle hover:bg-subtle/80 rounded-lg transition whitespace-nowrap"
+                        >
+                          Thay thế
+                        </button>
+                        {onDeleteSavedClass && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteClass(cls)}
+                            aria-label={`Xóa lớp ${cls.name} khỏi kho`}
+                            className="focus-ring min-h-[32px] min-w-[32px] flex items-center justify-center text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[11px] text-ink-muted">
+                Chưa có lớp nào trong kho. Nạp danh sách lớp ở trên rồi bấm &ldquo;Lưu lớp hiện tại&rdquo;.
+              </p>
+            )}
+          </div>
         )}
 
         {/* Student list */}
@@ -476,8 +638,30 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
         onCancel={() => setConfirmClearAll(false)}
         onConfirm={() => {
           onUpdateRoster(undefined);
+          if (onApplySavedClasses) {
+            onApplySavedClasses([], 'replace');
+          }
           setNotice('Đã xóa toàn bộ danh sách lớp của kỳ thi này.');
           setConfirmClearAll(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingDeleteClass !== null}
+        title="Xóa lớp khỏi Kho Danh sách?"
+        description={
+          pendingDeleteClass
+            ? `Lớp "${pendingDeleteClass.name}" (${Object.keys(pendingDeleteClass.students).length} HS) sẽ bị xóa khỏi Kho dùng chung. Danh sách đã nạp vào các kỳ thi cũ vẫn được giữ nguyên.`
+            : ''
+        }
+        confirmLabel="Xóa khỏi Kho"
+        onCancel={() => setPendingDeleteClass(null)}
+        onConfirm={() => {
+          if (pendingDeleteClass && onDeleteSavedClass) {
+            onDeleteSavedClass(pendingDeleteClass.id);
+            setNotice(`Đã xóa lớp "${pendingDeleteClass.name}" khỏi Kho Danh sách.`);
+          }
+          setPendingDeleteClass(null);
         }}
       />
     </>

@@ -40,6 +40,10 @@ export interface DetectedSheetData {
   averageConfidence: number; // 0..1
   templateIdUsed?: string;
   templateNameUsed?: string;
+  /** Effective sensitivity used after optional auto-threshold calibration */
+  calibratedSensitivity?: number;
+  autoCalibrated?: boolean;
+  calibrationReason?: string;
 }
 
 export interface Part1ItemResult {
@@ -124,6 +128,14 @@ export interface Exam {
   papers: GradedPaper[];
   /** Optional class roster mapping normalized SBD -> full Vietnamese student name */
   roster?: Record<string, string>;
+}
+
+/** Reusable class roster saved across exams (stored locally, synced via JSON backup) */
+export interface SavedClassRoster {
+  id: string;
+  name: string;
+  students: Record<string, string>;
+  updatedAt: string;
 }
 
 export interface Point2D {

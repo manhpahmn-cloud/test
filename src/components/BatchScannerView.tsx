@@ -685,6 +685,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
               detectOptions,
               config: exam.config,
               sensitivity,
+              autoCalibrate: true,
               templates,
               preferredTemplateId: exam.templateId || 'auto',
               answerKeys: exam.answerKeys,
@@ -757,7 +758,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
               breakdown,
               cornerInfo: alignedCornerInfo,
               quad: effectiveQuad,
-              sensitivity,
+              sensitivity: detected.calibratedSensitivity ?? sensitivity,
               part4Score: 0,
               thumbnailDataUrl,
               hasSourceBlob,
@@ -1102,7 +1103,11 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
     }
   };
 
-  const rescanInspectedItem = async (nextQuad: CornerQuad, nextSens: number) => {
+  const rescanInspectedItem = async (
+    nextQuad: CornerQuad,
+    nextSens: number,
+    autoCalibrate = false
+  ) => {
     if (!inspectedItem || !inspectSourceCanvas) return;
     const ctx = inspectSourceCanvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
@@ -1114,6 +1119,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
       quad: nextQuad,
       config: exam.config,
       sensitivity: nextSens,
+      autoCalibrate,
       templates,
       preferredTemplateId: exam.templateId || 'auto',
       verifiedCv1239InnerMarkers: inspectedItem.cornerInfo?.verifiedInnerMarkers ?? 0,
@@ -1154,7 +1160,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
               breakdown,
               quad: effectiveQuad,
               cornerInfo: manualCornerInfo,
-              sensitivity: nextSens,
+              sensitivity: detected.calibratedSensitivity ?? nextSens,
               status: nextStatus,
               thumbnailDataUrl,
               nameStripBase64: strip.data,
@@ -2386,26 +2392,40 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
               )}
 
               {inspectSourceCanvas && inspectedItem.quad && (
-                <div className="pt-2 border-t border-border-subtle space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="inspect-sensitivity" className="font-medium text-ink-secondary">
-                      Ngưỡng nhận diện nét bút chì
-                    </label>
+                <div className="pt-2 border-t border-border-subtle space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="inspect-sensitivity" className="font-medium text-ink-secondary">
+                        Ngưỡng nhận diện nét bút chì
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (inspectedItem.quad) {
+                            void rescanInspectedItem(inspectedItem.quad, 0.24, true);
+                          }
+                        }}
+                        className="focus-ring px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand-soft text-brand-text border border-brand/30 hover:opacity-90 transition"
+                      >
+                        Tự cân chỉnh
+                      </button>
+                    </div>
                     <span className="font-mono tabular-nums font-semibold text-ink">
                       {Math.round(inspectedItem.sensitivity * 100)}%
+                      {inspectedItem.detected?.autoCalibrated ? ' · Auto' : ''}
                     </span>
                   </div>
                   <input
                     id="inspect-sensitivity"
                     type="range"
-                    min={0.14}
+                    min={0.12}
                     max={0.36}
                     step={0.02}
-                    value={inspectedItem.sensitivity}
+                    value={Math.max(0.12, Math.min(0.36, inspectedItem.sensitivity))}
                     onChange={(e) => {
                       const next = Number(e.target.value);
                       if (inspectedItem.quad) {
-                        void rescanInspectedItem(inspectedItem.quad, next);
+                        void rescanInspectedItem(inspectedItem.quad, next, false);
                       }
                     }}
                     className="w-full accent-brand"

@@ -137,6 +137,39 @@ export function stopMediaStream(stream: MediaStream | null | undefined): void {
   }
 }
 
+/**
+ * Checks whether the active video track exposes hardware Torch (flashlight) capability.
+ */
+export function getCameraTorchSupport(stream: MediaStream | null | undefined): boolean {
+  const track = stream?.getVideoTracks?.()[0];
+  if (!track || typeof track.getCapabilities !== 'function') return false;
+  try {
+    const caps = track.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
+    return Boolean(caps?.torch);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Enables or disables the hardware camera flashlight (Torch API).
+ * Returns true if the constraint applied cleanly, false if unsupported or rejected.
+ */
+export async function setCameraTorchEnabled(
+  stream: MediaStream | null | undefined,
+  enabled: boolean
+): Promise<boolean> {
+  const track = stream?.getVideoTracks?.()[0];
+  if (!track || typeof track.applyConstraints !== 'function') return false;
+  try {
+    const torchConstraint = { torch: enabled } as MediaTrackConstraintSet;
+    await track.applyConstraints({ advanced: [torchConstraint] });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function prepareIosVideoElement(video: HTMLVideoElement): void {
   video.muted = true;
   video.defaultMuted = true;

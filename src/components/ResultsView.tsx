@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import {
   AlertTriangle,
   Archive,
+  BarChart3,
   Camera,
   Check,
   CheckCircle2,
@@ -28,6 +29,7 @@ import type {
   Part1Choice,
   Part2Choice,
   Part2SubKey,
+  SavedClassRoster,
 } from '../types/exam';
 import {
   buildGradesCsv,
@@ -40,9 +42,12 @@ import { downloadAllScoreSlipsZip, downloadSingleScoreSlipPng } from '../utils/s
 import {
   auditExamPapers,
   buildUpdatedPaperWithRegrade,
+  computeCrossExamComparison,
+  computeMultiClassComparison,
   computeRosterProgress,
   countAnswerDiffs,
   lookupRosterName,
+  normalizeSbd,
   type PaperIssueCode,
   type PaperQuickEditPatch,
 } from '../utils/rosterUtils';
@@ -56,6 +61,9 @@ import { Button } from './ui/Button';
 
 interface ResultsViewProps {
   exam: Exam;
+  allExams?: Exam[];
+  savedClassRosters?: SavedClassRoster[];
+  linkedClassIds?: string[];
   dismissedAnomalies?: string[];
   onDeletePaper: (paperId: string) => void;
   onUpdatePaperDetails: (paperId: string, patch: PaperQuickEditPatch) => GradedPaper | null;
@@ -81,6 +89,9 @@ function cyclePart2Choice(current: Part2Choice | 'MULTI' | null | undefined): Pa
 
 export const ResultsView: React.FC<ResultsViewProps> = ({
   exam,
+  allExams = [],
+  savedClassRosters = [],
+  linkedClassIds = [],
   dismissedAnomalies = [],
   onDeletePaper,
   onUpdatePaperDetails,
@@ -108,6 +119,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const [zipProgress, setZipProgress] = useState('');
   const [downloadingPaperId, setDownloadingPaperId] = useState<string | null>(null);
   const [copiedMissing, setCopiedMissing] = useState(false);
+  const [comparisonMode, setComparisonMode] = useState<'classes' | 'exams'>('classes');
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
 
@@ -137,6 +149,49 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     () => exam.papers.find((p) => p.id === selectedPaperId) ?? null,
     [exam.papers, selectedPaperId]
   );
+
+  const classComparisonRows = useMemo(() => {
+    if (exam.papers.length === 0 || savedClassRosters.length === 0) return [];
+    const linkedSet = new Set(linkedClassIds);
+    const paperSbdKeys = new Set<string>();
+    for (const p of exam.papers) {
+      const norm = normalizeSbd(p.sbd);
+      if (norm) {
+        paperSbdKeys.add(norm);
+        paperSbdKeys.add(norm.replace(/^0+/, '') || '0');
+      }
+    }
+    const relevantClasses = savedClassRosters.filter((cls) => {
+      if (linkedSet.has(cls.id)) return true;
+      return Object.keys(cls.students).some((rawSbd) => {
+        const norm = normalizeSbd(rawSbd);
+        return (
+          paperSbdKeys.has(norm) ||
+          paperSbdKeys.has(norm.replace(/^0+/, '') || '0')
+        );
+      });
+    });
+    if (relevantClasses.length === 0) return [];
+    return computeMultiClassComparison(exam.papers, relevantClasses);
+  }, [exam.papers, savedClassRosters, linkedClassIds]);
+
+  const crossExamRows = useMemo(
+    () => computeCrossExamComparison(allExams),
+    [allExams]
+  );
+
+  const hasClassComparison =
+    classComparisonRows.filter((r) => r.classId !== '__unassigned__').length >= 2 ||
+    (classComparisonRows.length >= 2 && classComparisonRows.some((r) => r.gradedCount > 0));
+  const hasExamComparison = crossExamRows.length >= 2;
+  const activeComparisonMode: 'classes' | 'exams' =
+    comparisonMode === 'classes' && hasClassComparison
+      ? 'classes'
+      : hasExamComparison
+        ? 'exams'
+        : 'classes';
+  const activeComparisonRows =
+    activeComparisonMode === 'classes' ? classComparisonRows : crossExamRows;
 
   const resetDraftFromPaper = (paper: GradedPaper) => {
     setDraftSbd(paper.sbd);
@@ -1400,6 +1455,162 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           )}
         </aside>
       </div>
+
+      {/* Multi-class / Cross-exam Score Comparison */}
+      {(hasClassComparison || hasExamComparison) && (
+        <section
+          data-testid="multi-class-comparison-card"
+          className="bg-surface border border-border-subtle rounded-2xl p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-brand-soft text-brand-text flex items-center justify-center shrink-0">
+                <BarChart3 className="w-4 h-4" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-ink">
+                  {activeComparisonMode === 'classes'
+                    ? 'So sánh điểm giữa các lớp (chung 1 đề)'
+                    : 'So sánh điểm giữa các kỳ thi đã chấm'}
+                </h2>
+                <p className="text-xs text-ink-muted mt-0.5">
+                  {activeComparisonMode === 'classes'
+                    ? 'Đối chiếu điểm trung bình, tỷ lệ đạt ≥5.0 và phổ điểm 5 mức giữa các lớp gắn từ Kho Danh sách.'
+                    : 'Tổng hợp nhanh điểm trung bình và phổ điểm giữa các kỳ thi có bài chấm.'}
+                </p>
+              </div>
+            </div>
+
+            {hasClassComparison && hasExamComparison && (
+              <SegmentedTabs
+                layoutId="results-comparison-mode"
+                ariaLabel="Chế độ so sánh điểm"
+                size="sm"
+                value={activeComparisonMode}
+                onChange={setComparisonMode}
+                tabs={[
+                  { id: 'classes', label: 'Theo lớp trong kỳ thi' },
+                  { id: 'exams', label: 'Giữa các kỳ thi' },
+                ]}
+              />
+            )}
+          </div>
+
+          <div className="overflow-x-auto -mx-2 px-2">
+            <table className="w-full min-w-[600px] text-left border-collapse">
+              <thead>
+                <tr className="border-b border-border-subtle text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  <th className="py-2 pr-3">
+                    {activeComparisonMode === 'classes' ? 'Lớp' : 'Kỳ thi'}
+                  </th>
+                  <th className="py-2 px-2 text-right">Đã chấm</th>
+                  <th className="py-2 px-2 text-right">Điểm TB</th>
+                  <th className="py-2 px-2 text-right">Đạt ≥5.0</th>
+                  <th className="py-2 px-2 text-right">Cao / Thấp</th>
+                  <th className="py-2 pl-3 w-48">Phổ điểm (0–10)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-subtle text-sm">
+                {(() => {
+                  const topAvg = Math.max(
+                    ...activeComparisonRows
+                      .filter((r) => r.gradedCount > 0 && r.classId !== '__unassigned__')
+                      .map((r) => r.averageScore),
+                    -1
+                  );
+                  const BUCKET_COLORS = [
+                    'bg-rose-500/80',
+                    'bg-orange-400/85',
+                    'bg-amber-400/90',
+                    'bg-sky-500/85',
+                    'bg-emerald-500/90',
+                  ];
+                  return activeComparisonRows.map((row) => {
+                    const isTop =
+                      topAvg >= 0 &&
+                      row.gradedCount > 0 &&
+                      row.classId !== '__unassigned__' &&
+                      row.averageScore === topAvg;
+                    const isCurrentExamRow =
+                      activeComparisonMode === 'exams' && row.classId === exam.id;
+                    return (
+                      <tr key={row.classId} className="hover:bg-subtle/50 transition-colors">
+                        <td className="py-3 pr-3">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-semibold text-ink truncate max-w-[200px]">
+                              {row.className}
+                            </span>
+                            {isTop && <StatusBadge tone="success">Cao nhất</StatusBadge>}
+                            {isCurrentExamRow && <StatusBadge tone="brand">Đang xem</StatusBadge>}
+                          </div>
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-xs text-ink-secondary">
+                          {row.totalStudents > 0
+                            ? `${row.gradedCount}/${row.totalStudents}`
+                            : `${row.gradedCount} bài`}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums font-bold text-ink">
+                          {row.gradedCount > 0 ? row.averageScore.toFixed(2) : '—'}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-xs text-ink-secondary">
+                          {row.gradedCount > 0 ? `${row.passRate.toFixed(0)}%` : '—'}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-xs text-ink-secondary">
+                          {row.gradedCount > 0
+                            ? `${row.highestScore.toFixed(2)} / ${row.lowestScore.toFixed(2)}`
+                            : '—'}
+                        </td>
+                        <td className="py-3 pl-3">
+                          {row.gradedCount > 0 ? (
+                            <div
+                              className="h-2.5 w-full rounded-full bg-subtle overflow-hidden flex"
+                              title={row.distribution
+                                .map((c, idx) => `${BUCKET_LABELS[idx]}: ${c} bài`)
+                                .join(' · ')}
+                            >
+                              {row.distribution.map((count, idx) => {
+                                if (count === 0) return null;
+                                const pct = (count / row.gradedCount) * 100;
+                                return (
+                                  <div
+                                    key={BUCKET_LABELS[idx]}
+                                    style={{ width: `${pct}%` }}
+                                    className={`h-full ${BUCKET_COLORS[idx]}`}
+                                  />
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-ink-muted">Chưa có bài</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  });
+                })()}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-muted pt-1">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500/80" /> 0–2
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-orange-400/85" /> 2–4
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-amber-400/90" /> 4–6
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-sky-500/85" /> 6–8
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/90" /> 8–10
+            </span>
+          </div>
+        </section>
+      )}
 
       {/* Graded Paper Detail & Post-Grading Re-Evaluation Sheet / Modal */}
       {selectedPaper && previewPaper && (

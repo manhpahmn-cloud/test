@@ -7,6 +7,7 @@ import type {
   Exam,
   ExamConfig,
   GradedPaper,
+  SavedClassRoster,
   SheetTemplate,
 } from '../types/exam';
 import { createInitialSeedExams } from '../data/presets';
@@ -49,6 +50,7 @@ import {
 import {
   buildUpdatedPaperWithRegrade,
   lookupRosterName,
+  mergeSavedClassRosters,
   type PaperQuickEditPatch,
 } from '../utils/rosterUtils';
 
@@ -58,6 +60,8 @@ const STORAGE_KEY_DIRTY = 'chamthi2025_dirty_sync_v1';
 const STORAGE_KEY_ACTIVE_EXAM = 'chamthi2025_active_exam_v1';
 const STORAGE_KEY_TOMBSTONES = 'chamthi2025_deleted_tombstones_v1';
 const STORAGE_KEY_DISMISSED_ANOMALIES = 'chamthi2025_dismissed_anomalies_v1';
+const STORAGE_KEY_CLASS_ROSTERS = 'chamthi2025_class_rosters_v1';
+const STORAGE_KEY_EXAM_CLASS_IDS = 'chamthi2025_exam_classes_v1';
 
 interface DirtySyncPayload {
   exams: string[];
@@ -228,6 +232,55 @@ function extractFirebaseErrorCode(err: unknown): string {
   return match ? match[1] : '';
 }
 
+function loadSavedClassRosters(): SavedClassRoster[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_CLASS_ROSTERS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as SavedClassRoster[]).filter(
+      (c) => c && typeof c.id === 'string' && typeof c.name === 'string' && c.students && typeof c.students === 'object'
+    );
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedClassRosters(rosters: SavedClassRoster[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_CLASS_ROSTERS, JSON.stringify(rosters));
+  } catch {
+    // ignore
+  }
+}
+
+function loadExamClassIdsMap(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_EXAM_CLASS_IDS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, string[]> = {};
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (Array.isArray(v)) {
+          out[k] = v.filter((x): x is string => typeof x === 'string' && x.length > 0);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistExamClassIdsMap(map: Record<string, string[]>): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_EXAM_CLASS_IDS, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
 function loadInitialActiveExamId(initialExams: Exam[]): string {
   try {
     const saved = localStorage.getItem(STORAGE_KEY_ACTIVE_EXAM);
@@ -248,6 +301,14 @@ export function useExamStore() {
   const [activeExamId, setActiveExamId] = useState<string>(() =>
     loadInitialActiveExamId(exams)
   );
+  const [savedClassRosters, setSavedClassRosters] = useState<SavedClassRoster[]>(() =>
+    loadSavedClassRosters()
+  );
+  const [examClassIdsMap, setExamClassIdsMap] = useState<Record<string, string[]>>(() =>
+    loadExamClassIdsMap()
+  );
+  const classRostersRef = useRef(savedClassRosters);
+  classRostersRef.current = savedClassRosters;
 
   // IndexedDB vault stats
   const [vaultInfo, setVaultInfo] = useState<{ imageCount: number; approxMb: number }>({
@@ -754,8 +815,12 @@ export function useExamStore() {
       templateId?: string;
       config: ExamConfig;
       initialKey: AnswerKey;
+      roster?: Record<string, string>;
+      classRosterIds?: string[];
     }) => {
       const id = `exam-${Date.now()}`;
+      const cleanRoster =
+        payload.roster && Object.keys(payload.roster).length > 0 ? payload.roster : undefined;
       const newExam: Exam = {
         id,
         name: payload.name.trim(),
@@ -766,11 +831,20 @@ export function useExamStore() {
         config: payload.config,
         answerKeys: [payload.initialKey],
         papers: [],
+        roster: cleanRoster,
       };
       const nextExams = [newExam, ...examsRef.current];
       examsRef.current = nextExams;
       setExams(nextExams);
       setActiveExamId(id);
+      if (payload.classRosterIds && payload.classRosterIds.length > 0) {
+        const linkedIds = [...payload.classRosterIds];
+        setExamClassIdsMap((prev) => {
+          const next = { ...prev, [id]: linkedIds };
+          persistExamClassIdsMap(next);
+          return next;
+        });
+      }
       markExamDirty(id);
       void runCloudTask(
         (uid) => pushExamToCloud(newExam, uid),
@@ -805,6 +879,13 @@ export function useExamStore() {
         const next = { ...prev };
         delete next[examId];
         persistDismissedAnomalies(next);
+        return next;
+      });
+      setExamClassIdsMap((prev) => {
+        if (!prev[examId]) return prev;
+        const next = { ...prev };
+        delete next[examId];
+        persistExamClassIdsMap(next);
         return next;
       });
 
@@ -1287,8 +1368,89 @@ export function useExamStore() {
     return res;
   }, [refreshVaultStats]);
 
+  const upsertSavedClassRoster = useCallback(
+    (payload: { id?: string; name: string; students: Record<string, string> }): SavedClassRoster => {
+      const trimmedName = payload.name.trim().slice(0, 120) || 'Lớp mới';
+      const now = new Date().toISOString();
+      const targetId =
+        payload.id ||
+        classRostersRef.current.find(
+          (c) => c.name.trim().toLowerCase() === trimmedName.toLowerCase()
+        )?.id ||
+        `class-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const entry: SavedClassRoster = {
+        id: targetId,
+        name: trimmedName,
+        students: { ...payload.students },
+        updatedAt: now,
+      };
+      const exists = classRostersRef.current.some((c) => c.id === targetId);
+      const next = exists
+        ? classRostersRef.current.map((c) => (c.id === targetId ? entry : c))
+        : [entry, ...classRostersRef.current];
+      classRostersRef.current = next;
+      setSavedClassRosters(next);
+      persistSavedClassRosters(next);
+      return entry;
+    },
+    []
+  );
+
+  const deleteSavedClassRoster = useCallback((classId: string) => {
+    const next = classRostersRef.current.filter((c) => c.id !== classId);
+    classRostersRef.current = next;
+    setSavedClassRosters(next);
+    persistSavedClassRosters(next);
+    setExamClassIdsMap((prev) => {
+      let changed = false;
+      const updated: Record<string, string[]> = {};
+      for (const [exId, ids] of Object.entries(prev)) {
+        const filtered = ids.filter((id) => id !== classId);
+        if (filtered.length !== ids.length) changed = true;
+        if (filtered.length > 0) updated[exId] = filtered;
+      }
+      if (!changed) return prev;
+      persistExamClassIdsMap(updated);
+      return updated;
+    });
+  }, []);
+
+  const setExamClassRosterIds = useCallback(
+    (examId: string, classIds: string[], applyMode?: 'merge' | 'replace') => {
+      const uniqueIds = Array.from(new Set(classIds)).filter((id) =>
+        classRostersRef.current.some((c) => c.id === id)
+      );
+      setExamClassIdsMap((prev) => {
+        const next = { ...prev };
+        if (uniqueIds.length > 0) {
+          next[examId] = uniqueIds;
+        } else {
+          delete next[examId];
+        }
+        persistExamClassIdsMap(next);
+        return next;
+      });
+      if (applyMode) {
+        const selectedClasses = classRostersRef.current.filter((c) => uniqueIds.includes(c.id));
+        const mergedFromClasses = mergeSavedClassRosters(selectedClasses);
+        if (applyMode === 'replace') {
+          updateExamRoster(examId, Object.keys(mergedFromClasses).length > 0 ? mergedFromClasses : undefined);
+        } else {
+          const targetExam = examsRef.current.find((e) => e.id === examId);
+          const combined = { ...(targetExam?.roster ?? {}), ...mergedFromClasses };
+          updateExamRoster(examId, Object.keys(combined).length > 0 ? combined : undefined);
+        }
+      }
+    },
+    [updateExamRoster]
+  );
+
   const exportBackupJson = useCallback(() => {
-    return triggerBackupJsonDownload(examsRef.current, templatesRef.current);
+    return triggerBackupJsonDownload(
+      examsRef.current,
+      templatesRef.current,
+      classRostersRef.current
+    );
   }, []);
 
   const importBackupJson = useCallback(
@@ -1379,6 +1541,21 @@ export function useExamStore() {
 
       templatesRef.current = nextTpls;
       setCustomTemplates(nextTpls);
+      if (validated.savedClassRosters.length > 0 || mode === 'replace') {
+        let nextClassRosters: SavedClassRoster[];
+        if (mode === 'replace') {
+          nextClassRosters = validated.savedClassRosters;
+        } else {
+          const clsMap = new Map(classRostersRef.current.map((c) => [c.id, c]));
+          for (const c of validated.savedClassRosters) {
+            clsMap.set(c.id, c);
+          }
+          nextClassRosters = Array.from(clsMap.values());
+        }
+        classRostersRef.current = nextClassRosters;
+        setSavedClassRosters(nextClassRosters);
+        persistSavedClassRosters(nextClassRosters);
+      }
       refreshVaultStats();
 
       // Push restored items to cloud if signed in
@@ -1420,6 +1597,11 @@ export function useExamStore() {
       setActiveExamId,
       customTemplates,
       allTemplates,
+      savedClassRosters,
+      examClassIdsMap,
+      upsertSavedClassRoster,
+      deleteSavedClassRoster,
+      setExamClassRosterIds,
       vaultInfo,
       loadPaperThumbnail,
       cleanupVaultOrphans,
@@ -1458,6 +1640,11 @@ export function useExamStore() {
       activeExam,
       customTemplates,
       allTemplates,
+      savedClassRosters,
+      examClassIdsMap,
+      upsertSavedClassRoster,
+      deleteSavedClassRoster,
+      setExamClassRosterIds,
       vaultInfo,
       loadPaperThumbnail,
       cleanupVaultOrphans,

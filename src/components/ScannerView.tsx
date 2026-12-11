@@ -57,6 +57,7 @@ import {
   type StudentNameSource,
 } from '../types/exam';
 import type { CornerDetectionResult } from '../omr/detector';
+import type { FrameQualityIssue } from '../omr/calibration';
 import {
   buildDetectFiducialOptions,
   createClassic50Template,
@@ -78,7 +79,9 @@ import { recognizeStudentNamesBatch } from '../utils/nameOcrClient';
 import { playScanSuccessTone } from '../utils/feedback';
 import {
   acquireVerifiedCameraStream,
+  getCameraTorchSupport,
   prepareIosVideoElement,
+  setCameraTorchEnabled,
   sortCameraDevicesForIos,
   stopMediaStream,
   type CameraDeviceOption,
@@ -138,6 +141,7 @@ const P2_SUBS: Part2SubKey[] = ['a', 'b', 'c', 'd'];
 
 const AUTO_CAPTURE_DELAY_STORAGE_KEY = 'omr_auto_capture_delay_ms';
 const CONTINUOUS_SWAP_DELAY_STORAGE_KEY = 'omr_continuous_swap_delay_ms';
+const AUTO_CALIBRATE_STORAGE_KEY = 'omr_auto_calibrate_v1';
 
 const AUTO_CAPTURE_DELAY_OPTIONS = [
   { ms: 800, label: '0.8s' },
@@ -169,6 +173,18 @@ function loadStoredDelayMs(key: string, fallback: number, allowed: readonly numb
     }
   } catch {
     // Ignore storage read errors in private mode
+  }
+  return fallback;
+}
+
+function loadStoredBoolean(key: string, fallback: boolean): boolean {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // Ignore storage read errors
   }
   return fallback;
 }
@@ -400,6 +416,21 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [cameraError, setCameraError] = useState('');
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  const [frameQualityHint, setFrameQualityHint] = useState<{
+    issue: FrameQualityIssue;
+    hint: string;
+  } | null>(null);
+  const qualityTrackerRef = useRef<{
+    pendingIssue: FrameQualityIssue | null;
+    pendingTicks: number;
+    cleanTicks: number;
+    shownIssue: FrameQualityIssue | null;
+  }>({
+    pendingIssue: null,
+    pendingTicks: 0,
+    cleanTicks: 0,
+    shownIssue: null,
+  });
   const [autoCapture, setAutoCapture] = useState(true);
   const [autoCaptureDelayMs, setAutoCaptureDelayMs] = useState<number>(() =>
     loadStoredDelayMs(
@@ -541,6 +572,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [warpedBuffer, setWarpedBuffer] = useState<WarpedBufferState | null>(null);
   const [detected, setDetected] = useState<DetectedSheetData | null>(null);
   const [sensitivity, setSensitivity] = useState<number>(0.24);
+  const [autoCalibrate, setAutoCalibrate] = useState<boolean>(() =>
+    loadStoredBoolean(AUTO_CALIBRATE_STORAGE_KEY, true)
+  );
   const [alignMode, setAlignMode] = useState<boolean>(false);
 
   // Editable review fields
@@ -581,6 +615,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const stopCamera = useCallback(() => {
     cameraSessionIdRef.current += 1;
     if (streamRef.current) {
+      void setCameraTorchEnabled(streamRef.current, false);
       stopMediaStream(streamRef.current);
       streamRef.current = null;
     }
@@ -613,6 +648,13 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     setNeedsTapToPlay(false);
     setTorchOn(false);
     setTorchSupported(false);
+    qualityTrackerRef.current = {
+      pendingIssue: null,
+      pendingTicks: 0,
+      cleanTicks: 0,
+      shownIssue: null,
+    };
+    setFrameQualityHint(null);
     setLiveStatusIfChanged('searching');
     setLiveMarkersIfChanged(0);
     setLiveFourCornerIfChanged(false);
@@ -694,11 +736,13 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       corners: CornerQuad,
       sens: number,
       verifiedInnerMarkers = 0,
-      overrideTemplateId?: string
+      overrideTemplateId?: string,
+      overrideAutoCalibrate?: boolean
     ) => {
       const ctx = src.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
       const imgData = ctx.getImageData(0, 0, src.width, src.height);
+      const useAutoCalibrate = overrideAutoCalibrate ?? autoCalibrate;
       const { warped, detected: det, effectiveQuad, wasFlipped180 } = await warpAndScanAsync({
         rgba: imgData.data,
         width: src.width,
@@ -706,6 +750,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         quad: corners,
         config: exam.config,
         sensitivity: sens,
+        autoCalibrate: useAutoCalibrate,
         templates,
         preferredTemplateId: overrideTemplateId ?? selectedTemplateId,
         verifiedCv1239InnerMarkers: verifiedInnerMarkers,
@@ -732,7 +777,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       setSavedNotice('');
       setSavedPaperId(null);
     },
-    [exam.config, exam.roster, selectedTemplateId, templates]
+    [autoCalibrate, exam.config, exam.roster, selectedTemplateId, templates]
   );
 
   const processCapturedCanvas = useCallback(
@@ -827,6 +872,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           quad: cornerRes.quad,
           config: exam.config,
           sensitivity,
+          autoCalibrate,
           templates,
           preferredTemplateId: selectedTemplateId,
           verifiedCv1239InnerMarkers: cornerRes.verifiedInnerMarkers,
@@ -972,6 +1018,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       }
     },
     [
+      autoCalibrate,
       continuousSwapDelayMs,
       detectOptions,
       exam.answerKeys,
@@ -1045,9 +1092,37 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           width: targetW,
           height: targetH,
           options: detectOptions,
+          includeQuality: true,
           transferRgba: true,
         });
         if (cancelled) return;
+
+        // Hysteresis update for real-time blur / glare / low-light viewfinder hints
+        const fq = res.frameQuality;
+        if (fq) {
+          const qt = qualityTrackerRef.current;
+          if (fq.issue && fq.hint) {
+            qt.cleanTicks = 0;
+            if (qt.pendingIssue === fq.issue) {
+              qt.pendingTicks += 1;
+            } else {
+              qt.pendingIssue = fq.issue;
+              qt.pendingTicks = 1;
+            }
+            if (qt.pendingTicks >= 2 && qt.shownIssue !== fq.issue) {
+              qt.shownIssue = fq.issue;
+              setFrameQualityHint({ issue: fq.issue, hint: fq.hint });
+            }
+          } else {
+            qt.pendingIssue = null;
+            qt.pendingTicks = 0;
+            qt.cleanTicks += 1;
+            if (qt.cleanTicks >= 2 && qt.shownIssue !== null) {
+              qt.shownIssue = null;
+              setFrameQualityHint(null);
+            }
+          }
+        }
 
         // Draw live quadrilateral tracking overlay directly over the video
         if (overlay.width !== targetW || overlay.height !== targetH) {
@@ -1348,11 +1423,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       setActiveDeviceId(result.usedDeviceId || '');
 
       const videoTrack = result.stream.getVideoTracks()[0];
-      const caps =
-        videoTrack && typeof videoTrack.getCapabilities === 'function'
-          ? (videoTrack.getCapabilities() as { torch?: boolean })
-          : {};
-      setTorchSupported(Boolean(caps.torch));
+      setTorchSupported(getCameraTorchSupport(result.stream));
+      setTorchOn(false);
 
       if (videoTrack) {
         videoTrack.addEventListener(
@@ -1465,19 +1537,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     };
   }, [activeDeviceId, cameraActive, startCamera]);
 
-  const toggleTorch = async () => {
-    const track = streamRef.current?.getVideoTracks()[0];
-    if (!track) return;
+  const toggleTorch = useCallback(async () => {
+    const stream = streamRef.current;
+    if (!stream) return;
     const next = !torchOn;
-    try {
-      await track.applyConstraints({
-        advanced: [{ torch: next } as MediaTrackConstraintSet],
-      });
+    const ok = await setCameraTorchEnabled(stream, next);
+    if (ok) {
       setTorchOn(next);
-    } catch {
+    } else {
       setTorchSupported(false);
+      setTorchOn(false);
     }
-  };
+  }, [torchOn]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1977,6 +2048,45 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     </button>
                   )}
 
+                  {/* Top-right floating Torch quick-toggle inside live viewfinder */}
+                  {torchSupported && !needsTapToPlay && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleTorch()}
+                      aria-label={torchOn ? 'Tắt đèn Flash' : 'Bật đèn Flash'}
+                      aria-pressed={torchOn}
+                      className={`focus-ring absolute top-3 right-3 z-20 min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md border transition inline-flex items-center gap-1.5 ${
+                        torchOn
+                          ? 'bg-amber-500/95 border-amber-300 text-white shadow-md'
+                          : 'bg-slate-950/70 border-white/20 text-white hover:bg-slate-900/85'
+                      }`}
+                    >
+                      <Flashlight className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{torchOn ? 'Flash Bật' : 'Flash'}</span>
+                    </button>
+                  )}
+
+                  {/* Real-time blur / glare / low-light frame quality warning pill */}
+                  {frameQualityHint && !needsTapToPlay && (
+                    <div
+                      role="status"
+                      data-testid="camera-quality-hint"
+                      className="absolute top-3 left-3 right-28 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-950/85 border border-amber-400/50 text-amber-100 text-xs font-medium backdrop-blur-md shadow-sm"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{frameQualityHint.hint}</span>
+                      {frameQualityHint.issue === 'low_light' && torchSupported && !torchOn && (
+                        <button
+                          type="button"
+                          onClick={() => void toggleTorch()}
+                          className="ml-auto shrink-0 px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[11px] font-bold hover:bg-amber-300 transition"
+                        >
+                          Bật Flash
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   <ScannerLiveStatusPill
                     ref={countdownOverlayRef}
                     continuousMode={continuousMode}
@@ -2169,15 +2279,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   {torchSupported && (
                     <button
                       type="button"
-                      onClick={toggleTorch}
+                      data-testid="camera-torch-btn"
+                      onClick={() => void toggleTorch()}
                       aria-label={torchOn ? 'Tắt đèn flash' : 'Bật đèn flash'}
-                      className={`focus-ring min-h-[52px] min-w-[52px] flex items-center justify-center rounded-xl border transition ${
+                      aria-pressed={torchOn}
+                      className={`focus-ring min-h-[52px] min-w-[52px] sm:px-3.5 inline-flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition ${
                         torchOn
                           ? 'bg-amber-500 border-amber-500 text-white'
-                          : 'bg-surface border-border-subtle text-ink-secondary'
+                          : 'bg-surface border-border-subtle text-ink-secondary hover:border-brand'
                       }`}
                     >
-                      <Flashlight className="w-5 h-5" />
+                      <Flashlight className="w-5 h-5" aria-hidden="true" />
+                      <span className="hidden sm:inline">{torchOn ? 'Tắt Flash' : 'Đèn Flash'}</span>
                     </button>
                   )}
                   {availableCameras.length > 1 && (
@@ -2740,28 +2853,93 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               </>
             )}
 
-            {/* Sensitivity calibration slider */}
+            {/* Sensitivity calibration slider + Auto-threshold Calibration */}
             {sourceCanvas && quad && (
-              <div className="pt-3 border-t border-border-subtle space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <label htmlFor="omr-sensitivity" className="font-medium text-ink-secondary">
-                    Ngưỡng nhận diện nét bút chì
-                  </label>
+              <div className="pt-3 border-t border-border-subtle space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="omr-sensitivity" className="font-medium text-ink-secondary">
+                      Ngưỡng nhận diện nét bút chì
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="auto-calibrate-toggle"
+                      aria-pressed={autoCalibrate}
+                      onClick={() => {
+                        const nextAuto = !autoCalibrate;
+                        setAutoCalibrate(nextAuto);
+                        try {
+                          window.localStorage.setItem(AUTO_CALIBRATE_STORAGE_KEY, String(nextAuto));
+                        } catch {
+                          // Ignore storage write errors
+                        }
+                        void runWarpAndScan(
+                          sourceCanvas,
+                          quad,
+                          sensitivity,
+                          cornerInfo?.verifiedInnerMarkers ?? 0,
+                          undefined,
+                          nextAuto
+                        );
+                      }}
+                      className={`focus-ring min-h-[28px] px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition inline-flex items-center gap-1 ${
+                        autoCalibrate
+                          ? 'bg-brand-soft border-brand/40 text-brand-text'
+                          : 'bg-subtle border-border-subtle text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      <Sparkles className="w-3 h-3" aria-hidden="true" />
+                      <span>Tự cân chỉnh {autoCalibrate ? 'Bật' : 'Tắt'}</span>
+                    </button>
+                  </div>
                   <span className="font-mono tabular-nums text-ink font-semibold">
-                    {Math.round(sensitivity * 100)}%
+                    {Math.round(
+                      (autoCalibrate && detected?.calibratedSensitivity != null
+                        ? detected.calibratedSensitivity
+                        : sensitivity) * 100
+                    )}
+                    %
                   </span>
                 </div>
+                {autoCalibrate && detected?.autoCalibrated && (
+                  <p
+                    data-testid="auto-calibrate-badge"
+                    className="text-[11px] text-brand-text bg-brand-soft/70 border border-brand/20 rounded-lg px-2.5 py-1.5"
+                  >
+                    <strong>Auto {Math.round((detected.calibratedSensitivity ?? sensitivity) * 100)}%</strong>
+                    {detected.calibrationReason ? ` · ${detected.calibrationReason}` : ''}
+                  </p>
+                )}
                 <input
                   id="omr-sensitivity"
                   type="range"
-                  min={0.14}
+                  min={0.12}
                   max={0.36}
                   step={0.02}
-                  value={sensitivity}
+                  value={
+                    autoCalibrate && detected?.calibratedSensitivity != null
+                      ? Math.max(0.12, Math.min(0.36, detected.calibratedSensitivity))
+                      : sensitivity
+                  }
                   onChange={(e) => {
                     const next = Number(e.target.value);
                     setSensitivity(next);
-                    void runWarpAndScan(sourceCanvas, quad, next, cornerInfo?.verifiedInnerMarkers ?? 0);
+                    if (autoCalibrate) {
+                      setAutoCalibrate(false);
+                      try {
+                        window.localStorage.setItem(AUTO_CALIBRATE_STORAGE_KEY, 'false');
+                      } catch {
+                        // Ignore storage write errors
+                      }
+                    }
+                    void runWarpAndScan(
+                      sourceCanvas,
+                      quad,
+                      next,
+                      cornerInfo?.verifiedInnerMarkers ?? 0,
+                      undefined,
+                      false
+                    );
                   }}
                   className="w-full accent-brand"
                 />

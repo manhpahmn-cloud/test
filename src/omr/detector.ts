@@ -37,6 +37,7 @@ import {
 } from './template';
 import { applyHomography, computeRectToQuadHomography, warpRgbaPerspective } from './homography';
 import { joinPart3Columns } from './scoring';
+import { type FrameQualityMetrics, calibrateSheetSensitivity } from './calibration';
 
 export interface BubbleSample {
   u: number;
@@ -66,6 +67,7 @@ export interface CornerDetectionResult {
   confidenceScore: number; // 0..1
   refinedCornersCount?: number; // 0..4 outer black corner squares sub-pixel locked at full resolution
   inferredCorner?: boolean; // true when 1 occluded/glared corner was reconstructed from 3 corners + inner markers
+  frameQuality?: FrameQualityMetrics; // optional live frame blur/glare/low-light assessment
 }
 
 export interface SubpixelCornerResult {
@@ -1859,7 +1861,8 @@ export function analyzeWarpedSheetRgba(
   innerW: number,
   innerH: number,
   config: ExamConfig,
-  sensitivity = 0.24
+  sensitivity = 0.24,
+  autoCalibrate = false
 ): DetectedSheetData {
   const gray = rgbaToGrayscale(warpedData, width, height);
   const bands = measureBandDrift(gray, width, height, offsetX, offsetY, innerW, innerH);
@@ -1884,16 +1887,80 @@ export function analyzeWarpedSheetRgba(
     ).fillScore;
   };
 
-  // 1. SBD (8 digits, 0..9)
-  const sbdDigits: (string | null)[] = [];
-  for (let col = 0; col < SBD_COLS_U.length; col++) {
-    const scores = SBD_ROWS_V.map((v) =>
-      sample(SBD_COLS_U[col], v, SBD_RADIUS_U, SBD_RADIUS_V)
-    );
+  // Pass 1: Sample all bubble score groups so optional auto-threshold calibration can inspect the full sheet distribution
+  const sbdGroups: number[][] = SBD_COLS_U.map((colU) => {
+    const scores = SBD_ROWS_V.map((v) => sample(colU, v, SBD_RADIUS_U, SBD_RADIUS_V));
     const sorted = [...scores].sort((a, b) => a - b);
     const baseline = sorted[Math.floor(sorted.length * 0.4)] ?? 0;
-    const adjusted = scores.map((s) => Math.max(0, s - baseline * 0.85));
-    const res = classifyBubbleGroup(adjusted, sensitivity, 0.1);
+    return scores.map((s) => Math.max(0, s - baseline * 0.85));
+  });
+
+  const examCodeGroups: number[][] = EXAM_CODE_COLS_U.map((colU) => {
+    const scores = EXAM_CODE_ROWS_V.map((v) => sample(colU, v, EXAM_CODE_RADIUS_U, EXAM_CODE_RADIUS_V));
+    const sorted = [...scores].sort((a, b) => a - b);
+    const baseline = sorted[Math.floor(sorted.length * 0.4)] ?? 0;
+    return scores.map((s) => Math.max(0, s - baseline * 0.85));
+  });
+
+  const p1Count = Math.min(40, config.part1Count);
+  const p1Groups: number[][] = [];
+  for (let q = 1; q <= p1Count; q++) {
+    const block = Math.floor((q - 1) / 10);
+    const row = (q - 1) % 10;
+    const v = PART1_ROWS_V[row];
+    p1Groups.push(PART1_BLOCK_COLS_U[block].map((u) => sample(u, v, PART1_RADIUS_U, PART1_RADIUS_V)));
+  }
+
+  const p2Count = Math.min(8, config.part2Count);
+  const p2Groups: number[][][] = [];
+  for (let q = 1; q <= p2Count; q++) {
+    const cols = PART2_QUESTION_COLS_U[q - 1];
+    const qSubs: number[][] = [];
+    for (let si = 0; si < 4; si++) {
+      const v = PART2_ROWS_V[si];
+      qSubs.push([
+        sample(cols[0], v, PART2_RADIUS_U, PART2_RADIUS_V),
+        sample(cols[1], v, PART2_RADIUS_U, PART2_RADIUS_V),
+      ]);
+    }
+    p2Groups.push(qSubs);
+  }
+
+  const p3Count = Math.min(6, config.part3Count);
+  const p3Groups: Array<Array<{ allowedRows: number[]; scores: number[] }>> = [];
+  for (let q = 1; q <= p3Count; q++) {
+    const colsU = PART3_QUESTION_COLS_U[q - 1];
+    const qCols: Array<{ allowedRows: number[]; scores: number[] }> = [];
+    for (let c = 0; c < 4; c++) {
+      const allowedRows = getPart3AllowedRowIndices(c);
+      const scores = allowedRows.map((r) =>
+        sample(colsU[c], PART3_ROWS_V[r], PART3_RADIUS_U, PART3_RADIUS_V)
+      );
+      qCols.push({ allowedRows, scores });
+    }
+    p3Groups.push(qCols);
+  }
+
+  const calibration = autoCalibrate
+    ? calibrateSheetSensitivity(
+        [
+          ...sbdGroups,
+          ...examCodeGroups,
+          ...p1Groups,
+          ...p2Groups.flat(),
+          ...p3Groups.flat().map((g) => g.scores),
+        ],
+        sensitivity
+      )
+    : null;
+  const effectiveSens = calibration ? calibration.effectiveSensitivity : sensitivity;
+  const digitMargin = calibration ? Math.min(0.1, Math.max(0.055, effectiveSens * 0.42)) : 0.1;
+  const answerMargin = calibration ? Math.min(0.11, Math.max(0.06, effectiveSens * 0.45)) : 0.11;
+
+  // 1. SBD (8 digits, 0..9)
+  const sbdDigits: (string | null)[] = [];
+  for (let col = 0; col < sbdGroups.length; col++) {
+    const res = classifyBubbleGroup(sbdGroups[col], effectiveSens, digitMargin);
     confSum += res.confidence;
     confCount++;
     if (res.index === 'MULTI') {
@@ -1912,14 +1979,8 @@ export function analyzeWarpedSheetRgba(
 
   // 2. Mã đề thi (4 digits, 0..9)
   const examCodeDigits: (string | null)[] = [];
-  for (let col = 0; col < EXAM_CODE_COLS_U.length; col++) {
-    const scores = EXAM_CODE_ROWS_V.map((v) =>
-      sample(EXAM_CODE_COLS_U[col], v, EXAM_CODE_RADIUS_U, EXAM_CODE_RADIUS_V)
-    );
-    const sorted = [...scores].sort((a, b) => a - b);
-    const baseline = sorted[Math.floor(sorted.length * 0.4)] ?? 0;
-    const adjusted = scores.map((s) => Math.max(0, s - baseline * 0.85));
-    const res = classifyBubbleGroup(adjusted, sensitivity, 0.1);
+  for (let col = 0; col < examCodeGroups.length; col++) {
+    const res = classifyBubbleGroup(examCodeGroups[col], effectiveSens, digitMargin);
     confSum += res.confidence;
     confCount++;
     if (res.index === 'MULTI') {
@@ -1939,14 +2000,8 @@ export function analyzeWarpedSheetRgba(
   // 3. PHẦN I (up to 40 questions, A/B/C/D)
   const p1Opts: Part1Choice[] = ['A', 'B', 'C', 'D'];
   const part1: DetectedSheetData['part1'] = {};
-  for (let q = 1; q <= Math.min(40, config.part1Count); q++) {
-    const block = Math.floor((q - 1) / 10);
-    const row = (q - 1) % 10;
-    const v = PART1_ROWS_V[row];
-    const scores = PART1_BLOCK_COLS_U[block].map((u) =>
-      sample(u, v, PART1_RADIUS_U, PART1_RADIUS_V)
-    );
-    const res = classifyBubbleGroup(scores, sensitivity, 0.11);
+  for (let q = 1; q <= p1Groups.length; q++) {
+    const res = classifyBubbleGroup(p1Groups[q - 1], effectiveSens, answerMargin);
     confSum += res.confidence;
     confCount++;
     if (res.index === 'MULTI') {
@@ -1963,16 +2018,10 @@ export function analyzeWarpedSheetRgba(
   const subKeys: Part2SubKey[] = ['a', 'b', 'c', 'd'];
   const p2Opts: Part2Choice[] = ['D', 'S'];
   const part2: DetectedSheetData['part2'] = {};
-  for (let q = 1; q <= Math.min(8, config.part2Count); q++) {
-    const cols = PART2_QUESTION_COLS_U[q - 1];
+  for (let q = 1; q <= p2Groups.length; q++) {
     const rowObj = {} as Record<Part2SubKey, Part2Choice | 'MULTI' | null>;
     for (let si = 0; si < 4; si++) {
-      const v = PART2_ROWS_V[si];
-      const scores = [
-        sample(cols[0], v, PART2_RADIUS_U, PART2_RADIUS_V),
-        sample(cols[1], v, PART2_RADIUS_U, PART2_RADIUS_V),
-      ];
-      const res = classifyBubbleGroup(scores, sensitivity, 0.11);
+      const res = classifyBubbleGroup(p2Groups[q - 1][si], effectiveSens, answerMargin);
       confSum += res.confidence;
       confCount++;
       if (res.index === 'MULTI') {
@@ -1990,15 +2039,11 @@ export function analyzeWarpedSheetRgba(
   // 5. PHẦN III (up to 6 questions, 4 columns each)
   const part3: Record<number, string> = {};
   const part3Columns: Record<number, (string | null)[]> = {};
-  for (let q = 1; q <= Math.min(6, config.part3Count); q++) {
-    const colsU = PART3_QUESTION_COLS_U[q - 1];
+  for (let q = 1; q <= p3Groups.length; q++) {
     const detectedCols: (string | null)[] = [];
     for (let c = 0; c < 4; c++) {
-      const allowedRows = getPart3AllowedRowIndices(c);
-      const scores = allowedRows.map((r) =>
-        sample(colsU[c], PART3_ROWS_V[r], PART3_RADIUS_U, PART3_RADIUS_V)
-      );
-      const res = classifyBubbleGroup(scores, sensitivity, 0.11);
+      const { allowedRows, scores } = p3Groups[q - 1][c];
+      const res = classifyBubbleGroup(scores, effectiveSens, answerMargin);
       confSum += res.confidence;
       confCount++;
       if (res.index === 'MULTI') {
@@ -2025,6 +2070,13 @@ export function analyzeWarpedSheetRgba(
     part3Columns,
     warnings,
     averageConfidence: confCount > 0 ? Math.round((confSum / confCount) * 100) / 100 : 1,
+    ...(calibration
+      ? {
+          calibratedSensitivity: calibration.effectiveSensitivity,
+          autoCalibrated: calibration.adjusted,
+          calibrationReason: calibration.reason,
+        }
+      : {}),
   };
 }
 
@@ -2038,7 +2090,8 @@ export function warpAndScanSheetRgba(
   srcH: number,
   quad: CornerQuad,
   config: ExamConfig,
-  sensitivity = 0.24
+  sensitivity = 0.24,
+  autoCalibrate = false
 ) {
   const warped = warpRgbaPerspective(srcData, srcW, srcH, quad, WARP_WIDTH, WARP_HEIGHT);
   const detected = analyzeWarpedSheetRgba(
@@ -2050,7 +2103,8 @@ export function warpAndScanSheetRgba(
     warped.innerW,
     warped.innerH,
     config,
-    sensitivity
+    sensitivity,
+    autoCalibrate
   );
   return { warped, detected };
 }

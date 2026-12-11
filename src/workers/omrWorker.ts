@@ -16,6 +16,7 @@ import {
   warpAndScanWithTemplateAutoDetect,
 } from '../omr/customTemplates';
 import { gradeSheet } from '../omr/scoring';
+import { assessFrameQuality } from '../omr/calibration';
 
 export type OmrWorkerRequest =
   | {
@@ -25,6 +26,7 @@ export type OmrWorkerRequest =
       width: number;
       height: number;
       options: DetectFiducialOptions;
+      includeQuality?: boolean;
     }
   | {
       id: number;
@@ -35,6 +37,7 @@ export type OmrWorkerRequest =
       quad: CornerQuad;
       config: ExamConfig;
       sensitivity: number;
+      autoCalibrate?: boolean;
       templates: SheetTemplate[];
       preferredTemplateId?: string;
       verifiedCv1239InnerMarkers?: number;
@@ -48,6 +51,7 @@ export type OmrWorkerRequest =
       detectOptions: DetectFiducialOptions;
       config: ExamConfig;
       sensitivity: number;
+      autoCalibrate?: boolean;
       templates: SheetTemplate[];
       preferredTemplateId?: string;
       answerKeys?: AnswerKey[];
@@ -133,6 +137,9 @@ workerScope.onmessage = (event: MessageEvent<OmrWorkerRequest>) => {
 
     if (req.type === 'detectCorners') {
       const result = detectFiducialCorners(rgba, req.width, req.height, req.options);
+      if (req.includeQuality) {
+        result.frameQuality = assessFrameQuality(rgba, req.width, req.height);
+      }
       workerScope.postMessage({
         id: req.id,
         ok: true,
@@ -151,7 +158,8 @@ workerScope.onmessage = (event: MessageEvent<OmrWorkerRequest>) => {
         req.sensitivity,
         req.templates,
         req.preferredTemplateId ?? 'auto',
-        req.verifiedCv1239InnerMarkers ?? 0
+        req.verifiedCv1239InnerMarkers ?? 0,
+        Boolean(req.autoCalibrate)
       );
       const serialized = serializeWarpResult(scanRes);
       workerScope.postMessage(
@@ -176,7 +184,8 @@ workerScope.onmessage = (event: MessageEvent<OmrWorkerRequest>) => {
         req.sensitivity,
         req.templates,
         req.preferredTemplateId ?? 'auto',
-        cornerRes.verifiedInnerMarkers
+        cornerRes.verifiedInnerMarkers,
+        Boolean(req.autoCalibrate)
       );
       const alignedCornerInfo: CornerDetectionResult = scanRes.wasFlipped180
         ? {

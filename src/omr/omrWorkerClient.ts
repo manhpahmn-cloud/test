@@ -15,6 +15,7 @@ import {
   warpAndScanWithTemplateAutoDetect,
 } from './customTemplates';
 import { gradeSheet } from './scoring';
+import { assessFrameQuality } from './calibration';
 import type {
   OmrWorkerRequest,
   OmrWorkerResponse,
@@ -26,6 +27,8 @@ export interface DetectCornersWorkerInput {
   width: number;
   height: number;
   options?: DetectFiducialOptions;
+  /** When true, also computes blur/glare/low-light frame quality metrics on the same frame buffer. */
+  includeQuality?: boolean;
   /** Set true when the caller no longer reads `rgba` after posting (zero-copy Transferable). */
   transferRgba?: boolean;
 }
@@ -37,6 +40,7 @@ export interface WarpAndScanWorkerInput {
   quad: CornerQuad;
   config: ExamConfig;
   sensitivity: number;
+  autoCalibrate?: boolean;
   templates: SheetTemplate[];
   preferredTemplateId?: string;
   verifiedCv1239InnerMarkers?: number;
@@ -50,6 +54,7 @@ export interface DetectAndScanWorkerInput {
   detectOptions?: DetectFiducialOptions;
   config: ExamConfig;
   sensitivity: number;
+  autoCalibrate?: boolean;
   templates: SheetTemplate[];
   preferredTemplateId?: string;
   answerKeys?: AnswerKey[];
@@ -176,7 +181,11 @@ export async function detectCornersAsync(
   const options = input.options ?? { mode: 'auto', allow180Flip: true };
   const worker = getOrCreateWorker();
   if (!worker) {
-    return detectFiducialCorners(input.rgba, input.width, input.height, options);
+    const res = detectFiducialCorners(input.rgba, input.width, input.height, options);
+    if (input.includeQuality) {
+      res.frameQuality = assessFrameQuality(input.rgba, input.width, input.height);
+    }
+    return res;
   }
 
   const rgbaBuffer = toTransferableBuffer(input.rgba, Boolean(input.transferRgba));
@@ -190,6 +199,7 @@ export async function detectCornersAsync(
         width: input.width,
         height: input.height,
         options,
+        includeQuality: input.includeQuality,
       },
       [rgbaBuffer]
     );
@@ -199,7 +209,11 @@ export async function detectCornersAsync(
     return payload.result;
   } catch (err) {
     if (workerDisabled || (err instanceof Error && err.message === 'WORKER_UNAVAILABLE')) {
-      return detectFiducialCorners(input.rgba, input.width, input.height, options);
+      const res = detectFiducialCorners(input.rgba, input.width, input.height, options);
+      if (input.includeQuality) {
+        res.frameQuality = assessFrameQuality(input.rgba, input.width, input.height);
+      }
+      return res;
     }
     throw err;
   }
@@ -222,7 +236,8 @@ export async function warpAndScanAsync(
       input.sensitivity,
       input.templates,
       input.preferredTemplateId ?? 'auto',
-      input.verifiedCv1239InnerMarkers ?? 0
+      input.verifiedCv1239InnerMarkers ?? 0,
+      Boolean(input.autoCalibrate)
     );
   }
 
@@ -239,6 +254,7 @@ export async function warpAndScanAsync(
         quad: input.quad,
         config: input.config,
         sensitivity: input.sensitivity,
+        autoCalibrate: input.autoCalibrate,
         templates: input.templates,
         preferredTemplateId: input.preferredTemplateId,
         verifiedCv1239InnerMarkers: input.verifiedCv1239InnerMarkers,
@@ -260,7 +276,8 @@ export async function warpAndScanAsync(
         input.sensitivity,
         input.templates,
         input.preferredTemplateId ?? 'auto',
-        input.verifiedCv1239InnerMarkers ?? 0
+        input.verifiedCv1239InnerMarkers ?? 0,
+        Boolean(input.autoCalibrate)
       );
     }
     throw err;
@@ -286,7 +303,8 @@ export async function detectAndScanSheetAsync(
       input.sensitivity,
       input.templates,
       input.preferredTemplateId ?? 'auto',
-      cornerRes.verifiedInnerMarkers
+      cornerRes.verifiedInnerMarkers,
+      Boolean(input.autoCalibrate)
     );
     const alignedCornerInfo: CornerDetectionResult = scanRes.wasFlipped180
       ? {
@@ -326,6 +344,7 @@ export async function detectAndScanSheetAsync(
         detectOptions,
         config: input.config,
         sensitivity: input.sensitivity,
+        autoCalibrate: input.autoCalibrate,
         templates: input.templates,
         preferredTemplateId: input.preferredTemplateId,
         answerKeys: input.answerKeys,

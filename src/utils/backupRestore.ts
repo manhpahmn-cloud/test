@@ -1,4 +1,4 @@
-import type { Exam, SheetTemplate } from '../types/exam';
+import type { Exam, SavedClassRoster, SheetTemplate } from '../types/exam';
 
 export type BackupRestoreMode = 'merge' | 'replace';
 
@@ -8,11 +8,13 @@ export interface WorkspaceBackupPayload {
   app: 'ChamThi2025';
   exams: Exam[];
   customTemplates: SheetTemplate[];
+  savedClassRosters?: SavedClassRoster[];
 }
 
 export function buildWorkspaceBackupPayload(
   exams: Exam[],
-  customTemplates: SheetTemplate[]
+  customTemplates: SheetTemplate[],
+  savedClassRosters: SavedClassRoster[] = []
 ): WorkspaceBackupPayload {
   return {
     schemaVersion: 2,
@@ -20,6 +22,7 @@ export function buildWorkspaceBackupPayload(
     app: 'ChamThi2025',
     exams,
     customTemplates: customTemplates.filter((t) => !t.isBuiltIn),
+    savedClassRosters,
   };
 }
 
@@ -119,7 +122,14 @@ function sanitizePapers(rawList: unknown[], examId: string): Exam['papers'] {
  */
 export function validateWorkspaceBackupPayload(
   raw: unknown
-): { ok: true; exams: Exam[]; customTemplates: SheetTemplate[] } | { ok: false; error: string } {
+):
+  | {
+      ok: true;
+      exams: Exam[];
+      customTemplates: SheetTemplate[];
+      savedClassRosters: SavedClassRoster[];
+    }
+  | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object') {
     return { ok: false, error: 'Tệp sao lưu không đúng định dạng JSON hợp lệ.' };
   }
@@ -223,11 +233,38 @@ export function validateWorkspaceBackupPayload(
     }
   }
 
-  return { ok: true, exams: cleanExams, customTemplates: cleanTemplates };
+  const cleanClassRosters: SavedClassRoster[] = [];
+  if (Array.isArray(obj.savedClassRosters)) {
+    for (const rawCls of obj.savedClassRosters.slice(0, 100)) {
+      if (!isPlainObject(rawCls) || !isSafeId(rawCls.id)) continue;
+      if (typeof rawCls.name !== 'string' || !rawCls.name.trim()) continue;
+      const students = sanitizeRoster(rawCls.students) ?? {};
+      cleanClassRosters.push({
+        id: rawCls.id.trim().replace(/[^a-zA-Z0-9_\-]/g, '_'),
+        name: rawCls.name.trim().slice(0, 120),
+        students,
+        updatedAt:
+          typeof rawCls.updatedAt === 'string' && rawCls.updatedAt.trim()
+            ? rawCls.updatedAt.slice(0, 64)
+            : new Date().toISOString(),
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    exams: cleanExams,
+    customTemplates: cleanTemplates,
+    savedClassRosters: cleanClassRosters,
+  };
 }
 
-export function triggerBackupJsonDownload(exams: Exam[], customTemplates: SheetTemplate[]): string {
-  const payload = buildWorkspaceBackupPayload(exams, customTemplates);
+export function triggerBackupJsonDownload(
+  exams: Exam[],
+  customTemplates: SheetTemplate[],
+  savedClassRosters: SavedClassRoster[] = []
+): string {
+  const payload = buildWorkspaceBackupPayload(exams, customTemplates, savedClassRosters);
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const datePart = new Date().toISOString().slice(0, 10);

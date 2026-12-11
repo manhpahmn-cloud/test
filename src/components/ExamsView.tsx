@@ -12,10 +12,17 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import type { AnswerKey, AppTab, Exam, ExamConfig, SheetTemplate } from '../types/exam';
+import type {
+  AnswerKey,
+  AppTab,
+  Exam,
+  ExamConfig,
+  SavedClassRoster,
+  SheetTemplate,
+} from '../types/exam';
 import { SUBJECT_PRESETS, createEmptyAnswerKey } from '../data/presets';
 import { computeExamStats, roundScore } from '../omr/scoring';
-import { computeRosterProgress } from '../utils/rosterUtils';
+import { computeRosterProgress, mergeSavedClassRosters } from '../utils/rosterUtils';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ModalSheet } from './ui/ModalSheet';
 import { Button } from './ui/Button';
@@ -25,6 +32,7 @@ interface ExamsViewProps {
   exams: Exam[];
   activeExam: Exam | null;
   templates?: SheetTemplate[];
+  savedClassRosters?: SavedClassRoster[];
   onSelectExam: (id: string) => void;
   onCreateExam: (payload: {
     name: string;
@@ -34,6 +42,8 @@ interface ExamsViewProps {
     templateId?: string;
     config: ExamConfig;
     initialKey: AnswerKey;
+    roster?: Record<string, string>;
+    classRosterIds?: string[];
   }) => void;
   onDeleteExam: (id: string) => void;
   onUpdateConfig: (examId: string, config: ExamConfig) => void;
@@ -48,6 +58,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
   exams,
   activeExam,
   templates = [],
+  savedClassRosters = [],
   onSelectExam,
   onCreateExam,
   onDeleteExam,
@@ -70,6 +81,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
   const [createTemplateId, setCreateTemplateId] = useState('auto');
   const [configDraft, setConfigDraft] = useState<ExamConfig>(SUBJECT_PRESETS[0].config);
   const [firstKeyCode, setFirstKeyCode] = useState('0101');
+  const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
   const [formError, setFormError] = useState('');
 
   const [editConfig, setEditConfig] = useState<ExamConfig>(
@@ -85,6 +97,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
     setCreateTemplateId('auto');
     setConfigDraft({ ...SUBJECT_PRESETS[0].config });
     setFirstKeyCode('0101');
+    setSelectedClassIds([]);
     setShowCreateAdvanced(false);
     setFormError('');
     setShowCreateModal(true);
@@ -114,6 +127,9 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
       setFormError('Cần ít nhất 1 câu hỏi trắc nghiệm ở Phần I, II hoặc III.');
       return;
     }
+    const selectedClasses = savedClassRosters.filter((c) => selectedClassIds.includes(c.id));
+    const mergedRoster =
+      selectedClasses.length > 0 ? mergeSavedClassRosters(selectedClasses) : undefined;
     onCreateExam({
       name: name.trim(),
       subject: subject.trim() || 'Trắc nghiệm',
@@ -122,9 +138,23 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
       templateId: createTemplateId,
       config: configDraft,
       initialKey: createEmptyAnswerKey(cleanCode, configDraft),
+      roster: mergedRoster && Object.keys(mergedRoster).length > 0 ? mergedRoster : undefined,
+      classRosterIds: selectedClassIds.length > 0 ? selectedClassIds : undefined,
     });
     setShowCreateModal(false);
   };
+
+  const toggleCreateClassId = (classId: string) => {
+    setSelectedClassIds((prev) =>
+      prev.includes(classId) ? prev.filter((id) => id !== classId) : [...prev, classId]
+    );
+  };
+
+  const selectedCreateRosterCount = useMemo(() => {
+    if (selectedClassIds.length === 0) return 0;
+    const chosen = savedClassRosters.filter((c) => selectedClassIds.includes(c.id));
+    return Object.keys(mergeSavedClassRosters(chosen)).length;
+  }, [savedClassRosters, selectedClassIds]);
 
   const openConfigModal = () => {
     if (!activeExam) return;
@@ -490,6 +520,47 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
               })}
             </div>
           </div>
+
+          {savedClassRosters.length > 0 && (
+            <div className="space-y-2" data-testid="create-exam-class-picker">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-medium text-ink-secondary">
+                  Gán lớp từ Kho Danh sách (tùy chọn)
+                </span>
+                {selectedClassIds.length > 0 && (
+                  <span className="text-xs font-mono tabular-nums text-brand-text font-semibold">
+                    Đã chọn {selectedClassIds.length} lớp · {selectedCreateRosterCount} HS
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {savedClassRosters.map((cls) => {
+                  const selected = selectedClassIds.includes(cls.id);
+                  const count = Object.keys(cls.students).length;
+                  return (
+                    <button
+                      key={cls.id}
+                      type="button"
+                      onClick={() => toggleCreateClassId(cls.id)}
+                      aria-pressed={selected}
+                      className={`focus-ring min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition inline-flex items-center gap-1.5 ${
+                        selected
+                          ? 'border-brand bg-brand-soft text-brand-text'
+                          : 'border-border-subtle bg-subtle text-ink-secondary hover:border-border-strong hover:text-ink'
+                      }`}
+                    >
+                      <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{cls.name}</span>
+                      <span className="font-mono tabular-nums opacity-75">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-ink-muted">
+                Chọn nhiều lớp thi chung 1 đề để tự ghép họ tên và bật bảng so sánh phổ điểm giữa các lớp.
+              </p>
+            </div>
+          )}
 
           {/* Collapsible advanced configuration */}
           <div className="border-t border-border-subtle pt-3">
