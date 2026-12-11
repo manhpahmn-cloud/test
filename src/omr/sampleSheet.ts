@@ -1,13 +1,14 @@
-import type {
-  AnswerKey,
-  DetectedSheetData,
-  Exam,
-  ExamConfig,
-  GradeBreakdown,
-  Part1Choice,
-  Part2Choice,
-  Part2SubKey,
-  SheetTemplate,
+import {
+  BUILT_IN_CV1239_TEMPLATE_ID,
+  type AnswerKey,
+  type DetectedSheetData,
+  type Exam,
+  type ExamConfig,
+  type GradeBreakdown,
+  type Part1Choice,
+  type Part2Choice,
+  type Part2SubKey,
+  type SheetTemplate,
 } from '../types/exam';
 import {
   EXAM_CODE_COLS_U,
@@ -487,8 +488,8 @@ export function drawGradingOverlay(
     ctx.restore();
   };
 
-  // Custom SheetTemplate grading overlay path
-  if (templateUsed && !templateUsed.isBuiltIn) {
+  // Custom & built-in 4-corner SheetTemplate grading overlay path
+  if (templateUsed && templateUsed.id !== BUILT_IN_CV1239_TEMPLATE_ID) {
     drawCornerBrackets([
       { u: 0, v: 0 },
       { u: 1, v: 0 },

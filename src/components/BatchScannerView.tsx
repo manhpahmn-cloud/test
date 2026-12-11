@@ -21,17 +21,18 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
-import type {
-  CornerQuad,
-  DetectedSheetData,
-  Exam,
-  GradeBreakdown,
-  GradedPaper,
-  Part1Choice,
-  Part2Choice,
-  Part2SubKey,
-  SheetTemplate,
-  StudentNameSource,
+import {
+  BUILT_IN_CV1239_TEMPLATE_ID,
+  type CornerQuad,
+  type DetectedSheetData,
+  type Exam,
+  type GradeBreakdown,
+  type GradedPaper,
+  type Part1Choice,
+  type Part2Choice,
+  type Part2SubKey,
+  type SheetTemplate,
+  type StudentNameSource,
 } from '../types/exam';
 import type { CornerDetectionResult } from '../omr/detector';
 import { buildDetectFiducialOptions } from '../omr/customTemplates';
@@ -2338,7 +2339,11 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                     quad={inspectedItem.quad}
                     expectedCornerSideRatio={
                       inspectedItem.detected?.templateIdUsed &&
-                      templates.find((t) => t.id === inspectedItem.detected?.templateIdUsed && !t.isBuiltIn)
+                      templates.find(
+                        (t) =>
+                          t.id === inspectedItem.detected?.templateIdUsed &&
+                          t.id !== BUILT_IN_CV1239_TEMPLATE_ID
+                      )
                         ? 0.022
                         : undefined
                     }

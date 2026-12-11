@@ -1169,11 +1169,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           }
         }
 
-        const hasCustomTemplates = templates.some((t) => !t.isBuiltIn);
+        const hasFourCornerTemplates = templates.some((t) => t.id !== BUILT_IN_CV1239_TEMPLATE_ID);
         const allowFourCornerCustom =
           res.foundCount === 4 &&
           (res.refinedCornersCount ?? 0) >= 3 &&
-          hasCustomTemplates &&
+          hasFourCornerTemplates &&
           selectedTemplateId !== BUILT_IN_CV1239_TEMPLATE_ID;
         const isSheetLocked =
           res.autoDetected && (res.verifiedInnerMarkers >= 3 || allowFourCornerCustom);
@@ -2791,7 +2791,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   imageCanvas={sourceCanvas}
                   quad={quad}
                   expectedCornerSideRatio={
-                    activeTemplateUsed && !activeTemplateUsed.isBuiltIn ? 0.022 : undefined
+                    activeTemplateUsed && activeTemplateUsed.id !== BUILT_IN_CV1239_TEMPLATE_ID
+                      ? 0.022
+                      : undefined
                   }
                   onChange={(nextQuad) => setQuad(nextQuad)}
                   onAutoReset={() => {

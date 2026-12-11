@@ -13,7 +13,7 @@ import type {
 import { createInitialSeedExams } from '../data/presets';
 import { applyAnswerKeyAnomalyFix, gradeSheet } from '../omr/scoring';
 import { type BatchDuplicatePolicy, mergeBatchIntoPapers } from '../omr/batch';
-import { CV1239_BUILT_IN_TEMPLATE } from '../omr/customTemplates';
+import { ALL_BUILT_IN_TEMPLATES } from '../omr/customTemplates';
 import { auth, googleProvider } from '../firebase';
 import {
   deleteExamFromCloud,
@@ -787,7 +787,7 @@ export function useExamStore() {
   }, []);
 
   const allTemplates = useMemo<SheetTemplate[]>(
-    () => [CV1239_BUILT_IN_TEMPLATE, ...customTemplates],
+    () => [...ALL_BUILT_IN_TEMPLATES, ...customTemplates],
     [customTemplates]
   );
 

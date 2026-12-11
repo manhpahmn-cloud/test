@@ -185,8 +185,10 @@ export function calibrateSheetSensitivity(
   const emptyP90 = percentile(emptyScores, 0.9);
   const minSignalFloor = Math.max(0.105, emptyP90 + 0.045);
 
+  const validGroupCount = scoreGroups.filter((g) => g.length >= 2).length;
   const filledCandidates = potentialFilled.filter((s) => s >= minSignalFloor);
-  if (filledCandidates.length < 4) {
+  const minRequiredCandidates = Math.max(4, Math.min(8, Math.ceil(validGroupCount * 0.12)));
+  if (filledCandidates.length < minRequiredCandidates) {
     return {
       effectiveSensitivity: safeBase,
       baseSensitivity: safeBase,

@@ -44,6 +44,9 @@ import {
 } from './detector';
 import { joinPart3Columns } from './scoring';
 import { calibrateSheetSensitivity } from './calibration';
+import { STANDARD_BUILT_IN_TEMPLATES } from './standardTemplates';
+
+export { STANDARD_BUILT_IN_TEMPLATES };
 
 export function buildDetectFiducialOptions(
   preferredTemplateId: string | undefined,
@@ -150,6 +153,11 @@ export const CV1239_BUILT_IN_TEMPLATE: SheetTemplate = {
     nameStripRegion: { u0: 0.05, u1: 0.62, v0: 0.14, v1: 0.23 },
   },
 };
+
+export const ALL_BUILT_IN_TEMPLATES: SheetTemplate[] = [
+  CV1239_BUILT_IN_TEMPLATE,
+  ...STANDARD_BUILT_IN_TEMPLATES,
+];
 
 /**
  * Built-in ready-to-import classic 50-question multiple-choice template preset
@@ -1707,10 +1715,14 @@ export function inferTemplateGeometryFromWarpedGray(
   );
   if (circles.length < 24) return null;
 
+  const sheetAspect = innerH / Math.max(1, innerW);
+  const maxRvClamp = Math.min(0.032, Math.max(0.014, 0.018 / Math.max(0.5, sheetAspect)));
+  const maxDenseGapV = Math.min(0.075, Math.max(0.048, 0.046 * (1.45 / Math.max(0.55, sheetAspect))));
+
   const ruList = circles.map((c) => c.ru).sort((a, b) => a - b);
   const rvList = circles.map((c) => c.rv).sort((a, b) => a - b);
   const medRu = round4(Math.max(0.006, Math.min(0.018, ruList[Math.floor(ruList.length * 0.5)])));
-  const medRv = round4(Math.max(0.0045, Math.min(0.014, rvList[Math.floor(rvList.length * 0.5)])));
+  const medRv = round4(Math.max(0.0045, Math.min(maxRvClamp, rvList[Math.floor(rvList.length * 0.5)])));
 
   // --- 1. Group circles into horizontal row-bands (fixed-seed tolerance avoids cluster drift) ---
   const rowTolV = Math.max(0.007, medRv * 1.12);
@@ -1938,22 +1950,42 @@ export function inferTemplateGeometryFromWarpedGray(
     }
     if (cleanBandRows.length < 4) continue;
 
+    // Strip dark-letter printed header rows like (A)(B)(C)(D) on 4-col answer signatures BEFORE vertical segment
+    // splitting so they never act as a bridge gluing an upper SBD/Mã đề grid onto a lower Part I block (e.g. FormHorizontal).
+    let rowsForSplit = cleanBandRows;
+    if (sig.cols === 4) {
+      const bandInnerMins = cleanBandRows.map(
+        (r) => r.circles.reduce((s, x) => s + x.innerMin, 0) / Math.max(1, r.circles.length)
+      );
+      const sortedBandInner = [...bandInnerMins].sort((a, b) => a - b);
+      const sigMedInnerMin = sortedBandInner[Math.floor(sortedBandInner.length * 0.5)] ?? 220;
+      const filteredBandRows = cleanBandRows.filter((_r, idx) => {
+        if (sigMedInnerMin > 195 && bandInnerMins[idx] < 155) {
+          return false;
+        }
+        return true;
+      });
+      if (filteredBandRows.length >= 4) {
+        rowsForSplit = filteredBandRows;
+      }
+    }
+
     const denseGaps: number[] = [];
-    for (let i = 1; i < cleanBandRows.length; i++) {
-      const g = cleanBandRows[i].v - cleanBandRows[i - 1].v;
-      if (g >= 0.012 && g <= 0.048) denseGaps.push(g);
+    for (let i = 1; i < rowsForSplit.length; i++) {
+      const g = rowsForSplit[i].v - rowsForSplit[i - 1].v;
+      if (g >= 0.012 && g <= maxDenseGapV) denseGaps.push(g);
     }
     denseGaps.sort((a, b) => a - b);
     const localStep = denseGaps.length > 0 ? denseGaps[Math.floor(denseGaps.length * 0.35)] : 0.026;
-    const splitThresh = Math.max(0.044, localStep * 1.75);
+    const splitThresh = Math.max(0.044, localStep * 1.72);
 
-    const verticalSegments: Array<typeof cleanBandRows> = [[cleanBandRows[0]]];
-    for (let i = 1; i < cleanBandRows.length; i++) {
-      const gap = cleanBandRows[i].v - cleanBandRows[i - 1].v;
+    const verticalSegments: Array<typeof rowsForSplit> = [[rowsForSplit[0]]];
+    for (let i = 1; i < rowsForSplit.length; i++) {
+      const gap = rowsForSplit[i].v - rowsForSplit[i - 1].v;
       if (gap > splitThresh) {
-        verticalSegments.push([cleanBandRows[i]]);
+        verticalSegments.push([rowsForSplit[i]]);
       } else {
-        verticalSegments[verticalSegments.length - 1].push(cleanBandRows[i]);
+        verticalSegments[verticalSegments.length - 1].push(rowsForSplit[i]);
       }
     }
 
@@ -2031,7 +2063,8 @@ export function inferTemplateGeometryFromWarpedGray(
         .filter((x) => x.count >= minOcc)
         .map((x) => x.idx);
 
-      // Trim leading column if it is a much sparser or darker question-number/digit-label strip
+      // Trim leading OR trailing column if it is a sparser/darker label strip or vertical text column
+      // (e.g., (0)..(9) labels on left, or vertical "TÔ KÍN SỐ BÁO DANH VÀ MÃ ĐỀ" text next to Mã đề on Form_40)
       if (activeColIndices.length >= 3) {
         const c0Pts = colBuckets[activeColIndices[0]];
         const c1Pts = colBuckets[activeColIndices[1]];
@@ -2039,6 +2072,55 @@ export function inferTemplateGeometryFromWarpedGray(
         const c1Min = c1Pts.reduce((s, p) => s + p.innerMin, 0) / Math.max(1, c1Pts.length);
         if (c0Pts.length < c1Pts.length * 0.72 || (c0Min < 145 && c1Min > 210)) {
           activeColIndices = activeColIndices.slice(1);
+        }
+      }
+      if (activeColIndices.length >= 4) {
+        const lastIdx = activeColIndices.length - 1;
+        const cLastPts = colBuckets[activeColIndices[lastIdx]];
+        const peerPts = activeColIndices.slice(0, lastIdx).map((ci) => colBuckets[ci]);
+        const peerAvgCount =
+          peerPts.reduce((s, arr) => s + arr.length, 0) / Math.max(1, peerPts.length);
+        const peerAvgInnerMin =
+          peerPts.reduce(
+            (s, arr) => s + arr.reduce((a, p) => a + p.innerMin, 0) / Math.max(1, arr.length),
+            0
+          ) / Math.max(1, peerPts.length);
+        const peerAvgInnerMean =
+          peerPts.reduce(
+            (s, arr) => s + arr.reduce((a, p) => a + p.innerMean, 0) / Math.max(1, arr.length),
+            0
+          ) / Math.max(1, peerPts.length);
+        const peerAvgPass =
+          peerPts.reduce(
+            (s, arr) => s + arr.reduce((a, p) => a + p.passRays, 0) / Math.max(1, arr.length),
+            0
+          ) / Math.max(1, peerPts.length);
+        const cLastMin =
+          cLastPts.reduce((s, p) => s + p.innerMin, 0) / Math.max(1, cLastPts.length);
+        const cLastMean =
+          cLastPts.reduce((s, p) => s + p.innerMean, 0) / Math.max(1, cLastPts.length);
+        const cLastPass =
+          cLastPts.reduce((s, p) => s + p.passRays, 0) / Math.max(1, cLastPts.length);
+        const meanColsU = activeColIndices.map(
+          (ci) => colBuckets[ci].reduce((s, p) => s + p.u, 0) / Math.max(1, colBuckets[ci].length)
+        );
+        const peerGaps: number[] = [];
+        for (let gi = 1; gi < lastIdx; gi++) {
+          peerGaps.push(meanColsU[gi] - meanColsU[gi - 1]);
+        }
+        const medPeerGap =
+          peerGaps.length > 0
+            ? [...peerGaps].sort((a, b) => a - b)[Math.floor(peerGaps.length * 0.5)]
+            : 0.04;
+        const lastGap = meanColsU[lastIdx] - meanColsU[lastIdx - 1];
+        const isTrailingTextPhantom =
+          cLastPts.length < peerAvgCount * 0.72 ||
+          cLastMin < peerAvgInnerMin - 45 ||
+          cLastMean < peerAvgInnerMean - 20 ||
+          cLastPass < peerAvgPass - 1.8 ||
+          (lastGap > medPeerGap * 1.1 && cLastPass < peerAvgPass - 0.6);
+        if (isTrailingTextPhantom) {
+          activeColIndices = activeColIndices.slice(0, lastIdx);
         }
       }
 
@@ -2051,7 +2133,7 @@ export function inferTemplateGeometryFromWarpedGray(
         Math.max(0.006, Math.min(0.018, localRuSorted[Math.floor(localRuSorted.length * 0.5)]))
       );
       const bRv = round4(
-        Math.max(0.0045, Math.min(0.014, localRvSorted[Math.floor(localRvSorted.length * 0.5)]))
+        Math.max(0.0045, Math.min(maxRvClamp, localRvSorted[Math.floor(localRvSorted.length * 0.5)]))
       );
 
       const colCoordsU = activeColIndices.map((ci) => {
@@ -2164,25 +2246,127 @@ export function inferTemplateGeometryFromWarpedGray(
     examCodeBlock = codeCandidates23[0];
   }
 
-  // If ExamCode/SBD got 9 rows due to 1 noisy row while peer has 10 rows at same [v0, v1], align 10 rows cleanly!
-  if (sbdBlock && sbdBlock.rows === 10 && examCodeBlock && examCodeBlock.rows === 9) {
-    if (Math.abs(examCodeBlock.v0 - sbdBlock.v0) <= 0.035 && examCodeBlock.v1 < sbdBlock.v1 - 0.012) {
-      examCodeBlock = {
-        ...examCodeBlock,
+  // Symmetric 9-to-10 row recovery for SBD & ExamCode (e.g. Form_60 SBD row 0 touching top border!)
+  const probeDigitRowRingEnergy = (blk: GridBlock2D, candV: number): number => {
+    if (candV < 0.02 || candV > 0.98) return -1;
+    let sum = 0;
+    for (const cu of blk.colCoordsU) {
+      sum += measureHollowBubbleRingDetail(
+        gray,
+        width,
+        height,
+        offsetX,
+        offsetY,
+        innerW,
+        innerH,
+        cu,
+        candV,
+        blk.radiusU,
+        blk.radiusV
+      ).score;
+    }
+    return sum / Math.max(1, blk.colCoordsU.length);
+  };
+
+  const recoverNineToTenRows = (
+    target: GridBlock2D,
+    peer?: GridBlock2D
+  ): GridBlock2D => {
+    if (target.rows !== 9) return target;
+    if (peer && peer.rows === 10) {
+      const sameBottom = Math.abs(target.v1 - peer.v1) <= 0.025;
+      const sameTop = Math.abs(target.v0 - peer.v0) <= 0.025;
+      if (
+        (sameTop && sameBottom) ||
+        (sameBottom && Math.abs(target.v0 - peer.rowCoordsV[1]) <= 0.02) ||
+        (sameTop && Math.abs(target.v1 - peer.rowCoordsV[8]) <= 0.02)
+      ) {
+        return {
+          ...target,
+          rows: 10,
+          v0: peer.v0,
+          v1: peer.v1,
+          rowStep: peer.rowStep,
+          rowCoordsV: [...peer.rowCoordsV],
+        };
+      }
+    }
+    const step = target.rowStep;
+    const topCand = round4(target.v0 - step);
+    const botCand = round4(target.v1 + step);
+    const topScore = probeDigitRowRingEnergy(target, topCand);
+    const botScore = probeDigitRowRingEnergy(target, botCand);
+    if (topScore > botScore) {
+      const nextRows = [topCand, ...target.rowCoordsV];
+      return {
+        ...target,
         rows: 10,
-        v0: sbdBlock.v0,
-        v1: sbdBlock.v1,
-        rowCoordsV: [...sbdBlock.rowCoordsV],
+        v0: topCand,
+        rowCoordsV: nextRows,
       };
     }
-  } else if (examCodeBlock && examCodeBlock.rows === 9) {
-    examCodeBlock = {
-      ...examCodeBlock,
+    const nextRows = [...target.rowCoordsV, botCand];
+    return {
+      ...target,
       rows: 10,
-      v1: round4(examCodeBlock.v1 + examCodeBlock.rowStep),
-      rowCoordsV: [...examCodeBlock.rowCoordsV, round4(examCodeBlock.v1 + examCodeBlock.rowStep)],
+      v1: botCand,
+      rowCoordsV: nextRows,
     };
+  };
+
+  if (sbdBlock && sbdBlock.rows === 9) {
+    const peer10 =
+      examCodeBlock && examCodeBlock.rows === 10
+        ? examCodeBlock
+        : fourColBlocks.find((b) => b.rows === 10 && Math.abs(b.v1 - sbdBlock!.v1) <= 0.025);
+    sbdBlock = recoverNineToTenRows(sbdBlock, peer10);
   }
+  if (examCodeBlock && examCodeBlock.rows === 9) {
+    const peer10 =
+      sbdBlock && sbdBlock.rows === 10
+        ? sbdBlock
+        : fourColBlocks.find((b) => b.rows === 10 && Math.abs(b.v1 - examCodeBlock!.v1) <= 0.025);
+    examCodeBlock = recoverNineToTenRows(examCodeBlock, peer10);
+  }
+
+  // Regularize uniform 10-row SBD / ExamCode grids via linear least-squares so tight cell borders
+  // never pull individual rows 3-4px off-center onto horizontal grid lines (e.g. Form50 / Form120 / Horizontal)
+  const regularizeUniformTenRows = (blk: GridBlock2D | undefined): GridBlock2D | undefined => {
+    if (!blk || blk.rowCoordsV.length !== 10) return blk;
+    const n = 10;
+    const meanX = 4.5;
+    let meanY = 0;
+    for (let i = 0; i < n; i++) meanY += blk.rowCoordsV[i];
+    meanY /= n;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < n; i++) {
+      const dx = i - meanX;
+      num += dx * (blk.rowCoordsV[i] - meanY);
+      den += dx * dx;
+    }
+    const slope = num / Math.max(1e-6, den);
+    const intercept = meanY - slope * meanX;
+    let maxRes = 0;
+    for (let i = 0; i < n; i++) {
+      maxRes = Math.max(maxRes, Math.abs(blk.rowCoordsV[i] - (intercept + slope * i)));
+    }
+    if (slope <= 0.01 || maxRes > slope * 0.4) return blk;
+    const nextRows = blk.rowCoordsV.map((v, i) => {
+      const fit = intercept + slope * i;
+      return round4(fit * 0.8 + v * 0.2);
+    });
+    return {
+      ...blk,
+      v0: nextRows[0],
+      v1: nextRows[9],
+      rowStep: slope,
+      rowCoordsV: nextRows,
+    };
+  };
+
+  sbdBlock = regularizeUniformTenRows(sbdBlock);
+  examCodeBlock = regularizeUniformTenRows(examCodeBlock);
 
   // Handle 4-col 10-row upper block ambiguity (e.g. CV 1239 4-col Exam Code vs Form_40 4-col Q1-10!)
   const p1BlocksChosen: GridBlock2D[] = [];
@@ -2859,11 +3043,22 @@ export function warpAndScanWithTemplateAutoDetect(
   const templates =
     allTemplates.length > 0 ? allTemplates : [CV1239_BUILT_IN_TEMPLATE];
 
+  const computeMeasuredAspect = (useQuad: CornerQuad): number => {
+    const topW = Math.hypot(useQuad.tr.x - useQuad.tl.x, useQuad.tr.y - useQuad.tl.y);
+    const botW = Math.hypot(useQuad.br.x - useQuad.bl.x, useQuad.br.y - useQuad.bl.y);
+    const leftH = Math.hypot(useQuad.bl.x - useQuad.tl.x, useQuad.bl.y - useQuad.tl.y);
+    const rightH = Math.hypot(useQuad.br.x - useQuad.tr.x, useQuad.br.y - useQuad.tr.y);
+    return (leftH + rightH) / Math.max(1, topW + botW);
+  };
+
   const runSingleTemplate = (
     tpl: SheetTemplate,
     useQuad: CornerQuad,
     flipped180: boolean
   ): WarpAndScanTemplateResult & { gridHitRate: number } => {
+    const measuredAspect = computeMeasuredAspect(useQuad);
+    const aspectPenalty = Math.min(0.45, Math.abs(measuredAspect - tpl.aspectRatio) * 0.55);
+
     if (tpl.id === BUILT_IN_CV1239_TEMPLATE_ID) {
       const res = warpAndScanSheetRgba(rgba, srcW, srcH, useQuad, config, sensitivity, autoCalibrate);
       const answeredP1 = Object.values(res.detected.part1).filter((v) => v && v !== 'MULTI').length;
@@ -2876,7 +3071,12 @@ export function warpAndScanWithTemplateAutoDetect(
         0,
         Math.min(
           1,
-          res.detected.averageConfidence * 0.4 + answerRatio * 0.22 + cleanSbd + cleanCode + markerBonus
+          res.detected.averageConfidence * 0.4 +
+            answerRatio * 0.22 +
+            cleanSbd +
+            cleanCode +
+            markerBonus -
+            aspectPenalty
         )
       );
       return {
@@ -2895,18 +3095,10 @@ export function warpAndScanWithTemplateAutoDetect(
     }
 
     const innerW = WARP_WIDTH;
-    const innerH = Math.max(600, Math.min(2000, Math.round(innerW * tpl.aspectRatio)));
+    const innerH = Math.max(450, Math.min(2000, Math.round(innerW * tpl.aspectRatio)));
 
     const warped = warpRgbaPerspective(rgba, srcW, srcH, useQuad, innerW, innerH, 0.05, 0.035);
     const gray = rgbaToGrayscale(warped.data, warped.width, warped.height);
-
-    // Quad physical aspect ratio check
-    const topW = Math.hypot(useQuad.tr.x - useQuad.tl.x, useQuad.tr.y - useQuad.tl.y);
-    const botW = Math.hypot(useQuad.br.x - useQuad.bl.x, useQuad.br.y - useQuad.bl.y);
-    const leftH = Math.hypot(useQuad.bl.x - useQuad.tl.x, useQuad.bl.y - useQuad.tl.y);
-    const rightH = Math.hypot(useQuad.br.x - useQuad.tr.x, useQuad.br.y - useQuad.tr.y);
-    const measuredAspect = (leftH + rightH) / Math.max(1, topW + botW);
-    const aspectPenalty = Math.min(0.25, Math.abs(measuredAspect - tpl.aspectRatio) * 0.4);
 
     const gridHitRate = measureTemplateGridFitOnWarpedGray(
       gray,
@@ -2980,8 +3172,21 @@ export function warpAndScanWithTemplateAutoDetect(
     if (templates.length === 1) {
       return runSingleTemplate(templates[0], useQuad, flipped180);
     }
+    // Fast short-circuit when >=4 CV 1239 intermediate fiducial markers are verified
+    if (verifiedCv1239InnerMarkers >= 4) {
+      const cvTpl = templates.find((t) => t.id === BUILT_IN_CV1239_TEMPLATE_ID);
+      if (cvTpl) {
+        return runSingleTemplate(cvTpl, useQuad, flipped180);
+      }
+    }
+    // Filter candidates by physical orientation / aspect ratio so landscape sheets skip portrait templates and vice-versa
+    const measuredAspect = computeMeasuredAspect(useQuad);
+    const aspectMatched = templates.filter(
+      (t) => Math.abs(t.aspectRatio - measuredAspect) <= 0.42
+    );
+    const candidates = aspectMatched.length > 0 ? aspectMatched : templates;
     let bestCandidate: (WarpAndScanTemplateResult & { gridHitRate: number }) | null = null;
-    for (const tpl of templates) {
+    for (const tpl of candidates) {
       const candidate = runSingleTemplate(tpl, useQuad, flipped180);
       if (!bestCandidate || candidate.matchScore > bestCandidate.matchScore) {
         bestCandidate = candidate;

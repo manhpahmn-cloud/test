@@ -2958,6 +2958,554 @@ test('Saved Class Rosters merge, multi-class comparison, cross-exam comparison, 
   }
 });
 
+test('All 7 built-in Vietnamese templates (CV 1239 + 40/50/60/100/120/Horizontal) auto-detect and grade 100%', async () => {
+  const {
+    ALL_BUILT_IN_TEMPLATES,
+    STANDARD_BUILT_IN_TEMPLATES,
+    renderCustomTemplateSampleRgba,
+    warpAndScanWithTemplateAutoDetect,
+  } = await import('./customTemplates');
+
+  assert.equal(ALL_BUILT_IN_TEMPLATES.length, 7);
+  assert.equal(STANDARD_BUILT_IN_TEMPLATES.length, 6);
+
+  const letters: Part1Choice[] = ['A', 'B', 'C', 'D'];
+  for (const tpl of STANDARD_BUILT_IN_TEMPLATES) {
+    const totalQ = tpl.geometry.part1Blocks.reduce((sum, b) => sum + b.questionCount, 0);
+    const targetSbd = '240589';
+    const targetCode = '307';
+    const targetP1: Record<number, Part1Choice> = {};
+    for (let q = 1; q <= totalQ; q++) {
+      targetP1[q] = letters[(q * 5 + totalQ) % 4];
+    }
+
+    const rendered = renderCustomTemplateSampleRgba(tpl, {
+      width: tpl.aspectRatio < 1 ? 1200 : 1000,
+      sbd: targetSbd,
+      examCode: targetCode,
+      part1Answers: targetP1,
+    });
+
+    const det = detectFiducialCorners(rendered.data, rendered.width, rendered.height, {
+      mode: 'auto',
+      allow180Flip: true,
+    });
+    assert.equal(det.autoDetected, true, `${tpl.id}: fiducial auto-detect failed`);
+    assert.equal(det.foundCount, 4, `${tpl.id}: expected 4 corners`);
+
+    const cfg: ExamConfig = {
+      part1Count: totalQ,
+      part1PointsPerQ: 10 / totalQ,
+      part2Count: 0,
+      part2MaxPointsPerQ: 0,
+      part3Count: 0,
+      part3PointsPerQ: 0,
+      includePart4Essay: false,
+      part4MaxPoints: 0,
+    };
+
+    const res = warpAndScanWithTemplateAutoDetect(
+      rendered.data,
+      rendered.width,
+      rendered.height,
+      det.quad,
+      cfg,
+      0.24,
+      ALL_BUILT_IN_TEMPLATES,
+      'auto',
+      det.verifiedInnerMarkers,
+      true
+    );
+
+    assert.equal(res.templateUsed.id, tpl.id, `${tpl.id}: auto-detect picked wrong template ${res.templateUsed.id}`);
+    assert.equal(res.detected.sbd, targetSbd, `${tpl.id}: SBD mismatch`);
+    assert.equal(res.detected.examCode, `0${targetCode}`, `${tpl.id}: examCode mismatch`);
+    for (let q = 1; q <= totalQ; q++) {
+      assert.equal(res.detected.part1[q], targetP1[q], `${tpl.id}: Q${q} mismatch`);
+    }
+  }
+});
+
+test('Transparent PNG compositing, landscape 180-deg flip, bold-header tilted 120Q, and blank-sheet auto-cal guard', async () => {
+  const {
+    ALL_BUILT_IN_TEMPLATES,
+    STANDARD_BUILT_IN_TEMPLATES,
+    renderCustomTemplateSampleRgba,
+    warpAndScanWithTemplateAutoDetect,
+  } = await import('./customTemplates');
+  const { BUILT_IN_CLASSIC120_4X30_TEMPLATE_ID, BUILT_IN_HORIZONTAL40_TEMPLATE_ID } = await import(
+    './standardTemplates'
+  );
+  const { rgbaToGrayscale } = await import('./detector');
+
+  // 1. Transparent PNG alpha=0 pixels composite onto white paper (255), never black (0)
+  const alphaRgba = new Uint8ClampedArray([
+    0, 0, 0, 0, // fully transparent -> 255
+    0, 0, 0, 255, // opaque black -> 0
+    100, 100, 100, 128, // 50% alpha gray -> ~177
+  ]);
+  const alphaGray = rgbaToGrayscale(alphaRgba, 3, 1);
+  assert.equal(alphaGray[0], 255);
+  assert.equal(alphaGray[1], 0);
+  assert.ok(alphaGray[2] >= 170 && alphaGray[2] <= 185);
+
+  const letters: Part1Choice[] = ['A', 'B', 'C', 'D'];
+
+  // 2. Landscape Horizontal 40Q held 180° upside-down under auto mode (must NOT be hijacked by CV 1239)
+  const horizTpl = STANDARD_BUILT_IN_TEMPLATES.find((t) => t.id === BUILT_IN_HORIZONTAL40_TEMPLATE_ID)!;
+  const horizAnswers: Record<number, Part1Choice> = {};
+  for (let q = 1; q <= 40; q++) horizAnswers[q] = letters[(q * 3 + 1) % 4];
+  const horizSheet = renderCustomTemplateSampleRgba(horizTpl, {
+    width: 1200,
+    sbd: '123456',
+    examCode: '405',
+    part1Answers: horizAnswers,
+  });
+  // Rotate 180°
+  const horizRot = new Uint8ClampedArray(horizSheet.data.length);
+  const hTotal = horizSheet.width * horizSheet.height;
+  for (let i = 0; i < hTotal; i++) {
+    const src = (hTotal - 1 - i) * 4;
+    const dst = i * 4;
+    horizRot[dst] = horizSheet.data[src];
+    horizRot[dst + 1] = horizSheet.data[src + 1];
+    horizRot[dst + 2] = horizSheet.data[src + 2];
+    horizRot[dst + 3] = 255;
+  }
+  const hDet = detectFiducialCorners(horizRot, horizSheet.width, horizSheet.height, {
+    mode: 'auto',
+    allow180Flip: true,
+  });
+  assert.equal(hDet.autoDetected, true);
+  assert.equal(hDet.verifiedInnerMarkers, 0, 'Landscape sheet must never receive CV 1239 inner marker bonus');
+  const hCfg: ExamConfig = {
+    part1Count: 40,
+    part1PointsPerQ: 0.25,
+    part2Count: 0,
+    part2MaxPointsPerQ: 0,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const hRes = warpAndScanWithTemplateAutoDetect(
+    horizRot,
+    horizSheet.width,
+    horizSheet.height,
+    hDet.quad,
+    hCfg,
+    0.24,
+    ALL_BUILT_IN_TEMPLATES,
+    'auto',
+    hDet.verifiedInnerMarkers,
+    true
+  );
+  assert.equal(hRes.templateUsed.id, BUILT_IN_HORIZONTAL40_TEMPLATE_ID);
+  assert.equal(hRes.wasFlipped180, true);
+  assert.equal(hRes.detected.sbd, '123456');
+  assert.equal(hRes.detected.examCode, '0405');
+  for (let q = 1; q <= 40; q++) {
+    assert.equal(hRes.detected.part1[q], horizAnswers[q], `Horizontal 180° Q${q} mismatch`);
+  }
+
+  // 3. Classic 120Q with bold black top header bar & tilted 6.5° on dark desk locks outer corners and reads 120/120
+  const tpl120 = STANDARD_BUILT_IN_TEMPLATES.find((t) => t.id === BUILT_IN_CLASSIC120_4X30_TEMPLATE_ID)!;
+  const ans120: Record<number, Part1Choice> = {};
+  for (let q = 1; q <= 120; q++) ans120[q] = letters[(q * 7 + 2) % 4];
+  const sheet120 = renderCustomTemplateSampleRgba(tpl120, {
+    width: 1000,
+    sbd: '654321',
+    examCode: '809',
+    part1Answers: ans120,
+  });
+  // Paint a bold black header title bar right along the top edge between TL and TR (simulating "PHIẾU TRẢ LỜI TRẮC NGHIỆM")
+  const titleY0 = Math.round(sheet120.quad.tl.y);
+  const titleY1 = Math.round(sheet120.quad.tl.y + 18);
+  const titleX0 = Math.round(sheet120.quad.tl.x + (sheet120.quad.tr.x - sheet120.quad.tl.x) * 0.22);
+  const titleX1 = Math.round(sheet120.quad.tl.x + (sheet120.quad.tr.x - sheet120.quad.tl.x) * 0.56);
+  for (let y = titleY0; y <= titleY1; y++) {
+    for (let x = titleX0; x <= titleX1; x++) {
+      if ((x % 14) < 8) {
+        const p = (y * sheet120.width + x) * 4;
+        sheet120.data[p] = 25;
+        sheet120.data[p + 1] = 25;
+        sheet120.data[p + 2] = 25;
+      }
+    }
+  }
+  // Tilt 6.5° onto a dark desk
+  const deskW = Math.round(sheet120.width * 1.18);
+  const deskH = Math.round(sheet120.height * 1.18);
+  const desk = new Uint8ClampedArray(deskW * deskH * 4);
+  for (let i = 0; i < deskW * deskH; i++) {
+    const p = i * 4;
+    desk[p] = 132;
+    desk[p + 1] = 138;
+    desk[p + 2] = 146;
+    desk[p + 3] = 255;
+  }
+  const rad = (6.5 * Math.PI) / 180;
+  const ca = Math.cos(rad);
+  const sa = Math.sin(rad);
+  for (let dy = 0; dy < deskH; dy++) {
+    const ry = dy - deskH * 0.5;
+    for (let dx = 0; dx < deskW; dx++) {
+      const rx = dx - deskW * 0.5;
+      const sx = Math.round((rx * ca + ry * sa) / 0.88 + sheet120.width * 0.5);
+      const sy = Math.round((-rx * sa + ry * ca) / 0.88 + sheet120.height * 0.5);
+      if (sx >= 0 && sx < sheet120.width && sy >= 0 && sy < sheet120.height) {
+        const sp = (sy * sheet120.width + sx) * 4;
+        const dp = (dy * deskW + dx) * 4;
+        desk[dp] = sheet120.data[sp];
+        desk[dp + 1] = sheet120.data[sp + 1];
+        desk[dp + 2] = sheet120.data[sp + 2];
+      }
+    }
+  }
+  const det120 = detectFiducialCorners(desk, deskW, deskH, { mode: 'auto', allow180Flip: true });
+  assert.equal(det120.autoDetected, true);
+  const cfg120: ExamConfig = {
+    part1Count: 120,
+    part1PointsPerQ: 10 / 120,
+    part2Count: 0,
+    part2MaxPointsPerQ: 0,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const res120 = warpAndScanWithTemplateAutoDetect(
+    desk,
+    deskW,
+    deskH,
+    det120.quad,
+    cfg120,
+    0.24,
+    ALL_BUILT_IN_TEMPLATES,
+    'auto',
+    det120.verifiedInnerMarkers,
+    true
+  );
+  assert.equal(res120.templateUsed.id, BUILT_IN_CLASSIC120_4X30_TEMPLATE_ID);
+  assert.equal(res120.detected.sbd, '654321');
+  assert.equal(res120.detected.examCode, '0809');
+  for (let q = 1; q <= 120; q++) {
+    assert.equal(res120.detected.part1[q], ans120[q], `Tilted 120Q Q${q} mismatch`);
+  }
+
+  // 4. Blank 120Q sheet with autoCalibrate=true stays conservative with 0 false positives
+  const blank120 = renderCustomTemplateSampleRgba(tpl120, {
+    width: 1000,
+    sbd: '',
+    examCode: '',
+    part1Answers: {},
+  });
+  const blankRes = warpAndScanWithTemplateAutoDetect(
+    blank120.data,
+    blank120.width,
+    blank120.height,
+    blank120.quad,
+    cfg120,
+    0.24,
+    ALL_BUILT_IN_TEMPLATES,
+    BUILT_IN_CLASSIC120_4X30_TEMPLATE_ID,
+    0,
+    true
+  );
+  assert.equal(blankRes.detected.autoCalibrated, false);
+  assert.equal(
+    Object.values(blankRes.detected.part1).filter((v) => v !== null).length,
+    0
+  );
+});
+
+test('Real PDFs in phieu_test/ (Form40, Form50, Form60, Form100, Form120, FormHorizontal) pass CV discovery, blank guard, and 24-scenario grading', async (t) => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+
+  const phieuDir = path.resolve(process.cwd(), 'phieu_test');
+  if (!fs.existsSync(phieuDir) || !fs.existsSync('/usr/bin/sips')) {
+    t.skip('phieu_test/ PDFs or macOS sips unavailable in this environment');
+    return;
+  }
+
+  let canvasMod: { createCanvas: (w: number, h: number) => any; loadImage: (p: string) => Promise<any> };
+  try {
+    canvasMod = await import('@napi-rs/canvas');
+  } catch {
+    t.skip('@napi-rs/canvas unavailable in this environment');
+    return;
+  }
+
+  const {
+    ALL_BUILT_IN_TEMPLATES,
+    getGridColsU,
+    getGridRowsV,
+    inferTemplateGeometryFromWarpedGray,
+    warpAndScanWithTemplateAutoDetect,
+  } = await import('./customTemplates');
+  const {
+    BUILT_IN_CLASSIC120_4X30_TEMPLATE_ID,
+    BUILT_IN_CLASSIC50_2X25_TEMPLATE_ID,
+    BUILT_IN_HORIZONTAL40_TEMPLATE_ID,
+    BUILT_IN_TN100_TEMPLATE_ID,
+    BUILT_IN_TN40_TEMPLATE_ID,
+    BUILT_IN_TN60_TEMPLATE_ID,
+  } = await import('./standardTemplates');
+  const { rgbaToGrayscale } = await import('./detector');
+  const { warpRgbaPerspective } = await import('./homography');
+
+  const specs = [
+    { file: 'Form40_VI_6SBD_NOLABEL.pdf', tplId: BUILT_IN_TN40_TEMPLATE_ID, qCount: 40 },
+    { file: 'Form_50_VI_NOLABEL - BLACK.pdf', tplId: BUILT_IN_CLASSIC50_2X25_TEMPLATE_ID, qCount: 50 },
+    { file: 'Form60_VI_6SBD_NOLABEL.pdf', tplId: BUILT_IN_TN60_TEMPLATE_ID, qCount: 60 },
+    { file: 'Form100_VI_6SBD_NOLABEL.pdf', tplId: BUILT_IN_TN100_TEMPLATE_ID, qCount: 100 },
+    { file: 'Form_120_VI_NOLABEL-BLACK.pdf', tplId: BUILT_IN_CLASSIC120_4X30_TEMPLATE_ID, qCount: 120 },
+    { file: 'Form_Horizontal_Black.pdf', tplId: BUILT_IN_HORIZONTAL40_TEMPLATE_ID, qCount: 40 },
+  ];
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omr-phieu-test-'));
+  try {
+    const letters: Part1Choice[] = ['A', 'B', 'C', 'D'];
+
+    const paintCircle = (
+      rgba: Uint8ClampedArray,
+      w: number,
+      h: number,
+      cx: number,
+      cy: number,
+      rx: number,
+      ry: number,
+      luma: number
+    ) => {
+      const x0 = Math.max(0, Math.floor(cx - rx));
+      const x1 = Math.min(w - 1, Math.ceil(cx + rx));
+      const y0 = Math.max(0, Math.floor(cy - ry));
+      const y1 = Math.min(h - 1, Math.ceil(cy + ry));
+      for (let y = y0; y <= y1; y++) {
+        const dy = (y - cy) / Math.max(1, ry);
+        for (let x = x0; x <= x1; x++) {
+          const dx = (x - cx) / Math.max(1, rx);
+          if (dx * dx + dy * dy <= 0.82) {
+            const p = (y * w + x) * 4;
+            rgba[p] = Math.min(rgba[p], luma);
+            rgba[p + 1] = Math.min(rgba[p + 1], luma);
+            rgba[p + 2] = Math.min(rgba[p + 2], luma);
+          }
+        }
+      }
+    };
+
+    for (const spec of specs) {
+      const pdfPath = path.join(phieuDir, spec.file);
+      assert.ok(fs.existsSync(pdfPath), `Missing sample PDF ${spec.file}`);
+      const pngPath = path.join(tmpDir, `${spec.tplId}.png`);
+      execFileSync('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '1600', pdfPath, '--out', pngPath], {
+        stdio: 'ignore',
+      });
+
+      const img = await canvasMod.loadImage(pngPath);
+      const w: number = img.width;
+      const h: number = img.height;
+
+      // Test raw (potentially alpha-transparent) PNG directly via alpha-compositing detector!
+      const rawCanvas = canvasMod.createCanvas(w, h);
+      const rawCtx = rawCanvas.getContext('2d');
+      rawCtx.drawImage(img, 0, 0);
+      const rawRgba = new Uint8ClampedArray(rawCtx.getImageData(0, 0, w, h).data);
+      const detRaw = detectFiducialCorners(rawRgba, w, h, { mode: 'auto', allow180Flip: true });
+      assert.equal(detRaw.autoDetected, true, `${spec.file}: raw PNG fiducial auto-detect failed`);
+      assert.equal(detRaw.foundCount, 4, `${spec.file}: expected 4 corners`);
+
+      // White-composited buffer for warping, CV discovery, blank check, and synthetic filling
+      const c = canvasMod.createCanvas(w, h);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0);
+      const rgba = new Uint8ClampedArray(ctx.getImageData(0, 0, w, h).data);
+
+      const q = detRaw.quad;
+      const topW = Math.hypot(q.tr.x - q.tl.x, q.tr.y - q.tl.y);
+      const leftH = Math.hypot(q.bl.x - q.tl.x, q.bl.y - q.tl.y);
+      const aspect = leftH / Math.max(1, topW);
+
+      // 1. Offline CV geometry discovery check
+      const warped = warpRgbaPerspective(rgba, w, h, q, 1000, Math.round(1000 * aspect));
+      const gray = rgbaToGrayscale(warped.data, warped.width, warped.height);
+      const inferred = inferTemplateGeometryFromWarpedGray(
+        gray,
+        warped.width,
+        warped.height,
+        warped.offsetX,
+        warped.offsetY,
+        warped.innerW,
+        warped.innerH
+      );
+      assert.ok(inferred, `${spec.file}: offline CV discovery returned null`);
+      assert.equal(inferred!.sbdRegion?.columns, 6, `${spec.file}: SBD columns mismatch`);
+      assert.equal(inferred!.sbdRegion?.rows, 10, `${spec.file}: SBD rows mismatch`);
+      assert.equal(inferred!.sbdRegion?.rowCoordsV?.length, 10, `${spec.file}: SBD rowCoordsV length mismatch`);
+      assert.equal(inferred!.examCodeRegion?.columns, 3, `${spec.file}: examCode columns mismatch`);
+      assert.equal(inferred!.examCodeRegion?.rows, 10, `${spec.file}: examCode rows mismatch`);
+      const inferredTotalQ = inferred!.part1Blocks.reduce((s, b) => s + b.questionCount, 0);
+      assert.equal(inferredTotalQ, spec.qCount, `${spec.file}: inferred question count mismatch`);
+
+      // 2. Blank real PDF auto-detect & zero false-positives check
+      const cfg: ExamConfig = {
+        part1Count: spec.qCount,
+        part1PointsPerQ: 10 / spec.qCount,
+        part2Count: 0,
+        part2MaxPointsPerQ: 0,
+        part3Count: 0,
+        part3PointsPerQ: 0,
+        includePart4Essay: false,
+        part4MaxPoints: 0,
+      };
+      const blankScan = warpAndScanWithTemplateAutoDetect(
+        rgba,
+        w,
+        h,
+        q,
+        cfg,
+        0.24,
+        ALL_BUILT_IN_TEMPLATES,
+        'auto',
+        detRaw.verifiedInnerMarkers,
+        true
+      );
+      assert.equal(blankScan.templateUsed.id, spec.tplId, `${spec.file}: blank auto-detect mismatch`);
+      assert.equal(
+        Object.values(blankScan.detected.part1).filter((v) => v !== null).length,
+        0,
+        `${spec.file}: blank sheet produced false positives`
+      );
+
+      // 3. Filled real PDF: Clean Dark, Faint 2B Pencil, Tilted 6.5° on dark desk, and 180° Upside-Down
+      const tpl = ALL_BUILT_IN_TEMPLATES.find((x) => x.id === spec.tplId)!;
+      const H = computeRectToQuadHomography(1000, Math.round(1000 * tpl.aspectRatio), q);
+      const mapUV = (u: number, v: number) =>
+        applyHomography(H, u * 1000, v * Math.round(1000 * tpl.aspectRatio));
+      const targetSbd = '240589';
+      const targetCode = '307';
+      const targetP1: Record<number, Part1Choice> = {};
+      for (let qi = 1; qi <= spec.qCount; qi++) {
+        targetP1[qi] = letters[(qi * 3 + spec.qCount) % 4];
+      }
+
+      const buildFilled = (luma: number) => {
+        const buf = new Uint8ClampedArray(rgba);
+        const g = tpl.geometry;
+        if (g.sbdRegion) {
+          const cols = getGridColsU(g.sbdRegion.u0, g.sbdRegion.u1, g.sbdRegion.columns, g.sbdRegion.colCoordsU);
+          const rows = getGridRowsV(g.sbdRegion.v0, g.sbdRegion.v1, g.sbdRegion.rows, g.sbdRegion.rowCoordsV);
+          for (let ci = 0; ci < cols.length; ci++) {
+            const pt = mapUV(cols[ci], rows[Number(targetSbd[ci])]);
+            paintCircle(buf, w, h, pt.x, pt.y, g.sbdRegion.radiusU * topW, g.sbdRegion.radiusV * leftH, luma);
+          }
+        }
+        if (g.examCodeRegion) {
+          const cols = getGridColsU(g.examCodeRegion.u0, g.examCodeRegion.u1, g.examCodeRegion.columns, g.examCodeRegion.colCoordsU);
+          const rows = getGridRowsV(g.examCodeRegion.v0, g.examCodeRegion.v1, g.examCodeRegion.rows, g.examCodeRegion.rowCoordsV);
+          for (let ci = 0; ci < cols.length; ci++) {
+            const pt = mapUV(cols[ci], rows[Number(targetCode[ci])]);
+            paintCircle(buf, w, h, pt.x, pt.y, g.examCodeRegion.radiusU * topW, g.examCodeRegion.radiusV * leftH, luma);
+          }
+        }
+        for (const blk of g.part1Blocks) {
+          const cols = getGridColsU(blk.u0, blk.u1, 4, blk.colCoordsU);
+          const rows = getGridRowsV(blk.v0, blk.v1, blk.questionCount, blk.rowCoordsV);
+          for (let ri = 0; ri < rows.length; ri++) {
+            const qNum = blk.startQuestion + ri;
+            const oi = letters.indexOf(targetP1[qNum]);
+            const pt = mapUV(cols[oi], rows[ri]);
+            paintCircle(buf, w, h, pt.x, pt.y, blk.radiusU * topW, blk.radiusV * leftH, luma);
+          }
+        }
+        return buf;
+      };
+
+      const verifyFilled = (label: string, buf: Uint8ClampedArray, bw: number, bh: number, expectFlip = false) => {
+        const d = detectFiducialCorners(buf, bw, bh, { mode: 'auto', allow180Flip: true });
+        assert.equal(d.autoDetected, true, `${spec.file} (${label}): detect failed`);
+        const r = warpAndScanWithTemplateAutoDetect(
+          buf,
+          bw,
+          bh,
+          d.quad,
+          cfg,
+          0.24,
+          ALL_BUILT_IN_TEMPLATES,
+          'auto',
+          d.verifiedInnerMarkers,
+          true
+        );
+        assert.equal(r.templateUsed.id, spec.tplId, `${spec.file} (${label}): wrong template ${r.templateUsed.id}`);
+        assert.equal(r.wasFlipped180, expectFlip, `${spec.file} (${label}): flip180 mismatch`);
+        assert.equal(r.detected.sbd, targetSbd, `${spec.file} (${label}): SBD mismatch`);
+        assert.equal(r.detected.examCode, `0${targetCode}`, `${spec.file} (${label}): code mismatch`);
+        for (let qi = 1; qi <= spec.qCount; qi++) {
+          assert.equal(r.detected.part1[qi], targetP1[qi], `${spec.file} (${label}): Q${qi} mismatch`);
+        }
+      };
+
+      const filledDark = buildFilled(38);
+      const filledFaint = buildFilled(182);
+      verifyFilled('clean-dark', filledDark, w, h, false);
+      verifyFilled('faint-2B', filledFaint, w, h, false);
+
+      // 180° upside-down
+      const rot = new Uint8ClampedArray(filledDark.length);
+      const totalPx = w * h;
+      for (let i = 0; i < totalPx; i++) {
+        const src = (totalPx - 1 - i) * 4;
+        const dst = i * 4;
+        rot[dst] = filledDark[src];
+        rot[dst + 1] = filledDark[src + 1];
+        rot[dst + 2] = filledDark[src + 2];
+        rot[dst + 3] = 255;
+      }
+      verifyFilled('upside-down', rot, w, h, true);
+
+      // Tilted 6.5° on dark desk
+      const deskW = Math.round(w * 1.18);
+      const deskH = Math.round(h * 1.18);
+      const desk = new Uint8ClampedArray(deskW * deskH * 4);
+      for (let i = 0; i < deskW * deskH; i++) {
+        const p = i * 4;
+        desk[p] = 135;
+        desk[p + 1] = 142;
+        desk[p + 2] = 150;
+        desk[p + 3] = 255;
+      }
+      const rad = (6.5 * Math.PI) / 180;
+      const ca = Math.cos(rad);
+      const sa = Math.sin(rad);
+      for (let dy = 0; dy < deskH; dy++) {
+        const ry = dy - deskH * 0.5;
+        for (let dx = 0; dx < deskW; dx++) {
+          const rx = dx - deskW * 0.5;
+          const sx = Math.round((rx * ca + ry * sa) / 0.88 + w * 0.5);
+          const sy = Math.round((-rx * sa + ry * ca) / 0.88 + h * 0.5);
+          if (sx >= 0 && sx < w && sy >= 0 && sy < h) {
+            const sp = (sy * w + sx) * 4;
+            const dp = (dy * deskW + dx) * 4;
+            desk[dp] = filledDark[sp];
+            desk[dp + 1] = filledDark[sp + 1];
+            desk[dp + 2] = filledDark[sp + 2];
+          }
+        }
+      }
+      verifyFilled('tilted-6.5deg', desk, deskW, deskH, false);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
 
 

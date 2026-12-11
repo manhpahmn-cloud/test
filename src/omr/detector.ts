@@ -94,12 +94,15 @@ interface CandidateBlob {
 }
 
 /**
- * Converts RGBA pixels to an 8-bit grayscale buffer (ITU-R BT.601 luma).
+ * Converts RGBA pixels to an 8-bit grayscale buffer (ITU-R BT.601 luma),
+ * compositing transparent pixels onto white paper (255) so transparent PNG/PDF exports never turn black.
  */
 export function rgbaToGrayscale(data: Uint8ClampedArray, width: number, height: number): Uint8Array {
   const gray = new Uint8Array(width * height);
   for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
-    gray[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+    const rawG = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+    const a = data[p + 3];
+    gray[i] = a === 255 ? rawG : ((rawG * a + 255 * (255 - a)) / 255) | 0;
   }
   return gray;
 }
@@ -479,7 +482,9 @@ export function refineCornerSquareSubpixel(
     const dstRow = y * rw;
     for (let x = 0; x < rw; x++) {
       const p = (srcRow + x) * 4;
-      const g = (rgbaData[p] * 77 + rgbaData[p + 1] * 150 + rgbaData[p + 2] * 29) >> 8;
+      const rawG = (rgbaData[p] * 77 + rgbaData[p + 1] * 150 + rgbaData[p + 2] * 29) >> 8;
+      const a = rgbaData[p + 3];
+      const g = a === 255 ? rawG : ((rawG * a + 255 * (255 - a)) / 255) | 0;
       patch[dstRow + x] = g;
       if (y % step === 0 && x % step === 0) {
         samples.push(g);
@@ -843,7 +848,9 @@ export function detectFiducialCorners(
 ): CornerDetectionResult {
   const mode: FiducialDetectionMode = options.mode ?? 'auto';
   const allow180Flip = mode === 'four_corners_black' ? false : (options.allow180Flip ?? true);
-  const targetAspect = options.expectedAspectRatio ?? SHEET_ASPECT_RATIO;
+  const hasExplicitAspect =
+    typeof options.expectedAspectRatio === 'number' && Number.isFinite(options.expectedAspectRatio);
+  const targetAspect = hasExplicitAspect ? options.expectedAspectRatio! : SHEET_ASPECT_RATIO;
 
   const scale = Math.min(1, 680 / Math.max(width, height));
   const dw = Math.max(100, Math.round(width * scale));
@@ -856,7 +863,9 @@ export function detectFiducialCorners(
     for (let x = 0; x < dw; x++) {
       const sx = Math.min(width - 1, Math.floor(x / scale));
       const p = (sy * width + sx) * 4;
-      const g = (rgbaData[p] * 77 + rgbaData[p + 1] * 150 + rgbaData[p + 2] * 29) >> 8;
+      const rawG = (rgbaData[p] * 77 + rgbaData[p + 1] * 150 + rgbaData[p + 2] * 29) >> 8;
+      const a = rgbaData[p + 3];
+      const g = a === 255 ? rawG : ((rawG * a + 255 * (255 - a)) / 255) | 0;
       gray[y * dw + x] = g;
       if ((y & 7) === 0 && (x & 7) === 0) bgSamples.push(g);
     }
@@ -890,19 +899,11 @@ export function detectFiducialCorners(
   const blSet = new Set<CandidateBlob>();
   const brSet = new Set<CandidateBlob>();
 
-  // Seed pools with collinear edge-chain endpoints first (highest priority for CV 1239)
-  for (const ep of edgeEndpoints) {
-    tlSet.add(ep);
-    trSet.add(ep);
-    blSet.add(ep);
-    brSet.add(ep);
-  }
-
-  // Also seed crisp, solid square-like paper candidates (keep top 40 so sheets with many interior timing squares retain all 4 outer corners)
+  // Also seed crisp, solid square-like paper candidates (keep top 48 so sheets with many interior timing squares retain all 4 outer corners)
   const crispSquareCandidates = paperCandidates
     .filter((c) => c.squareness >= 0.65 && c.fillRatio >= 0.54)
     .sort((a, b) => b.size * Math.max(1, b.halo3Contrast) - a.size * Math.max(1, a.halo3Contrast))
-    .slice(0, 40);
+    .slice(0, 48);
 
   const addExtremesFrom = (
     source: CandidateBlob[],
@@ -954,10 +955,19 @@ export function detectFiducialCorners(
     addExtremesFrom(allCandidates, brSet, (c) => -rx(c) - ry(c), Math.max(1, k - 1));
   }
 
-  const tlPool = [...tlSet].slice(0, 16);
-  const trPool = [...trSet].slice(0, 16);
-  const blPool = [...blSet].slice(0, 16);
-  const brPool = [...brSet].slice(0, 16);
+  // Append collinear edge-chain endpoints AFTER outer extremes so multi-column interior timing chains
+  // (e.g. Classic 120-question 4x30 sheets) never crowd out the 4 outer corner squares.
+  for (const ep of edgeEndpoints) {
+    tlSet.add(ep);
+    trSet.add(ep);
+    blSet.add(ep);
+    brSet.add(ep);
+  }
+
+  const tlPool = [...tlSet].slice(0, 18);
+  const trPool = [...trSet].slice(0, 18);
+  const blPool = [...blSet].slice(0, 18);
+  const brPool = [...brSet].slice(0, 18);
 
   const best: {
     quad: CornerQuad | null;
@@ -1011,7 +1021,7 @@ export function detectFiducialCorners(
     if (diagRatio > 1.45) return;
 
     const ratio = avgH / Math.max(1, avgW);
-    const minRatio = mode === 'four_corners_black' ? 0.62 : 0.85;
+    const minRatio = mode === 'cv1239' ? 0.95 : 0.52;
     const maxRatio = 2.05;
     if (ratio < minRatio || ratio > maxRatio) return;
 
@@ -1025,7 +1035,11 @@ export function detectFiducialCorners(
       if (sizeFraction < 0.0055 || sizeFraction > 0.058) return;
     }
 
-    const ratioFitness = 1 - Math.min(1, Math.abs(ratio - targetAspect) / 0.65);
+    const ratioDiff =
+      hasExplicitAspect || mode === 'cv1239'
+        ? Math.abs(ratio - targetAspect)
+        : Math.min(Math.abs(ratio - SHEET_ASPECT_RATIO), Math.abs(ratio - 1 / SHEET_ASPECT_RATIO));
+    const ratioFitness = 1 - Math.min(1, ratioDiff / 0.65);
     const diagBalanceFitness = 1 - Math.min(1, (diagRatio - 1) / 0.42);
     const consistencyFitness = 1 - Math.min(1, Math.max(0, sizeConsistencyRatio - 1) / 0.6);
     const squareFitness = Math.max(0, Math.min(1, avgSquareness));
@@ -1040,7 +1054,9 @@ export function detectFiducialCorners(
     const avgCornerHalo = avgHaloContrast + avgContrast * 0; // halo contrast available
     void avgCornerHalo;
 
-    // Sample 8 points inset 2.5% along all 4 quad edges: true sheet edges lie on bright paper, desk clutter quads cross dark/beige desk
+    // Sample 5 points inset 3% along each of the 4 quad edges and take the 2nd-brightest probe per edge:
+    // true sheet edges always have bright paper gaps even when a bold title sits along the top edge,
+    // while desk-clutter quads crossing a dark/beige desk are uniformly dark along that edge.
     const centerX = (quad.tl.x + quad.tr.x + quad.br.x + quad.bl.x) * 0.25;
     const centerY = (quad.tl.y + quad.tr.y + quad.br.y + quad.bl.y) * 0.25;
     const insetPt = (p: Point2D) => ({
@@ -1059,16 +1075,22 @@ export function detectFiducialCorners(
     ];
     let minEdgePaper = 255;
     let sumEdgePaper = 0;
+    const edgeSamples = [0, 0, 0, 0, 0];
     for (const [pA, pB] of edgePairs) {
-      for (const t of [0.3, 0.7]) {
+      const ts = [0.18, 0.34, 0.5, 0.66, 0.82];
+      for (let ti = 0; ti < 5; ti++) {
+        const t = ts[ti];
         const ex = Math.round(pA.x + (pB.x - pA.x) * t);
         const ey = Math.round(pA.y + (pB.y - pA.y) * t);
-        const m = queryBoxMean(integral, dw, dh, ex - 3, ey - 3, ex + 3, ey + 3);
-        if (m < minEdgePaper) minEdgePaper = m;
-        sumEdgePaper += m;
+        edgeSamples[ti] = queryBoxMean(integral, dw, dh, ex - 3, ey - 3, ex + 3, ey + 3);
       }
+      edgeSamples.sort((a, b) => a - b);
+      // 2nd-brightest of 5 probes ignores isolated bold header text while still penalizing off-sheet desk edges
+      const edgeBright = edgeSamples[3];
+      if (edgeBright < minEdgePaper) minEdgePaper = edgeBright;
+      sumEdgePaper += edgeBright;
     }
-    const avgEdgePaper = sumEdgePaper / 8;
+    const avgEdgePaper = sumEdgePaper / 4;
     const offSheetEdgePenalty =
       minEdgePaper < paperEst * 0.68
         ? 10 + ((paperEst * 0.68 - minEdgePaper) / Math.max(40, paperEst)) * 12
@@ -1100,6 +1122,7 @@ export function detectFiducialCorners(
     for (const c of paperCandidates) {
       if (
         c.size >= avgBlobSize * 0.85 &&
+        c.squareness >= 0.68 &&
         c.fillRatio >= 0.62 &&
         c.halo3Contrast >= 40 &&
         c.paperHalo3 >= outsideHaloFloor &&
@@ -1108,7 +1131,12 @@ export function detectFiducialCorners(
         strongOutsideOnPaper++;
       }
     }
-    const interiorSubQuadPenalty = strongOutsideOnPaper >= 2 ? 12 + strongOutsideOnPaper * 2 : 0;
+    const interiorSubQuadPenalty =
+      strongOutsideOnPaper >= 2
+        ? 12 + strongOutsideOnPaper * 2
+        : strongOutsideOnPaper === 1
+          ? 5.5
+          : 0;
 
     if (mode === 'four_corners_black') {
       if (isInferred && avgHaloContrast < 28) return;
@@ -1126,20 +1154,27 @@ export function detectFiducialCorners(
 
     if (baseGeomScore - interiorSubQuadPenalty + 22.5 <= best.score) return;
 
-    const innerCheck = matchInnerFiducials(quad, allCandidates, gray, integral, dw, dh);
+    // CV 1239 is strictly portrait (~1.48 aspect); never award CV 1239 inner-marker bonus on landscape quads.
+    const isPortraitForCv = ratio >= 1.05;
+    const innerCheck = isPortraitForCv
+      ? matchInnerFiducials(quad, allCandidates, gray, integral, dw, dh)
+      : { matchedCount: 0, matchedNormal: 0, matchedFlipped: 0, normalVote: 0, flippedVote: 0 };
     if (isInferred && innerCheck.matchedCount < 4) return;
     if (mode === 'cv1239' && innerCheck.matchedCount < 2) return;
 
     // Require >=3 inner markers (or explicit cv1239 mode) and no larger outer corner squares outside quad
     // before awarding CV1239 inner-marker bonus; prevents filled student bubbles from beating outer corners.
-    const allowCvBonus = strongOutsideOnPaper < 2 || mode === 'cv1239';
+    const allowCvBonus = isPortraitForCv && (strongOutsideOnPaper < 2 || mode === 'cv1239');
     const cvBonus = !allowCvBonus
       ? 0
       : mode === 'cv1239'
         ? innerCheck.matchedCount * 3.5 + cvSizeFitness * 1.2
         : innerCheck.matchedCount >= 4
           ? innerCheck.matchedCount * 3.5 + cvSizeFitness * 1.2
-          : innerCheck.matchedCount === 3 && sizeConsistencyRatio <= 1.55 && avgSquareness >= 0.65
+          : innerCheck.matchedCount === 3 &&
+              strongOutsideOnPaper === 0 &&
+              sizeConsistencyRatio <= 1.55 &&
+              avgSquareness >= 0.65
             ? 2.5 + cvSizeFitness * 0.8
             : 0;
 
@@ -1356,7 +1391,13 @@ export function detectFiducialCorners(
   }
 
   // Fallback 1: White paper contour on darker desk OR large printed outer border frame
-  const paperOrFrameQuad = detectPaperOrFrameQuad(gray, dw, dh, paperEst, targetAspect);
+  const paperOrFrameQuad = detectPaperOrFrameQuad(
+    gray,
+    dw,
+    dh,
+    paperEst,
+    hasExplicitAspect || mode === 'cv1239' ? targetAspect : null
+  );
   if (paperOrFrameQuad) {
     const fullQuad: CornerQuad = {
       tl: { x: (paperOrFrameQuad.tl.x + 0.5) / scale, y: (paperOrFrameQuad.tl.y + 0.5) / scale },
@@ -1408,7 +1449,7 @@ function detectPaperOrFrameQuad(
   dw: number,
   dh: number,
   paperEst: number,
-  targetAspect: number
+  targetAspect: number | null
 ): CornerQuad | null {
   const totalPx = dw * dh;
 
@@ -1518,11 +1559,15 @@ function detectPaperOrFrameQuad(
         const avgW = (topW + botW) * 0.5;
         const avgH = (leftH + rightH) * 0.5;
         const ratio = avgH / Math.max(1, avgW);
+        const ratioDelta =
+          targetAspect !== null
+            ? Math.abs(ratio - targetAspect)
+            : Math.min(Math.abs(ratio - SHEET_ASPECT_RATIO), Math.abs(ratio - 1 / SHEET_ASPECT_RATIO));
         if (
           Math.abs(quadSignedArea(cand)) >= totalPx * 0.18 &&
-          ratio >= 0.65 &&
-          ratio <= 2.0 &&
-          Math.abs(ratio - targetAspect) <= 0.6
+          ratio >= 0.52 &&
+          ratio <= 2.05 &&
+          ratioDelta <= 0.6
         ) {
           return cand;
         }
