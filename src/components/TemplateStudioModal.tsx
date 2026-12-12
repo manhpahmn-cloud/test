@@ -411,7 +411,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
         v0: b.v0,
         u1: b.u1,
         v1: b.v1,
-        color: '#0D5C63',
+        color: '#155326',
       });
     });
     (draftGeom.part2Blocks ?? []).forEach((b, index) => {
@@ -461,9 +461,9 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
 
       ctx.save();
       if (isSelected) {
-        ctx.fillStyle = 'rgba(13, 92, 99, 0.06)';
+        ctx.fillStyle = 'rgba(21, 83, 38, 0.08)';
         ctx.fillRect(x0, y0, w, h);
-        ctx.strokeStyle = '#0D5C63';
+        ctx.strokeStyle = '#155326';
         ctx.lineWidth = 2;
         ctx.strokeRect(x0, y0, w, h);
 
@@ -471,7 +471,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
         ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
         const tagW = ctx.measureText(reg.label).width + 10;
         const tagY = Math.max(2, y0 - 16);
-        ctx.fillStyle = '#0D5C63';
+        ctx.fillStyle = '#155326';
         ctx.fillRect(x0, tagY, tagW, 15);
         ctx.fillStyle = '#FFFFFF';
         ctx.fillText(reg.label, x0 + 5, tagY + 11);
@@ -491,7 +491,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
         ];
         for (const [hx, hy] of handlePts) {
           ctx.fillStyle = '#FFFFFF';
-          ctx.strokeStyle = '#0D5C63';
+          ctx.strokeStyle = '#155326';
           ctx.lineWidth = 1.75;
           ctx.fillRect(hx - 4, hy - 4, 8, 8);
           ctx.strokeRect(hx - 4, hy - 4, 8, 8);
@@ -1833,8 +1833,9 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
         open
         onClose={onClose}
         size="xl"
-        title="Quản lý & Tự động nhận diện Mẫu phiếu thi"
-        subtitle="Tự bắt 4 ô vuông đen ở 4 góc, tự hít từng hàng ô tròn và cho phép kéo thả chỉnh trực tiếp từng khối trên phiếu."
+        headerTone="mint"
+        title="Quản lý Mẫu phiếu thi"
+        subtitle="Tự bắt 4 mốc góc, hít lưới ô tròn và kéo thả căn chỉnh trực tiếp."
         closeLabel="Đóng quản lý mẫu phiếu"
         bodyClassName="space-y-6"
       >
@@ -1874,7 +1875,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                         data-testid={`edit-template-${tpl.id}`}
                         onClick={() => void handleEditSavedTemplate(tpl)}
                         aria-label={`Chỉnh sửa mẫu phiếu ${tpl.name}`}
-                        className="focus-ring min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-text hover:bg-brand-soft transition"
+                        className="focus-ring w-10 h-10 flex items-center justify-center rounded-full text-ink-muted hover:text-brand-text hover:bg-mint transition cursor-pointer"
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
@@ -1882,7 +1883,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                         type="button"
                         onClick={() => setPendingDeleteTemplate(tpl)}
                         aria-label={`Xóa mẫu phiếu ${tpl.name}`}
-                        className="focus-ring min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition"
+                        className="focus-ring w-10 h-10 flex items-center justify-center rounded-full text-ink-muted hover:text-danger hover:bg-danger-soft transition cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -1895,7 +1896,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
         </section>
 
         {/* Upload new template area */}
-        <section className="rounded-2xl border-2 border-dashed border-border-strong bg-subtle/60 p-5 text-center space-y-3">
+        <section className="rounded-card border-2 border-dashed border-border-mint bg-mint/45 p-5 text-center space-y-3">
           <input
             ref={fileInputRef}
             type="file"
@@ -1906,61 +1907,61 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
               e.target.value = '';
             }}
           />
-          <div className="w-10 h-10 rounded-xl bg-brand-soft text-brand-text flex items-center justify-center mx-auto">
+          <div className="w-12 h-12 rounded-full bg-surface text-brand-text border border-border-mint flex items-center justify-center mx-auto shadow-card">
             <LayoutGrid className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <p className="text-sm font-semibold text-ink">
-              Nhập mẫu phiếu thi mới (PDF hoặc ảnh chụp JPG/PNG)
+            <p className="text-sm font-bold text-ink">
+              Nhập mẫu phiếu thi mới (PDF / JPG / PNG)
             </p>
-            <p className="text-xs text-ink-muted mt-1 max-w-lg mx-auto">
-              Tải lên ảnh chụp hoặc PDF phiếu trắng. Ứng dụng tự khóa 4 ô vuông đen ở 4 góc để nắn phẳng rồi dò chuẩn từng ô tròn.
+            <p className="text-xs text-ink-secondary mt-1 max-w-lg mx-auto">
+              Tải lên phiếu trắng để tự khóa 4 mốc góc và dò lưới ô tròn.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             <Button
               type="button"
-              variant="primary"
+              variant="lime"
               size="md"
               loading={analyzing}
               onClick={() => fileInputRef.current?.click()}
               icon={!analyzing ? <FileUp className="w-4 h-4" aria-hidden="true" /> : undefined}
             >
-              {analyzing ? 'Đang căn góc & phân tích...' : 'Tải lên phiếu trắng (PDF / Ảnh)'}
+              {analyzing ? 'Đang phân tích...' : 'Tải lên phiếu trắng'}
             </Button>
             <Button
               type="button"
-              variant="outline"
+              variant="surface"
               size="md"
               data-testid="load-demo-classic50-template"
               disabled={analyzing}
               onClick={() => void handleLoadBuiltInClassic50Demo()}
               icon={<Sparkles className="w-4 h-4 text-brand-text" aria-hidden="true" />}
             >
-              Thử mẫu phiếu 50 câu A–D
+              Thử mẫu 50 câu A–D
             </Button>
           </div>
         </section>
 
         {analyzing && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4" aria-busy="true">
-            <SkeletonBlock className="h-64 rounded-xl" />
+            <SkeletonBlock variant="card" className="h-64" />
             <div className="space-y-3">
-              <SkeletonBlock className="h-12 rounded-xl" />
-              <SkeletonBlock className="h-24 rounded-xl" />
-              <SkeletonBlock className="h-20 rounded-xl" />
+              <SkeletonBlock variant="card" className="h-12" />
+              <SkeletonBlock variant="card" className="h-24" />
+              <SkeletonBlock variant="card" className="h-20" />
             </div>
           </div>
         )}
 
         {statusMessage && (
-          <p role="status" className="text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+          <p role="status" className="text-xs sm:text-sm font-semibold text-success flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{statusMessage}</span>
           </p>
         )}
         {errorMessage && (
-          <p role="alert" className="text-xs sm:text-sm font-medium text-amber-700 dark:text-amber-300">
+          <p role="alert" className="text-xs sm:text-sm font-semibold text-warning">
             {errorMessage}
           </p>
         )}
@@ -2136,32 +2137,29 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                   <ScanSearch className="w-3.5 h-3.5 text-brand-text" aria-hidden="true" />
                   <span>Tự dò lại (CV)</span>
                 </button>
-                <button
+                <Button
                   type="button"
+                  variant="forest"
+                  size="sm"
                   data-testid="template-test-grade-btn"
-                  disabled={testGradeBusy}
+                  loading={testGradeBusy}
                   onClick={() => testFileInputRef.current?.click()}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg transition whitespace-nowrap shrink-0"
+                  icon={!testGradeBusy ? <Play className="w-3.5 h-3.5" aria-hidden="true" /> : undefined}
                 >
-                  {testGradeBusy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span>Chấm thử ngay</span>
-                </button>
+                  Chấm thử ngay
+                </Button>
               </div>
 
               {testGradeResult && (
                 <div
                   data-testid="template-test-grade-result"
-                  className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/75 dark:bg-emerald-950/50 p-3.5 space-y-1.5 text-xs"
+                  className="rounded-card-sm border border-success/25 bg-success-soft p-3.5 space-y-1.5 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-emerald-950 dark:text-emerald-200">
+                    <span className="font-bold text-ink">
                       Kết quả chấm thử: {testGradeResult.sourceLabel}
                     </span>
-                    <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                    <span className="font-mono font-bold text-success">
                       Khớp {Math.round(testGradeResult.matchScore * 100)}%
                     </span>
                   </div>
@@ -2434,7 +2432,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                           onClick={() =>
                             handleToggleDigitGrid(selectedTarget.kind === 'sbd' ? 'sbd' : 'examCode')
                           }
-                          className="focus-ring min-h-[40px] px-2.5 text-xs font-medium text-rose-600 dark:text-rose-400 bg-surface border border-rose-200 dark:border-rose-800/70 hover:bg-rose-500/10 rounded-lg transition whitespace-nowrap shrink-0"
+                          className="focus-ring min-h-[40px] px-3 text-xs font-semibold text-danger bg-surface border border-danger/25 hover:bg-danger-soft rounded-full transition whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           Ẩn vùng này
                         </button>
@@ -2556,7 +2554,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                           <button
                             type="button"
                             onClick={handleDeleteSelectedPart1Block}
-                            className="focus-ring min-h-[40px] px-2.5 text-xs font-medium text-rose-600 dark:text-rose-400 bg-surface border border-rose-200 dark:border-rose-800/70 hover:bg-rose-500/10 rounded-lg transition whitespace-nowrap shrink-0"
+                            className="focus-ring min-h-[40px] px-3 text-xs font-semibold text-danger bg-surface border border-danger/25 hover:bg-danger-soft rounded-full transition whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             Xóa khối
                           </button>
@@ -2565,7 +2563,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                           <button
                             type="button"
                             onClick={handleToggleNameStrip}
-                            className="focus-ring min-h-[40px] px-2.5 text-xs font-medium text-rose-600 dark:text-rose-400 bg-surface border border-rose-200 dark:border-rose-800/70 hover:bg-rose-500/10 rounded-lg transition whitespace-nowrap shrink-0"
+                            className="focus-ring min-h-[40px] px-3 text-xs font-semibold text-danger bg-surface border border-danger/25 hover:bg-danger-soft rounded-full transition whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             Ẩn vùng Họ tên
                           </button>
@@ -2742,13 +2740,13 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
 
               <Button
                 type="button"
-                variant="primary"
+                variant="lime"
                 size="lg"
+                fullWidth
                 data-testid="save-custom-template-btn"
                 onClick={handleSaveDraft}
-                className="w-full"
               >
-                {editingTemplateId ? 'Cập nhật mẫu phiếu đã sửa' : 'Lưu mẫu phiếu vào bộ tự nhận diện'}
+                {editingTemplateId ? 'Cập nhật mẫu phiếu' : 'Lưu mẫu phiếu'}
               </Button>
             </div>
           </section>

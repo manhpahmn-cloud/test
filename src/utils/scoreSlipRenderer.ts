@@ -70,11 +70,11 @@ export async function renderGradedScoreSlipCanvas(
   const ctx = canvas.getContext('2d')!;
 
   // Background
-  ctx.fillStyle = '#F6F7F9';
+  ctx.fillStyle = '#F7FAF7';
   ctx.fillRect(0, 0, W, H);
 
-  // Top dark teal header banner
-  ctx.fillStyle = '#0D5C63';
+  // Top forest green header banner
+  ctx.fillStyle = '#144520';
   ctx.fillRect(0, 0, W, 112);
 
   ctx.fillStyle = '#FFFFFF';
@@ -94,7 +94,7 @@ export async function renderGradedScoreSlipCanvas(
   ctx.font = '600 13px "Be Vietnam Pro", system-ui, sans-serif';
   ctx.fillText('TỔNG ĐIỂM', W - 238, 43);
 
-  ctx.fillStyle = '#0D5C63';
+  ctx.fillStyle = '#155326';
   ctx.font = '700 34px "JetBrains Mono", monospace';
   ctx.fillText(
     `${paper.breakdown.totalScore.toFixed(2)}`,

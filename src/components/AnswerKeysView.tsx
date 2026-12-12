@@ -217,30 +217,29 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
           <p className="text-xs sm:text-sm text-ink-muted">
             {exam.name} · {exam.subject}
           </p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
-            Bộ đáp án theo Mã đề
+          <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-ink">
+            Đáp án theo mã đề
           </h1>
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
           <Button
             type="button"
-            variant="outline"
+            variant="mint"
             size="md"
             data-testid="open-pdf-answer-import"
             onClick={() => {
               setImportNotice('');
               setShowPdfImport(true);
             }}
-            icon={<FileUp className="w-4 h-4 text-brand-text" aria-hidden="true" />}
-            className="text-brand-text hover:border-brand"
+            icon={<FileUp className="w-4 h-4" aria-hidden="true" />}
           >
             Import PDF đáp án
           </Button>
 
           <Button
             type="button"
-            variant="primary"
+            variant="lime"
             size="md"
             onClick={onStartScanMasterKey}
             icon={<Camera className="w-4 h-4" aria-hidden="true" />}
@@ -254,16 +253,16 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
         <div
           role="status"
           data-testid="pdf-import-success-notice"
-          className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-xs sm:text-sm text-emerald-900 dark:text-emerald-200"
+          className="flex items-center justify-between gap-3 px-4 py-3 rounded-card-sm bg-success-soft border border-success/25 text-xs sm:text-sm text-ink"
         >
           <span className="inline-flex items-center gap-2 font-medium">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+            <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
             {importNotice}
           </span>
           <button
             type="button"
             onClick={() => setImportNotice('')}
-            className="focus-ring text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:underline rounded px-1.5 py-0.5 shrink-0"
+            className="focus-ring text-xs font-semibold text-success hover:underline rounded-full px-2 py-1 shrink-0 cursor-pointer"
           >
             Đóng
           </button>
@@ -271,10 +270,10 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
       )}
 
       {/* Sticky Exam Code Selector + Add Code Bar + Fill Progress */}
-      <div className="sticky top-[54px] lg:top-[68px] z-20 bg-surface/95 backdrop-blur-md border border-border-subtle rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
+      <div className="sticky top-[62px] lg:top-[76px] z-20 bg-surface/95 backdrop-blur-md border border-border-subtle rounded-card p-4 sm:p-5 space-y-4 shadow-soft">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-sm font-medium text-ink-secondary mr-1">Chọn mã đề:</span>
+            <span className="text-xs font-semibold text-ink-muted mr-1">Mã đề:</span>
             {exam.answerKeys.map((k) => {
               const isSelected = activeKey?.code === k.code;
               return (
@@ -285,10 +284,10 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                     setSelectedCode(k.code);
                     setPasteNotice('');
                   }}
-                  className={`focus-ring min-h-[44px] px-4 py-2 text-sm font-mono font-semibold rounded-xl transition whitespace-nowrap ${
+                  className={`focus-ring min-h-[40px] px-4 py-1.5 text-sm font-mono font-bold rounded-full transition active:scale-[0.98] whitespace-nowrap cursor-pointer ${
                     isSelected
-                      ? 'bg-brand text-white'
-                      : 'bg-subtle text-ink-secondary hover:bg-border-subtle/70'
+                      ? 'bg-lime text-lime-ink shadow-card'
+                      : 'bg-subtle text-ink-secondary hover:bg-mint hover:text-ink'
                   }`}
                 >
                   {k.code}
@@ -311,21 +310,22 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                 setNewCodeInput(e.target.value.replace(/\D/g, '').slice(0, 4));
                 setCodeError('');
               }}
-              placeholder="Mã đề mới (4 số)"
-              className="focus-ring w-36 min-h-[44px] px-3 py-2 text-base sm:text-sm font-mono tabular-nums bg-subtle text-ink border border-border-strong rounded-xl focus:bg-surface focus:border-brand"
+              placeholder="Mã đề 4 số"
+              className="focus-ring w-32 min-h-[42px] px-3.5 py-2 text-base sm:text-sm font-mono tabular-nums bg-subtle text-ink border border-border-subtle rounded-full focus:bg-surface focus:border-brand"
             />
-            <button
+            <Button
               type="submit"
-              className="focus-ring inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 text-sm font-medium text-ink bg-subtle hover:bg-border-subtle/70 rounded-xl transition whitespace-nowrap shrink-0"
+              variant="forest"
+              size="sm"
+              icon={<Plus className="w-4 h-4" aria-hidden="true" />}
             >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>Thêm mã đề</span>
-            </button>
+              Thêm mã
+            </Button>
           </form>
         </div>
 
         {codeError && (
-          <p role="alert" className="text-sm text-rose-600 dark:text-rose-400 font-medium">
+          <p role="alert" className="text-sm text-danger font-medium">
             {codeError}
           </p>
         )}
@@ -333,15 +333,15 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
         {activeKey && (
           <div className="pt-3 border-t border-border-subtle space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-ink-secondary">
-              <div className="flex items-center gap-3 flex-wrap font-mono tabular-nums">
-                <span className="font-semibold text-ink">Mã đề {activeKey.code}</span>
-                <span aria-hidden="true">·</span>
+              <div className="flex items-center gap-2.5 flex-wrap font-mono tabular-nums">
+                <span className="font-bold text-ink">Mã đề {activeKey.code}</span>
+                <span aria-hidden="true" className="text-border-strong">·</span>
                 <span>
                   P.I {filledP1}/{exam.config.part1Count}
                 </span>
                 {exam.config.part2Count > 0 && (
                   <>
-                    <span aria-hidden="true">·</span>
+                    <span aria-hidden="true" className="text-border-strong">·</span>
                     <span>
                       P.II {filledP2}/{exam.config.part2Count * 4} ý
                     </span>
@@ -349,35 +349,35 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                 )}
                 {exam.config.part3Count > 0 && (
                   <>
-                    <span aria-hidden="true">·</span>
+                    <span aria-hidden="true" className="text-border-strong">·</span>
                     <span>
                       P.III {filledP3}/{exam.config.part3Count}
                     </span>
                   </>
                 )}
-                <span className="text-xs font-sans font-semibold text-brand-text">
-                  ({keyCompletionPct}%)
+                <span className="px-2 py-0.5 rounded-full bg-mint text-brand-text text-xs font-sans font-bold">
+                  {keyCompletionPct}%
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleDuplicateKey}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-subtle rounded-lg transition whitespace-nowrap"
+                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-subtle hover:text-ink rounded-full transition whitespace-nowrap cursor-pointer"
                 >
                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Nhân bản mã đề</span>
+                  <span>Nhân bản</span>
                 </button>
                 {exam.answerKeys.length > 1 && (
                   <button
                     type="button"
                     onClick={() => setPendingDeleteCode(activeKey.code)}
                     aria-label={`Xóa mã đề ${activeKey.code}`}
-                    className="focus-ring inline-flex items-center gap-1.5 min-h-[44px] px-3 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 rounded-lg transition whitespace-nowrap"
+                    className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger-soft rounded-full transition whitespace-nowrap cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Xóa mã đề</span>
+                    <span>Xóa mã</span>
                   </button>
                 )}
               </div>
@@ -385,7 +385,7 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
 
             <div className="h-1.5 w-full rounded-full bg-subtle overflow-hidden">
               <motion.div
-                className="h-full rounded-full bg-brand"
+                className="h-full rounded-full bg-lime"
                 initial={false}
                 animate={{ width: `${keyCompletionPct}%` }}
                 transition={{ duration: 0.3, ease: 'easeOut' }}
@@ -396,39 +396,41 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
       </div>
 
       {!activeKey ? (
-        <div className="bg-surface border border-border-subtle rounded-2xl p-8 text-center text-sm text-ink-secondary">
-          Thêm ít nhất một mã đề 4 chữ số ở trên để nhập đáp án.
+        <div className="bg-surface border border-border-subtle rounded-card p-8 text-center text-sm text-ink-secondary shadow-card">
+          Thêm một mã đề 4 chữ số ở trên để nhập đáp án.
         </div>
       ) : (
         <div className="space-y-6">
           {/* PHẦN I */}
           {exam.config.part1Count > 0 && (
-            <section className="bg-surface border border-border-subtle rounded-2xl p-4 sm:p-6 space-y-4">
+            <section className="bg-surface border border-border-subtle rounded-card p-4 sm:p-6 space-y-4 shadow-card">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-semibold text-ink">
-                    Phần I — Trắc nghiệm nhiều phương án ({exam.config.part1Count} câu)
+                  <h2 className="text-base font-bold text-ink">
+                    Phần I — Nhiều phương án ({exam.config.part1Count} câu)
                   </h2>
                   <p className="text-xs text-ink-muted mt-0.5">
-                    Chạm trực tiếp vào A, B, C, D để đặt đáp án đúng ({exam.config.part1PointsPerQ} điểm/câu).
+                    Chọn A, B, C hoặc D ({exam.config.part1PointsPerQ} điểm/câu).
                   </p>
                 </div>
 
-                <button
+                <Button
                   type="button"
+                  variant="mint"
+                  size="sm"
                   onClick={() => setShowQuickPaste((v) => !v)}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[42px] px-3.5 py-2 text-xs sm:text-sm font-medium text-brand-text bg-brand-soft hover:opacity-90 rounded-xl transition whitespace-nowrap self-start sm:self-auto"
+                  icon={<ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />}
+                  className="self-start sm:self-auto"
                 >
-                  <ClipboardPaste className="w-4 h-4" aria-hidden="true" />
-                  <span>Nhập nhanh chuỗi đáp án</span>
-                </button>
+                  Dán nhanh chuỗi đáp án
+                </Button>
               </div>
 
               {showQuickPaste && (
-                <div className="p-4 rounded-xl bg-subtle border border-border-subtle space-y-3">
+                <div className="p-4 rounded-card-sm bg-mint/60 border border-border-mint/80 space-y-3">
                   <label htmlFor="quick-paste-p1" className="block text-xs font-medium text-ink-secondary">
-                    Dán chuỗi đáp án (ví dụ: <code className="font-mono">ACBD ABCD DABC</code> hoặc{' '}
-                    <code className="font-mono">1A 2C 3B 4D</code>)
+                    Dán chuỗi đáp án (vd: <code className="font-mono font-semibold text-ink">ACBD ABCD</code> hoặc{' '}
+                    <code className="font-mono font-semibold text-ink">1A 2C 3B 4D</code>)
                   </label>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
@@ -437,13 +439,13 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                       value={quickPasteText}
                       onChange={(e) => setQuickPasteText(e.target.value)}
                       placeholder="Nhập hoặc dán chuỗi A B C D..."
-                      className="focus-ring flex-1 min-h-[44px] px-3.5 py-2 text-base sm:text-sm font-mono bg-surface text-ink border border-border-strong rounded-xl focus:border-brand"
+                      className="focus-ring flex-1 min-h-[44px] px-3.5 py-2 text-base sm:text-sm font-mono bg-surface text-ink border border-border-strong rounded-input focus:border-brand"
                     />
-                    <Button type="button" variant="primary" size="md" onClick={handleApplyQuickPaste}>
+                    <Button type="button" variant="forest" size="md" onClick={handleApplyQuickPaste}>
                       Áp dụng
                     </Button>
                   </div>
-                  {pasteNotice && <p className="text-xs font-medium text-brand-text">{pasteNotice}</p>}
+                  {pasteNotice && <p className="text-xs font-semibold text-brand-text">{pasteNotice}</p>}
                 </div>
               )}
 
@@ -456,7 +458,7 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                       key={q}
                       className="flex items-center justify-between gap-2 py-1.5 border-b border-border-subtle"
                     >
-                      <span className="w-9 text-sm font-mono tabular-nums font-semibold text-ink-secondary">
+                      <span className="w-9 text-sm font-mono tabular-nums font-bold text-ink-secondary">
                         {String(q).padStart(2, '0')}
                       </span>
                       <div className="flex items-center gap-1.5">
@@ -469,10 +471,10 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                               aria-label={`Phần I Câu ${q} chọn ${ch}`}
                               aria-pressed={isSelected}
                               onClick={() => setPart1Answer(q, ch)}
-                              className={`focus-ring min-h-[44px] min-w-[44px] rounded-full text-sm font-semibold transition flex items-center justify-center ${
+                              className={`focus-ring min-h-[42px] min-w-[42px] rounded-full text-sm font-bold transition active:scale-[0.95] flex items-center justify-center cursor-pointer ${
                                 isSelected
-                                  ? 'bg-brand text-white'
-                                  : 'bg-subtle text-ink-secondary hover:bg-border-subtle/70'
+                                  ? 'bg-forest text-white shadow-card'
+                                  : 'bg-subtle text-ink-secondary hover:bg-mint hover:text-ink'
                               }`}
                             >
                               {ch}
@@ -489,31 +491,31 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
 
           {/* PHẦN II */}
           {exam.config.part2Count > 0 && (
-            <section className="bg-surface border border-border-subtle rounded-2xl p-4 sm:p-6 space-y-4">
+            <section className="bg-surface border border-border-subtle rounded-card p-4 sm:p-6 space-y-4 shadow-card">
               <div>
-                <h2 className="text-base font-semibold text-ink">
-                  Phần II — Trắc nghiệm Đúng / Sai ({exam.config.part2Count} câu)
+                <h2 className="text-base font-bold text-ink">
+                  Phần II — Đúng / Sai ({exam.config.part2Count} câu)
                 </h2>
                 <p className="text-xs text-ink-muted mt-0.5">
-                  Mỗi câu gồm 4 ý a, b, c, d. Thang điểm lũy tiến: 1 ý = 10% · 2 ý = 25% · 3 ý = 50% · 4 ý = 100%.
+                  Lũy tiến: 1 ý = 10% · 2 ý = 25% · 3 ý = 50% · 4 ý = 100%.
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
                 {Array.from({ length: exam.config.part2Count }, (_, idx) => {
                   const q = idx + 1;
                   const row = activeKey.part2[q] ?? { a: null, b: null, c: null, d: null };
                   return (
-                    <div key={q} className="rounded-xl border border-border-subtle bg-subtle/40 p-3.5 space-y-2.5">
+                    <div key={q} className="rounded-card-sm border border-border-subtle bg-subtle/50 p-3.5 space-y-2.5">
                       <div className="flex items-center justify-between border-b border-border-subtle pb-2">
-                        <span className="text-sm font-semibold text-ink">Câu {q}</span>
-                        <span className="text-xs text-ink-muted font-mono">Đúng / Sai</span>
+                        <span className="text-sm font-bold text-ink">Câu {q}</span>
+                        <span className="text-xs text-ink-muted font-mono">Đ / S</span>
                       </div>
                       {P2_SUBS.map((sub) => {
                         const val = row[sub];
                         return (
                           <div key={sub} className="flex items-center justify-between gap-2">
-                            <span className="text-sm font-mono font-semibold text-ink-secondary w-6">
+                            <span className="text-sm font-mono font-bold text-ink-secondary w-6">
                               {sub})
                             </span>
                             <div className="grid grid-cols-2 gap-1.5 flex-1">
@@ -522,10 +524,10 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                                 aria-label={`Phần II Câu ${q} ý ${sub} Đúng`}
                                 aria-pressed={val === 'D'}
                                 onClick={() => setPart2Answer(q, sub, 'D')}
-                                className={`focus-ring min-h-[44px] rounded-lg text-xs font-semibold transition ${
+                                className={`focus-ring min-h-[40px] rounded-full text-xs font-bold transition active:scale-[0.97] cursor-pointer ${
                                   val === 'D'
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-surface border border-border-subtle text-ink-secondary hover:bg-subtle'
+                                    ? 'bg-lime text-lime-ink shadow-card'
+                                    : 'bg-surface border border-border-subtle text-ink-secondary hover:bg-mint/70'
                                 }`}
                               >
                                 Đúng
@@ -535,10 +537,10 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                                 aria-label={`Phần II Câu ${q} ý ${sub} Sai`}
                                 aria-pressed={val === 'S'}
                                 onClick={() => setPart2Answer(q, sub, 'S')}
-                                className={`focus-ring min-h-[44px] rounded-lg text-xs font-semibold transition ${
+                                className={`focus-ring min-h-[40px] rounded-full text-xs font-bold transition active:scale-[0.97] cursor-pointer ${
                                   val === 'S'
-                                    ? 'bg-rose-600 text-white'
-                                    : 'bg-surface border border-border-subtle text-ink-secondary hover:bg-subtle'
+                                    ? 'bg-danger text-white dark:text-[#1C0609] shadow-card'
+                                    : 'bg-surface border border-border-subtle text-ink-secondary hover:bg-danger-soft/60'
                                 }`}
                               >
                                 Sai
@@ -556,27 +558,27 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
 
           {/* PHẦN III */}
           {exam.config.part3Count > 0 && (
-            <section className="bg-surface border border-border-subtle rounded-2xl p-4 sm:p-6 space-y-4">
+            <section className="bg-surface border border-border-subtle rounded-card p-4 sm:p-6 space-y-4 shadow-card">
               <div>
-                <h2 className="text-base font-semibold text-ink">
+                <h2 className="text-base font-bold text-ink">
                   Phần III — Trả lời ngắn ({exam.config.part3Count} câu)
                 </h2>
                 <p className="text-xs text-ink-muted mt-0.5">
-                  Tối đa 4 ký tự gồm số 0–9, dấu âm (-) ở cột 1 và dấu phẩy (,) ở cột 2 hoặc 3 ({exam.config.part3PointsPerQ} điểm/câu).
+                  Tối đa 4 ký tự: số 0–9, dấu (-) cột 1, dấu (,) cột 2–3 ({exam.config.part3PointsPerQ} điểm/câu).
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 {Array.from({ length: exam.config.part3Count }, (_, idx) => {
                   const q = idx + 1;
                   const val = part3Drafts[q] ?? activeKey.part3[q] ?? '';
                   const cols = splitPart3ToColumns(val);
                   return (
-                    <div key={q} className="rounded-xl border border-border-subtle bg-subtle/40 p-3.5 space-y-2.5">
+                    <div key={q} className="rounded-card-sm border border-border-subtle bg-subtle/50 p-3.5 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <label
                           htmlFor={`p3-key-q-${q}`}
-                          className="text-sm font-semibold text-ink"
+                          className="text-sm font-bold text-ink"
                         >
                           Câu {q}
                         </label>
@@ -584,9 +586,9 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                           {cols.map((c, ci) => (
                             <span
                               key={ci}
-                              className={`w-6 h-6 rounded border text-xs font-mono font-semibold flex items-center justify-center ${
+                              className={`w-6 h-6 rounded-md border text-xs font-mono font-bold flex items-center justify-center ${
                                 c
-                                  ? 'border-brand bg-brand-soft text-brand-text'
+                                  ? 'border-border-mint bg-mint text-brand-text'
                                   : 'border-border-subtle bg-surface text-ink-muted'
                               }`}
                             >
@@ -604,7 +606,7 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                         onChange={(e) => handlePart3DraftChange(q, e.target.value)}
                         onBlur={() => handlePart3Blur(q)}
                         placeholder="Ví dụ: -1,5"
-                        className="focus-ring w-full min-h-[44px] px-3.5 py-2 text-base font-mono tabular-nums bg-surface text-ink border border-border-strong rounded-xl focus:border-brand"
+                        className="focus-ring w-full min-h-[44px] px-3.5 py-2 text-base font-mono tabular-nums bg-surface text-ink border border-border-strong rounded-input focus:border-brand"
                       />
                     </div>
                   );

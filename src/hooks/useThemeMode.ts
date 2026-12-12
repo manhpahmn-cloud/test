@@ -11,8 +11,8 @@ export interface UseThemeModeResult {
   toggleTheme: () => void;
 }
 
-const LIGHT_THEME_COLOR = '#0D5C63';
-const DARK_THEME_COLOR = '#0B1215';
+const LIGHT_THEME_COLOR = '#F7FAF7';
+const DARK_THEME_COLOR = '#08110B';
 
 function readInitialTheme(): ThemeMode {
   if (typeof window === 'undefined') {

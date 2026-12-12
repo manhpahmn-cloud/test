@@ -1355,23 +1355,23 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
       {/* Interactive Batch Workspace (hidden during A4 print) */}
       <div className="no-print space-y-5">
         {/* Compact Collapsible Setup Strip: Class Roster Matching + AI Handwriting OCR */}
-        <section className="bg-surface border border-border-subtle rounded-2xl overflow-hidden">
-          <div className="px-4 py-3 sm:px-5 flex items-center justify-between gap-3">
+        <section className="bg-surface border border-border-subtle rounded-card overflow-hidden shadow-card">
+          <div className="px-4 py-3.5 sm:px-5 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-brand-soft text-brand-text flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-full bg-mint text-brand-text flex items-center justify-center shrink-0">
                 <Users className="w-4 h-4" aria-hidden="true" />
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
-                  <span className="font-semibold text-ink">Nhận diện Họ tên:</span>
+                  <span className="font-bold text-ink">Nhận diện Họ tên:</span>
                   <span className="text-ink-secondary truncate">
                     {rosterCount > 0
                       ? `Danh sách lớp (${rosterCount} HS)`
-                      : 'Chưa nạp danh sách lớp'}
+                      : 'Chưa nạp danh sách'}
                   </span>
                   <span aria-hidden="true" className="text-border-strong">·</span>
-                  <span className="text-brand-text font-medium">
-                    AI đọc viết tay: {aiOcrEnabled ? 'Bật' : 'Tắt'}
+                  <span className="text-brand-text font-semibold">
+                    AI đọc tay: {aiOcrEnabled ? 'Bật' : 'Tắt'}
                   </span>
                 </div>
               </div>
@@ -1381,7 +1381,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
               type="button"
               onClick={() => setShowRosterSetup((v) => !v)}
               aria-expanded={showRosterSetup}
-              className="focus-ring min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:text-ink bg-subtle hover:bg-border-subtle/70 rounded-xl transition whitespace-nowrap shrink-0"
+              className="focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-ink-secondary hover:text-ink bg-subtle hover:bg-mint/70 rounded-full transition whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span>Thiết lập</span>
               {showRosterSetup ? (
@@ -1395,7 +1395,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
           {showRosterSetup && (
             <div className="px-4 pb-4 pt-3 sm:px-5 border-t border-border-subtle space-y-3 bg-subtle/40">
               <p className="text-xs text-ink-muted leading-relaxed">
-                Nếu nạp danh sách lớp Excel/CSV (cột SBD & Họ tên), tên được khớp chính xác 100%; phiếu chưa có trong danh sách sẽ tự động nhờ AI đọc dòng "4. Họ và tên thí sinh".
+                Nạp danh sách lớp (.xlsx/.csv) để khớp tên chính xác theo SBD; phiếu chưa có sẽ nhờ AI đọc dòng họ tên.
               </p>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1407,29 +1407,31 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                   className="hidden"
                   aria-label="Tải danh sách lớp Excel hoặc CSV"
                 />
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={() => rosterInputRef.current?.click()}
-                  className="focus-ring min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-ink bg-surface border border-border-subtle hover:bg-subtle rounded-xl transition whitespace-nowrap"
+                  icon={<FileSpreadsheet className="w-4 h-4 text-brand-text shrink-0" aria-hidden="true" />}
                 >
-                  <FileSpreadsheet className="w-4 h-4 text-brand-text shrink-0" aria-hidden="true" />
-                  <span>{rosterCount > 0 ? 'Đổi danh sách lớp' : 'Nạp danh sách lớp (.xlsx)'}</span>
-                </button>
+                  {rosterCount > 0 ? 'Đổi danh sách lớp' : 'Nạp danh sách (.xlsx)'}
+                </Button>
 
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="sm"
                   onClick={() => void downloadSampleRosterTemplate(exam.name)}
-                  className="focus-ring min-h-[42px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-ink-secondary hover:text-ink hover:bg-subtle rounded-xl transition whitespace-nowrap"
+                  icon={<Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
                 >
-                  <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>File mẫu</span>
-                </button>
+                  File mẫu
+                </Button>
 
                 {rosterCount > 0 && (
                   <button
                     type="button"
                     onClick={() => setConfirmAction('clearRoster')}
-                    className="focus-ring min-h-[42px] px-3 py-2 text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 rounded-xl transition whitespace-nowrap"
+                    className="focus-ring min-h-[40px] px-3.5 py-1.5 text-xs font-semibold text-danger hover:bg-danger-soft rounded-full transition whitespace-nowrap cursor-pointer"
                   >
                     Gỡ danh sách
                   </button>
@@ -1440,14 +1442,14 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                   role="switch"
                   aria-checked={aiOcrEnabled}
                   onClick={() => setAiOcrEnabled((v) => !v)}
-                  className={`focus-ring min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl border transition whitespace-nowrap ${
+                  className={`focus-ring min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-full border transition whitespace-nowrap cursor-pointer ${
                     aiOcrEnabled
-                      ? 'border-brand/35 bg-brand-soft text-brand-text'
+                      ? 'border-border-mint bg-mint text-brand-text'
                       : 'border-border-subtle bg-surface text-ink-secondary'
                   }`}
                 >
                   <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>AI đọc tên viết tay: {aiOcrEnabled ? 'Bật' : 'Tắt'}</span>
+                  <span>AI đọc tên: {aiOcrEnabled ? 'Bật' : 'Tắt'}</span>
                 </button>
               </div>
             </div>
@@ -1468,10 +1470,12 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
               handleFilesSelected(e.dataTransfer.files, items.length > 0);
             }
           }}
-          className={`bg-surface border-2 border-dashed rounded-2xl transition ${
+          className={`border-2 border-dashed rounded-card transition ${
             isDragging
-              ? 'border-brand bg-brand-soft'
-              : 'border-border-strong hover:border-brand/50'
+              ? 'border-brand bg-mint'
+              : items.length === 0
+                ? 'border-border-mint bg-mint/45 hover:bg-mint/65'
+                : 'border-border-strong bg-surface hover:border-brand/50'
           } ${items.length === 0 ? 'p-6 sm:p-10' : 'p-4 sm:p-5'}`}
         >
           <input
@@ -1491,77 +1495,77 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
 
           {items.length === 0 ? (
             <div className="text-center max-w-xl mx-auto space-y-4">
-              <div className="w-14 h-14 rounded-2xl bg-brand-soft text-brand-text mx-auto flex items-center justify-center">
+              <div className="w-14 h-14 rounded-full bg-surface text-brand-text border border-border-mint mx-auto flex items-center justify-center shadow-card">
                 <Layers className="w-7 h-7" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-lg sm:text-xl font-semibold text-ink">
-                  Tải lên nhiều ảnh phiếu hoặc tệp PDF nhiều trang
+                <h2 className="text-lg sm:text-xl font-extrabold text-ink tracking-tight">
+                  Tải lên nhiều ảnh phiếu hoặc PDF
                 </h2>
                 <p className="mt-1.5 text-xs sm:text-sm text-ink-secondary leading-relaxed">
-                  Hỗ trợ chấm cùng lúc 30–50 phiếu khác nhau với nhiều Mã đề và SBD khác nhau. Hệ thống tự tách trang PDF, khử nghiêng phối cảnh, xoay phiếu ngược 180°, chấm điểm và đọc Họ và tên thí sinh.
+                  Chấm cùng lúc 30–50 phiếu khác mã đề. Tự tách trang PDF, khử nghiêng, xoay ngược 180° và đọc tên thí sinh.
                 </p>
               </div>
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 pt-1">
                 <Button
                   type="button"
-                  variant="primary"
+                  variant="lime"
                   size="lg"
                   disabled={processing.active}
                   onClick={() => fileInputRef.current?.click()}
                   icon={<Upload className="w-4 h-4" aria-hidden="true" />}
                 >
-                  Chọn nhiều ảnh / file PDF
+                  Chọn nhiều ảnh / PDF
                 </Button>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="surface"
                   size="lg"
                   data-testid="batch-demo-10-btn"
                   disabled={processing.active}
                   onClick={handleRunDemoBatch}
                   icon={<Sparkles className="w-4 h-4 text-brand-text" aria-hidden="true" />}
-                  className="text-brand-text border-brand/35 hover:bg-brand-soft"
                 >
-                  Chấm thử bộ 10 phiếu mẫu hỗn hợp
+                  Thử 10 phiếu mẫu
                 </Button>
               </div>
 
               <p className="text-[11px] sm:text-xs text-ink-muted">
-                Kéo thả ảnh JPG/PNG hoặc PDF scan cả lớp trực tiếp vào khung này · Tương thích máy scan trường học & Camera iPhone.
+                Kéo thả ảnh JPG/PNG hoặc PDF scan trực tiếp vào khung này.
               </p>
             </div>
           ) : (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-subtle text-brand-text flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-full bg-mint text-brand-text flex items-center justify-center shrink-0">
                   <FileUp className="w-5 h-5" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-ink">
-                    Thêm phiếu vào lô hiện tại ({items.length} phiếu đã nạp)
+                  <p className="text-sm font-bold text-ink">
+                    Thêm phiếu vào lô ({items.length} phiếu)
                   </p>
                   <p className="text-xs text-ink-muted">
-                    Kéo thả thêm ảnh JPG/PNG hoặc tệp PDF nhiều trang bất cứ lúc nào.
+                    Kéo thả thêm ảnh JPG/PNG hoặc PDF bất cứ lúc nào.
                   </p>
                 </div>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                <button
+                <Button
                   type="button"
+                  variant="mint"
+                  size="sm"
                   disabled={processing.active}
                   onClick={() => fileInputRef.current?.click()}
-                  className="focus-ring min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-brand-text bg-brand-soft hover:opacity-90 disabled:opacity-50 rounded-xl transition whitespace-nowrap"
+                  icon={<Upload className="w-4 h-4 shrink-0" aria-hidden="true" />}
                 >
-                  <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Thêm ảnh / PDF</span>
-                </button>
+                  Thêm ảnh / PDF
+                </Button>
                 <button
                   type="button"
                   disabled={processing.active}
                   onClick={() => setConfirmAction('clearBatch')}
-                  className="focus-ring min-h-[42px] px-3.5 py-2 text-xs sm:text-sm font-medium text-ink-secondary hover:text-rose-700 dark:hover:text-rose-300 hover:bg-rose-500/10 disabled:opacity-50 rounded-xl transition whitespace-nowrap"
+                  className="focus-ring min-h-[40px] px-3.5 py-1.5 text-xs sm:text-sm font-semibold text-ink-secondary hover:text-danger hover:bg-danger-soft disabled:opacity-50 rounded-full transition whitespace-nowrap cursor-pointer"
                 >
                   Xóa lô
                 </button>
@@ -1575,34 +1579,35 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
           <section
             role="status"
             aria-live="polite"
-            className="bg-surface border border-brand/35 rounded-2xl p-4 sm:p-5 space-y-3 shadow-sm"
+            className="bg-surface border border-border-mint rounded-card p-4 sm:p-5 space-y-3 shadow-soft"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <Loader2 className="w-5 h-5 text-brand-text animate-spin shrink-0" aria-hidden="true" />
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-ink truncate">
+                  <div className="text-sm font-bold text-ink truncate">
                     {processing.phase === 'preparing'
-                      ? 'Đang tách trang từ tệp tải lên...'
+                      ? 'Đang tách trang...'
                       : processing.phase === 'ocr'
-                        ? 'Đang nhận diện Họ và tên thí sinh bằng AI...'
+                        ? 'AI đang đọc họ tên thí sinh...'
                         : `Đang chấm OMR phiếu ${Math.min(processing.done + 1, processing.total)} / ${processing.total}`}
                   </div>
                   <div className="text-xs text-ink-muted truncate mt-0.5">{processing.label}</div>
                 </div>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 onClick={handleCancelProcessing}
-                className="focus-ring min-h-[40px] px-3.5 py-1.5 text-xs font-semibold text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-xl whitespace-nowrap shrink-0"
               >
                 Dừng
-              </button>
+              </Button>
             </div>
 
             <div className="h-2.5 w-full rounded-full bg-subtle overflow-hidden">
               <div
-                className="h-full rounded-full bg-brand transition-all duration-200"
+                className="h-full rounded-full bg-lime transition-all duration-200"
                 style={{
                   width: `${
                     processing.total > 0
@@ -1619,20 +1624,22 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
         {ocrNotice && (
           <div
             role="alert"
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200 dark:border-amber-800/70 text-xs sm:text-sm text-amber-900 dark:text-amber-200"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-card-sm bg-warning-soft border border-warning/30 text-xs sm:text-sm text-ink"
           >
             <div className="flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" aria-hidden="true" />
               <span>{ocrNotice}</span>
             </div>
             {!processing.active && items.some((it) => !it.studentName.trim() && it.nameStripBase64) && (
-              <button
+              <Button
                 type="button"
+                variant="forest"
+                size="sm"
                 onClick={handleRetryMissingNamesOcr}
-                className="focus-ring min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-amber-950 dark:text-amber-100 bg-amber-200/70 dark:bg-amber-800/60 hover:bg-amber-200 dark:hover:bg-amber-800 rounded-lg transition whitespace-nowrap self-start sm:self-auto"
+                className="self-start sm:self-auto"
               >
-                Thử đọc lại tên AI
-              </button>
+                Đọc lại tên AI
+              </Button>
             )}
           </div>
         )}
@@ -1641,20 +1648,20 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
           <div
             role="status"
             data-testid="batch-saved-banner"
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/55 border border-emerald-200 dark:border-emerald-800/70 text-xs sm:text-sm text-emerald-900 dark:text-emerald-200"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-card-sm bg-success-soft border border-success/25 text-xs sm:text-sm text-ink"
           >
-            <div className="flex items-center gap-2 font-medium">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+            <div className="flex items-center gap-2 font-semibold">
+              <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
               <span>
-                Đã lưu thành công {savedSuccessCount} bài thi vào Bảng điểm kỳ thi "{exam.name}".
+                Đã lưu {savedSuccessCount} bài vào Bảng điểm kỳ thi "{exam.name}".
               </span>
             </div>
             <button
               type="button"
               onClick={onGoToResults}
-              className="focus-ring font-semibold text-brand-text underline rounded px-1 whitespace-nowrap self-start sm:self-auto"
+              className="focus-ring font-bold text-brand-text underline rounded-full px-1 whitespace-nowrap self-start sm:self-auto cursor-pointer"
             >
-              Mở Bảng điểm & thống kê
+              Mở Bảng điểm
             </button>
           </div>
         )}
@@ -1664,37 +1671,37 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
           <>
             {/* 4-column KPI Summary Strip */}
             <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-              <div className="bg-surface border border-border-subtle rounded-2xl p-4">
+              <div className="bg-surface border border-border-subtle rounded-card p-4 shadow-card">
                 <p className="text-xs text-ink-muted">Tổng số phiếu</p>
                 <p
                   data-testid="batch-total-count"
-                  className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-ink"
+                  className="mt-1 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-ink"
                 >
                   {summary.total}
                 </p>
               </div>
-              <div className="bg-surface border border-border-subtle rounded-2xl p-4">
-                <p className="text-xs text-ink-muted">Hợp lệ / Cần kiểm tra</p>
+              <div className="bg-surface border border-border-subtle rounded-card p-4 shadow-card">
+                <p className="text-xs text-ink-muted">Hợp lệ / Kiểm tra</p>
                 <p
                   data-testid="batch-review-summary"
-                  className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums"
+                  className="mt-1 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums"
                 >
-                  <span className="text-emerald-700 dark:text-emerald-400">{summary.okCount}</span>
+                  <span className="text-success">{summary.okCount}</span>
                   <span className="text-border-strong mx-1">/</span>
-                  <span className={summary.reviewCount > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-ink-muted'}>
+                  <span className={summary.reviewCount > 0 ? 'text-warning' : 'text-ink-muted'}>
                     {summary.reviewCount}
                   </span>
                 </p>
               </div>
-              <div className="bg-surface border border-border-subtle rounded-2xl p-4">
-                <p className="text-xs text-ink-muted">Điểm trung bình</p>
-                <p className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-brand-text">
+              <div className="bg-mint border border-border-mint rounded-card p-4">
+                <p className="text-xs font-semibold text-brand-text">Điểm trung bình</p>
+                <p className="mt-1 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-ink">
                   {summary.gradedCount > 0 ? summary.average.toFixed(2) : '—'}
                 </p>
               </div>
-              <div className="bg-surface border border-border-subtle rounded-2xl p-4">
-                <p className="text-xs text-ink-muted">Cao nhất / Thấp nhất</p>
-                <p className="mt-1 text-lg sm:text-2xl font-bold font-mono tabular-nums text-ink whitespace-nowrap">
+              <div className="bg-surface border border-border-subtle rounded-card p-4 shadow-card">
+                <p className="text-xs text-ink-muted">Cao / Thấp nhất</p>
+                <p className="mt-1 text-lg sm:text-2xl font-extrabold font-mono tabular-nums text-ink whitespace-nowrap">
                   {summary.gradedCount > 0
                     ? `${summary.highest.toFixed(2)} / ${summary.lowest.toFixed(2)}`
                     : '—'}
@@ -1705,13 +1712,13 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
             {/* Per-Exam-Code Breakdown Line */}
             {summary.codeStats.length > 0 && (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-secondary px-1">
-                <span className="font-semibold text-ink">Phân bổ mã đề:</span>
+                <span className="font-bold text-ink">Phân bổ mã đề:</span>
                 {summary.codeStats.map((cs) => (
                   <span key={cs.code} className="font-mono tabular-nums">
                     Đề <strong className="text-ink">{cs.code}</strong>: {cs.count} bài (TB{' '}
                     {cs.average.toFixed(2)})
                     {!cs.hasAnswerKey && (
-                      <span className="text-amber-700 dark:text-amber-300 font-sans font-semibold ml-1">
+                      <span className="text-warning font-sans font-semibold ml-1">
                         · Chưa có đáp án
                       </span>
                     )}
@@ -1721,7 +1728,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
             )}
 
             {/* Review Toolbar: Filter Tabs + Search + Duplicate Policy + Primary Save/Export/Print */}
-            <section className="bg-surface border border-border-subtle rounded-2xl overflow-hidden">
+            <section className="bg-surface border border-border-subtle rounded-card overflow-hidden shadow-card">
               <div className="p-4 border-b border-border-subtle space-y-3">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -1736,7 +1743,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
 
                     <div className="relative flex-1 min-w-[200px] sm:w-64">
                       <Search
-                        className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                        className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                         aria-hidden="true"
                       />
                       <label htmlFor="batch-search" className="sr-only">
@@ -1748,7 +1755,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder="Tìm SBD, họ tên, mã đề..."
-                        className="focus-ring w-full min-h-[40px] pl-9 pr-3 py-1.5 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+                        className="focus-ring w-full min-h-[40px] pl-10 pr-3.5 py-1.5 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-full focus:bg-surface focus:border-brand"
                       />
                     </div>
                   </div>
@@ -1762,7 +1769,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                       data-testid="batch-duplicate-policy"
                       value={duplicatePolicy}
                       onChange={(e) => setDuplicatePolicy(e.target.value as BatchDuplicatePolicy)}
-                      className="focus-ring min-h-[40px] px-3 py-1.5 text-base sm:text-xs font-medium text-ink-secondary bg-subtle border border-border-subtle rounded-xl focus:border-brand"
+                      className="focus-ring min-h-[40px] px-3.5 py-1.5 text-base sm:text-xs font-semibold text-ink-secondary bg-subtle border border-border-subtle rounded-full focus:border-brand cursor-pointer"
                     >
                       <option value="overwrite">Ghi đè bài trùng SBD</option>
                       <option value="skip">Bỏ qua nếu SBD đã có</option>
@@ -1785,26 +1792,26 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
 
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="mint"
                     size="md"
                     data-testid="batch-export-xlsx-btn"
                     disabled={processing.active || summary.gradedCount === 0}
                     onClick={() => void handleExportBatchXlsx()}
-                    icon={<FileSpreadsheet className="w-4 h-4 text-brand-text" aria-hidden="true" />}
+                    icon={<FileSpreadsheet className="w-4 h-4" aria-hidden="true" />}
                   >
                     Xuất Excel (.xlsx)
                   </Button>
 
                   <Button
                     type="button"
-                    variant="primary"
+                    variant="lime"
                     size="md"
                     data-testid="batch-save-all-btn"
                     disabled={processing.active || summary.gradedCount === 0}
                     onClick={handleSaveAllToResults}
                     icon={<Save className="w-4 h-4" aria-hidden="true" />}
                   >
-                    Lưu tất cả vào Bảng điểm ({summary.gradedCount})
+                    Lưu vào Bảng điểm ({summary.gradedCount})
                   </Button>
                 </div>
               </div>
@@ -1858,7 +1865,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                           key={item.id}
                           data-testid={`batch-row-${item.order}`}
                           className={`hover:bg-subtle/60 transition ${
-                            item.status !== 'ok' || isDup ? 'bg-amber-500/8' : ''
+                            item.status !== 'ok' || isDup ? 'bg-warning-soft/55' : ''
                           }`}
                         >
                           <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-xs text-ink-muted">
@@ -1899,7 +1906,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                               onChange={(e) => updateItemSbd(item.id, e.target.value)}
                               className={`focus-ring w-28 min-h-[38px] px-2.5 py-1 text-sm font-mono tabular-nums font-semibold rounded-lg border focus:border-brand ${
                                 isDup || item.sbd.includes('?') || !item.sbd
-                                  ? 'border-amber-400 bg-amber-50/70 dark:bg-amber-950/50 text-ink'
+                                  ? 'border-warning/60 bg-warning-soft text-ink'
                                   : 'border-border-subtle bg-surface text-ink'
                               }`}
                             />
@@ -1927,7 +1934,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                               }}
                               className={`focus-ring w-36 min-h-[38px] px-2.5 py-1 text-xs font-mono font-semibold rounded-lg border focus:border-brand ${
                                 !hasKey
-                                  ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200'
+                                  ? 'border-warning/70 bg-warning-soft text-warning'
                                   : 'border-border-subtle bg-surface text-ink'
                               }`}
                             >
@@ -2017,10 +2024,10 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                                       : `Xem và sửa phiếu ${item.sbd || item.order}`
                                   }
                                   title={item.status === 'error' ? 'Thử lại / Chỉnh 4 góc' : 'Xem & sửa'}
-                                  className={`focus-ring min-h-[38px] px-2 flex items-center justify-center rounded-lg transition text-xs font-semibold ${
+                                  className={`focus-ring min-h-[38px] px-2.5 flex items-center justify-center rounded-full transition text-xs font-semibold cursor-pointer ${
                                     item.status === 'error'
-                                      ? 'text-amber-900 dark:text-amber-200 bg-amber-100 dark:bg-amber-950/70 hover:bg-amber-200 whitespace-nowrap'
-                                      : 'min-w-[38px] text-ink-secondary hover:text-brand-text hover:bg-subtle'
+                                      ? 'text-warning bg-warning-soft hover:brightness-95 whitespace-nowrap'
+                                      : 'min-w-[38px] text-ink-secondary hover:text-brand-text hover:bg-mint'
                                   }`}
                                 >
                                   {item.status === 'error' ? (
@@ -2034,7 +2041,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                                 type="button"
                                 onClick={() => removeItem(item.id)}
                                 aria-label={`Xóa phiếu dòng ${item.order}`}
-                                className="focus-ring min-h-[38px] min-w-[38px] flex items-center justify-center text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition"
+                                className="focus-ring min-h-[38px] min-w-[38px] flex items-center justify-center text-ink-muted hover:text-danger hover:bg-danger-soft rounded-full transition cursor-pointer"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -2078,7 +2085,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                     <div
                       key={item.id}
                       className={`p-4 space-y-3 ${
-                        item.status !== 'ok' || isDup ? 'bg-amber-500/8' : 'bg-surface'
+                        item.status !== 'ok' || isDup ? 'bg-warning-soft/55' : 'bg-surface'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
@@ -2172,7 +2179,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                             }}
                             className={`focus-ring w-full min-h-[44px] px-3 py-2 text-base sm:text-sm font-mono font-semibold rounded-xl border ${
                               !hasKey
-                                ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200'
+                                ? 'border-warning/70 bg-warning-soft text-warning'
                                 : 'border-border-subtle bg-subtle text-ink'
                             }`}
                           >
@@ -2235,10 +2242,10 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                                     Boolean(item.cornerInfo && !item.cornerInfo.autoDetected)
                                 );
                               }}
-                              className={`focus-ring min-h-[44px] px-3 py-1.5 text-xs font-semibold rounded-xl ${
+                              className={`focus-ring min-h-[40px] px-3.5 py-1.5 text-xs font-semibold rounded-full cursor-pointer ${
                                 item.status === 'error'
-                                  ? 'text-amber-900 dark:text-amber-200 bg-amber-100 dark:bg-amber-950/70'
-                                  : 'text-brand-text bg-brand-soft'
+                                  ? 'text-warning bg-warning-soft'
+                                  : 'text-brand-text bg-mint'
                               }`}
                             >
                               {item.status === 'error' ? 'Thử lại / 4 góc' : 'Xem & sửa'}
@@ -2248,7 +2255,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                             type="button"
                             onClick={() => removeItem(item.id)}
                             aria-label={`Xóa phiếu #${item.order}`}
-                            className="focus-ring min-h-[44px] min-w-[44px] flex items-center justify-center text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 rounded-xl"
+                            className="focus-ring w-10 h-10 flex items-center justify-center text-ink-muted hover:text-danger hover:bg-danger-soft rounded-full cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -2550,9 +2557,9 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
               )}
 
               {!inspectedItem.detected && (
-                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-950 dark:text-amber-200">
-                  Kéo 4 vòng tâm ở ảnh bên trái vào 4 góc của phiếu rồi bấm{' '}
-                  <strong>Quét lại theo 4 góc mới</strong> để khôi phục và chấm điểm phiếu này.
+                <div className="p-3.5 rounded-card-sm bg-warning-soft border border-warning/30 text-xs text-ink">
+                  Kéo 4 vòng tâm ở ảnh bên trái vào 4 góc phiếu rồi bấm{' '}
+                  <strong>Quét lại theo 4 góc mới</strong>.
                 </div>
               )}
 

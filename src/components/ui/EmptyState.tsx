@@ -1,12 +1,16 @@
 import React from 'react';
+import { Button, type ButtonVariant } from './Button';
 
-interface EmptyStateProps {
+export interface EmptyStateProps {
   icon?: React.ReactNode;
   title: string;
   description: string;
   actionLabel?: string;
   onAction?: () => void;
   actionIcon?: React.ReactNode;
+  actionVariant?: ButtonVariant;
+  surface?: 'surface' | 'mint';
+  className?: string;
 }
 
 export const EmptyState: React.FC<EmptyStateProps> = ({
@@ -16,30 +20,49 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   actionLabel,
   onAction,
   actionIcon,
+  actionVariant = 'lime',
+  surface = 'surface',
+  className = '',
 }) => {
+  const containerClass =
+    surface === 'mint'
+      ? 'bg-mint border-border-mint/80'
+      : 'bg-surface border-border-subtle shadow-card';
+
+  const iconContainerClass =
+    surface === 'mint'
+      ? 'bg-surface text-brand-text border border-border-mint/80 shadow-card'
+      : 'bg-mint text-brand-text border border-border-mint/70';
+
   return (
-    <div className="bg-surface border border-border-subtle rounded-2xl p-8 sm:p-10 text-center space-y-3.5 max-w-lg mx-auto my-6 shadow-[var(--shadow-card)]">
+    <div
+      className={`border rounded-card p-8 sm:p-10 text-center space-y-4 max-w-lg mx-auto my-6 ${containerClass} ${className}`}
+    >
       {icon && (
-        <div className="w-12 h-12 rounded-2xl bg-brand-soft text-brand-text mx-auto flex items-center justify-center">
+        <div
+          className={`w-14 h-14 rounded-full mx-auto flex items-center justify-center ${iconContainerClass}`}
+        >
           {icon}
         </div>
       )}
       <div className="space-y-1.5">
-        <h2 className="text-base sm:text-lg font-bold text-ink">{title}</h2>
+        <h2 className="text-base sm:text-lg font-bold text-ink tracking-tight">
+          {title}
+        </h2>
         <p className="text-sm text-ink-secondary leading-relaxed max-w-sm mx-auto">
           {description}
         </p>
       </div>
       {actionLabel && onAction && (
         <div className="pt-1">
-          <button
-            type="button"
+          <Button
+            variant={actionVariant}
+            size="md"
+            icon={actionIcon}
             onClick={onAction}
-            className="focus-ring inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold text-white bg-brand hover:bg-brand-hover rounded-xl transition"
           >
-            {actionIcon}
-            <span>{actionLabel}</span>
-          </button>
+            {actionLabel}
+          </Button>
         </div>
       )}
     </div>

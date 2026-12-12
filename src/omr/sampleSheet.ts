@@ -516,7 +516,7 @@ export function drawGradingOverlay(
       const rows = getGridRowsV(r.v0, r.v1, r.rows, r.rowCoordsV);
       detected.examCodeDigits.forEach((d, col) => {
         if (d && d >= '0' && d <= '9' && col < cols.length) {
-          drawRing(cols[col], rows[Number(d)], r.radiusU, '#0D5C63', 0.24);
+          drawRing(cols[col], rows[Number(d)], r.radiusU, '#155326', 0.24);
         }
       });
     }
@@ -620,10 +620,10 @@ export function drawGradingOverlay(
     }
   });
 
-  // Highlight Mã đề bubbles (Teal)
+  // Highlight Mã đề bubbles (Forest green)
   detected.examCodeDigits.forEach((d, col) => {
     if (d && d >= '0' && d <= '9') {
-      drawRing(EXAM_CODE_COLS_U[col], EXAM_CODE_ROWS_V[Number(d)], EXAM_CODE_RADIUS_U, '#0D5C63', 0.24);
+      drawRing(EXAM_CODE_COLS_U[col], EXAM_CODE_ROWS_V[Number(d)], EXAM_CODE_RADIUS_U, '#155326', 0.24);
     }
   });
 

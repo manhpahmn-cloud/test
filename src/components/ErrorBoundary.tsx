@@ -30,18 +30,20 @@ export class ErrorBoundary extends React.Component<
     if (this.state.hasError) {
       return (
         <div className="min-h-screen bg-canvas flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-surface border border-border-subtle rounded-2xl p-6 space-y-4 shadow-[var(--shadow-card)]">
-            <div className="flex items-center gap-3 text-rose-700 dark:text-rose-400">
-              <AlertTriangle className="w-6 h-6 shrink-0" aria-hidden="true" />
-              <h1 className="text-lg font-bold text-ink">Đã xảy ra sự cố hiển thị</h1>
+          <div className="max-w-md w-full bg-surface border border-border-subtle rounded-card p-6 space-y-4 shadow-soft">
+            <div className="flex items-center gap-3 text-danger">
+              <div className="w-10 h-10 rounded-full bg-danger-soft flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <h1 className="text-lg font-bold text-ink">Sự cố hiển thị</h1>
             </div>
             <p className="text-sm text-ink-secondary leading-relaxed">
-              Dữ liệu bài chấm của bạn vẫn được bảo toàn an toàn trong bộ nhớ cục bộ. Nhấn tải lại để tiếp tục.
+              Dữ liệu bài chấm vẫn an toàn trên thiết bị. Tải lại để tiếp tục.
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="focus-ring inline-flex items-center justify-center gap-2 w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-brand hover:bg-brand-hover rounded-xl transition"
+              className="focus-ring inline-flex items-center justify-center gap-2 w-full min-h-[46px] px-5 py-2.5 text-sm font-bold text-lime-ink bg-lime hover:bg-lime-hover rounded-full transition active:scale-[0.98] shadow-soft cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" aria-hidden="true" />
               <span>Tải lại ứng dụng</span>

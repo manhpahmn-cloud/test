@@ -8,13 +8,16 @@ export interface SegmentedTabItem<T extends string> {
   tone?: 'default' | 'warning' | 'brand';
 }
 
-interface SegmentedTabsProps<T extends string> {
+export type SegmentedTabsVariant = 'segmented' | 'chips';
+
+export interface SegmentedTabsProps<T extends string> {
   tabs: readonly SegmentedTabItem<T>[];
   value: T;
   onChange: (id: T) => void;
   layoutId: string;
   ariaLabel: string;
   size?: 'sm' | 'md';
+  variant?: SegmentedTabsVariant;
   className?: string;
 }
 
@@ -25,18 +28,48 @@ export function SegmentedTabs<T extends string>({
   layoutId,
   ariaLabel,
   size = 'md',
+  variant = 'segmented',
   className = '',
 }: SegmentedTabsProps<T>) {
-  const btnHeight = size === 'sm' ? 'min-h-[34px] px-2.5 py-1 text-xs' : 'min-h-[38px] px-3 py-1.5 text-xs sm:text-sm';
+  const isChips = variant === 'chips';
+  const btnHeight =
+    size === 'sm'
+      ? 'min-h-[34px] px-3 py-1 text-xs'
+      : 'min-h-[38px] px-3.5 py-1.5 text-xs sm:text-sm';
+
+  const containerClass = isChips
+    ? 'inline-flex items-center gap-1.5 overflow-x-auto max-w-full py-0.5'
+    : 'inline-flex items-center gap-0.5 p-1 bg-surface border border-border-subtle rounded-full shadow-card overflow-x-auto max-w-full';
 
   return (
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`inline-flex items-center p-1 bg-subtle border border-border-subtle/70 rounded-xl overflow-x-auto max-w-full ${className}`}
+      className={`${containerClass} ${className}`}
     >
       {tabs.map((tab) => {
         const isActive = value === tab.id;
+        const activeIndicatorClass =
+          tab.tone === 'warning'
+            ? 'bg-warning-soft border border-warning/30'
+            : tab.tone === 'brand' || isChips
+              ? 'bg-lime border border-transparent'
+              : 'bg-mint dark:bg-mint-strong border border-border-mint/80';
+
+        const textClass = isActive
+          ? tab.tone === 'warning'
+            ? 'text-warning font-semibold'
+            : tab.tone === 'brand' || isChips
+              ? 'text-lime-ink font-semibold'
+              : 'text-brand-text font-semibold'
+          : tab.tone === 'warning'
+            ? isChips
+              ? 'bg-warning-soft/50 text-warning hover:bg-warning-soft'
+              : 'text-warning hover:bg-warning-soft/60'
+            : isChips
+              ? 'bg-subtle text-ink-secondary hover:bg-mint/70 hover:text-ink'
+              : 'text-ink-secondary hover:text-ink hover:bg-subtle/80';
+
         return (
           <button
             key={tab.id}
@@ -45,22 +78,14 @@ export function SegmentedTabs<T extends string>({
             aria-selected={isActive}
             data-testid={tab.testId}
             onClick={() => onChange(tab.id)}
-            className={`focus-ring relative ${btnHeight} rounded-lg font-medium transition-colors whitespace-nowrap shrink-0 ${
-              isActive
-                ? tab.tone === 'brand'
-                  ? 'text-brand-text font-semibold'
-                  : 'text-ink font-semibold'
-                : tab.tone === 'warning'
-                  ? 'text-amber-700 dark:text-amber-400 hover:text-ink'
-                  : 'text-ink-secondary hover:text-ink'
-            }`}
+            className={`focus-ring relative ${btnHeight} rounded-full font-medium transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer ${textClass}`}
           >
             {isActive && (
               <motion.span
                 layoutId={layoutId}
                 transition={{ type: 'spring', stiffness: 460, damping: 34 }}
                 aria-hidden="true"
-                className="absolute inset-0 bg-surface rounded-lg shadow-xs border border-border-subtle/60"
+                className={`absolute inset-0 rounded-full ${activeIndicatorClass}`}
               />
             )}
             <span className="relative z-10">{tab.label}</span>

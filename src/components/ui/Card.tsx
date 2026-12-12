@@ -1,0 +1,66 @@
+import React from 'react';
+
+export type CardTone = 'surface' | 'mint' | 'subtle' | 'forest';
+export type CardPadding = 'none' | 'sm' | 'md' | 'lg';
+export type CardRadius = 'card' | 'sm';
+
+export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
+  tone?: CardTone;
+  padding?: CardPadding;
+  radius?: CardRadius;
+  interactive?: boolean;
+}
+
+const TONE_CLASSES: Record<CardTone, string> = {
+  surface: 'bg-surface text-ink border border-border-subtle shadow-card',
+  mint: 'bg-mint text-ink border border-border-mint/80',
+  subtle: 'bg-subtle text-ink border border-border-subtle/70',
+  forest: 'bg-forest-banner text-white border border-white/10 shadow-soft',
+};
+
+const PADDING_CLASSES: Record<CardPadding, string> = {
+  none: '',
+  sm: 'p-3.5 sm:p-4',
+  md: 'p-4 sm:p-5',
+  lg: 'p-5 sm:p-6',
+};
+
+const RADIUS_CLASSES: Record<CardRadius, string> = {
+  card: 'rounded-card',
+  sm: 'rounded-card-sm',
+};
+
+export const Card = React.forwardRef<HTMLDivElement, CardProps>(
+  (
+    {
+      tone = 'surface',
+      padding = 'md',
+      radius = 'card',
+      interactive = false,
+      className = '',
+      children,
+      ...rest
+    },
+    ref
+  ) => {
+    const interactiveClass = interactive
+      ? tone === 'mint'
+        ? 'transition-all duration-150 hover:bg-mint-strong/80 hover:border-border-mint'
+        : tone === 'forest'
+          ? 'transition-all duration-150 hover:brightness-105'
+          : 'transition-all duration-150 hover:border-border-strong hover:shadow-soft'
+      : '';
+
+    return (
+      <div
+        ref={ref}
+        className={`${RADIUS_CLASSES[radius]} ${TONE_CLASSES[tone]} ${PADDING_CLASSES[padding]} ${interactiveClass} ${className}`}
+        {...rest}
+      >
+        {children}
+      </div>
+    );
+  }
+);
+
+Card.displayName = 'Card';

@@ -78,8 +78,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       open
       onClose={onClose}
       size="drawer"
+      headerTone="mint"
       title="Cài đặt & Dữ liệu"
-      subtitle="Giao diện, đồng bộ, sao lưu và mẫu phiếu trả lời"
+      subtitle="Giao diện, đồng bộ, sao lưu và mẫu phiếu"
       closeLabel="Đóng Cài đặt"
       bodyClassName="p-0 divide-y divide-border-subtle"
     >
@@ -88,12 +89,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         <section className="p-6 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-ink">Giao diện phòng chấm</h3>
+              <h3 className="text-sm font-bold text-ink">Giao diện phòng chấm</h3>
               <p className="mt-0.5 text-xs text-ink-muted leading-relaxed">
-                Chế độ Tối giảm chói mắt khi quét phiếu ban đêm hoặc trong phòng thiếu sáng.
+                Nền tối giúp giảm chói khi chấm bài trong phòng thiếu sáng.
               </p>
             </div>
-            <StatusBadge tone={isDark ? 'brand' : 'neutral'}>
+            <StatusBadge tone={isDark ? 'lime' : 'mint'} size="sm">
               {isDark ? 'Nền tối' : 'Nền sáng'}
             </StatusBadge>
           </div>
@@ -104,17 +105,17 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               data-testid="theme-toggle-btn"
               aria-pressed={isDark}
               onClick={() => onSetTheme(isDark ? 'light' : 'dark')}
-              className="focus-ring flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-semibold text-ink bg-subtle hover:bg-border-subtle/70 border border-border-subtle rounded-xl transition whitespace-nowrap"
+              className="focus-ring flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-semibold text-ink bg-subtle hover:bg-mint border border-border-subtle rounded-full transition whitespace-nowrap cursor-pointer"
             >
               {isDark ? (
                 <>
-                  <Sun className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />
+                  <Sun className="w-4 h-4 text-warning shrink-0" aria-hidden="true" />
                   <span>Chuyển sang nền Sáng</span>
                 </>
               ) : (
                 <>
                   <Moon className="w-4 h-4 text-brand-text shrink-0" aria-hidden="true" />
-                  <span>Bật chế độ Tối (Thiếu sáng)</span>
+                  <span>Bật chế độ Tối</span>
                 </>
               )}
             </button>
@@ -126,16 +127,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       <section data-testid="cloud-sync-card" className="p-6 space-y-3.5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-ink">
+            <h3 className="text-sm font-bold text-ink">
               Đồng bộ iPhone ↔ Máy tính
             </h3>
             <p className="mt-0.5 text-xs text-ink-muted leading-relaxed">
               {cloudUserEmail
                 ? `Đang kết nối: ${cloudUserEmail}`
-                : 'Đăng nhập Google để chấm trên iPhone và xuất Excel ngay trên máy tính.'}
+                : 'Đăng nhập Google để chấm trên điện thoại và xuất Excel trên máy tính.'}
             </p>
           </div>
-          <span className="w-9 h-9 rounded-xl bg-subtle flex items-center justify-center shrink-0 text-brand-text">
+          <span className="w-10 h-10 rounded-full bg-mint flex items-center justify-center shrink-0 text-brand-text">
             {syncStatus === 'syncing' ? (
               <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
             ) : cloudUserEmail ? (
@@ -202,20 +203,20 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         ) : (
           <Button
             type="button"
-            variant="primary"
+            variant="lime"
             size="md"
+            fullWidth
             data-testid="google-signin-sync-btn"
             onClick={onSignInGoogle}
             loading={signingIn}
             icon={<LogIn className="w-4 h-4" aria-hidden="true" />}
-            className="w-full"
           >
             {signingIn ? 'Đang kết nối Google...' : 'Đăng nhập Google'}
           </Button>
         )}
 
         {syncError && (
-          <p role="alert" className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+          <p role="alert" className="text-xs text-danger leading-relaxed font-medium">
             {syncError}
           </p>
         )}
@@ -224,32 +225,34 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       {/* 2. Sheet Templates */}
       <section className="p-6 space-y-3">
         <div>
-          <h3 className="text-sm font-semibold text-ink">
+          <h3 className="text-sm font-bold text-ink">
             Mẫu phiếu trả lời ({templateCount})
           </h3>
           <p className="mt-0.5 text-xs text-ink-muted leading-relaxed">
-            Sẵn chuẩn Bộ GD 2025 (CV 1239) và hỗ trợ nhập thêm mẫu phiếu riêng tự căn chỉnh.
+            Sẵn chuẩn CV 1239 và hỗ trợ nạp thêm mẫu phiếu riêng.
           </p>
         </div>
 
         <div className="space-y-2">
-          <button
+          <Button
             type="button"
+            variant="mint"
+            size="md"
+            fullWidth
             data-testid="open-template-studio-btn"
             onClick={() => {
               onClose();
               onOpenTemplateStudio();
             }}
-            className="focus-ring w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-semibold text-brand-text bg-brand-soft hover:opacity-90 rounded-xl transition whitespace-nowrap"
+            icon={<LayoutGrid className="w-4 h-4 shrink-0" aria-hidden="true" />}
           >
-            <LayoutGrid className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Nhập / Quản lý mẫu phiếu</span>
-          </button>
+            Nhập / Quản lý mẫu phiếu
+          </Button>
           <a
             href={TEMPLATE_PDF_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="focus-ring w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-sm font-medium text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-xl transition whitespace-nowrap"
+            className="focus-ring w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 text-sm font-semibold text-ink-secondary bg-subtle hover:bg-mint hover:text-ink rounded-full transition whitespace-nowrap"
           >
             <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Xem / In mẫu gốc CV 1239</span>
@@ -289,9 +292,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     setCleanupBusy(false);
                   }
                 }}
-                className="focus-ring min-h-[32px] px-2.5 py-1 text-[11px] font-semibold text-brand-text bg-brand-soft hover:opacity-90 disabled:opacity-50 rounded-lg transition whitespace-nowrap"
+                className="focus-ring min-h-[32px] px-3 py-1 text-[11px] font-bold text-brand-text bg-mint hover:bg-mint-strong disabled:opacity-50 rounded-full transition whitespace-nowrap cursor-pointer"
               >
-                {cleanupBusy ? 'Đang dọn...' : 'Dọn ảnh mồ côi'}
+                {cleanupBusy ? 'Đang dọn...' : 'Dọn ảnh'}
               </button>
             )}
           </div>
@@ -322,13 +325,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
         <div className="flex items-center justify-between gap-2 text-xs">
           <span className="text-ink-secondary font-medium">Chế độ khôi phục:</span>
-          <div className="inline-flex p-0.5 bg-subtle rounded-lg border border-border-subtle">
+          <div className="inline-flex p-0.5 bg-subtle rounded-full border border-border-subtle">
             <button
               type="button"
               data-testid="restore-mode-merge"
               onClick={() => setRestoreMode('merge')}
-              className={`focus-ring min-h-[32px] px-2.5 py-1 rounded-md font-medium transition ${
-                restoreMode === 'merge' ? 'bg-surface text-ink shadow-xs' : 'text-ink-secondary'
+              className={`focus-ring min-h-[32px] px-3 py-1 rounded-full font-semibold transition cursor-pointer ${
+                restoreMode === 'merge' ? 'bg-lime text-lime-ink shadow-card' : 'text-ink-secondary'
               }`}
             >
               Gộp thêm
@@ -337,9 +340,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               type="button"
               data-testid="restore-mode-replace"
               onClick={() => setRestoreMode('replace')}
-              className={`focus-ring min-h-[32px] px-2.5 py-1 rounded-md font-medium transition ${
+              className={`focus-ring min-h-[32px] px-3 py-1 rounded-full font-semibold transition cursor-pointer ${
                 restoreMode === 'replace'
-                  ? 'bg-surface text-rose-700 dark:text-rose-300 shadow-xs'
+                  ? 'bg-danger-soft text-danger shadow-card'
                   : 'text-ink-secondary'
               }`}
             >
@@ -378,12 +381,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         </div>
 
         {backupNotice && (
-          <p role="status" className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+          <p role="status" className="text-xs text-success font-semibold">
             {backupNotice}
           </p>
         )}
         {backupError && (
-          <p role="alert" className="text-xs text-rose-700 dark:text-rose-300 font-medium">
+          <p role="alert" className="text-xs text-danger font-semibold">
             {backupError}
           </p>
         )}

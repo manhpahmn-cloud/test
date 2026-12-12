@@ -3,56 +3,124 @@
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 :root {
-  --bg-canvas: #F4F6F8;
+  /* Surfaces — Pure white & pastel botanical mint hierarchy */
+  --bg-canvas: #F7FAF7;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #EEF2F5;
-  --border-subtle: #E2E8F0;
-  --border-strong: #CBD5E1;
-  --text-primary: #0F172A;
-  --text-secondary: #475569;
-  --text-muted: #64748B;
-  --brand-primary: #0D5C63;
-  --brand-primary-hover: #09454B;
-  --brand-primary-text: #0D5C63;
-  --brand-primary-soft: #E6F2F3;
-  --semantic-success: #047857;
-  --semantic-success-soft: #ECFDF5;
-  --semantic-warning: #B45309;
-  --semantic-warning-soft: #FFFBEB;
-  --semantic-danger: #BE123C;
-  --semantic-danger-soft: #FFF1F2;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-modal: 0 20px 40px -12px rgba(15, 23, 42, 0.18);
+  --bg-subtle: #ECF5ED;
+  --bg-mint: #DBF6DD;
+  --bg-mint-strong: #C6EEC9;
+  --bg-forest: #144520;
+  --bg-forest-deep: #0B2D14;
+
+  /* Hairline Borders — 1px natural sage tints */
+  --border-subtle: #DCE8DE;
+  --border-strong: #BFD4C3;
+  --border-mint: #B9E6BD;
+
+  /* Ink — Deep organic charcoal-forest (zero slate/blue) */
+  --text-primary: #0F1F14;
+  --text-secondary: #3B5242;
+  --text-muted: #5E7565;
+
+  /* Brand — Forest Primary + Bright Leaf Lime CTA */
+  --brand-primary: #155326;
+  --brand-primary-hover: #0F3E1C;
+  --brand-primary-text: #166530;
+  --brand-primary-soft: #E3F5E4;
+
+  --brand-lime: #58DC5C;
+  --brand-lime-hover: #45CA49;
+  --brand-lime-ink: #0B2913;
+  --brand-lime-soft: #D6F5D8;
+
+  /* Floating Bottom Nav Pill */
+  --nav-pill-bg: #1F5E2B;
+  --nav-pill-active: #58DC5C;
+  --nav-pill-ink: #FFFFFF;
+  --nav-pill-active-ink: #0B2913;
+
+  /* Semantic Status — Harmonious organic tones */
+  --semantic-success: #157A34;
+  --semantic-success-soft: #E1F7E5;
+  --semantic-warning: #A65D00;
+  --semantic-warning-soft: #FEF5E1;
+  --semantic-danger: #C42B3B;
+  --semantic-danger-soft: #FDECEF;
+  --semantic-info: #1C6B4B;
+  --semantic-info-soft: #E2F4EC;
+
+  /* Natural Flat Elevation */
+  --shadow-card: 0 1px 2px rgba(15, 31, 20, 0.04);
+  --shadow-soft: 0 4px 14px -4px rgba(15, 45, 22, 0.08);
+  --shadow-nav: 0 10px 28px -8px rgba(11, 45, 20, 0.28);
+  --shadow-modal: 0 20px 40px -12px rgba(11, 42, 19, 0.18);
+
   color-scheme: light;
 }
 
 [data-theme="dark"] {
-  --bg-canvas: #0B1215;
-  --bg-surface: #131E22;
-  --bg-subtle: #1B292E;
-  --border-subtle: #26383F;
-  --border-strong: #364E57;
-  --text-primary: #F1F5F9;
-  --text-secondary: #CBD5E1;
-  --text-muted: #94A3B8;
-  --brand-primary: #0F766E;
-  --brand-primary-hover: #115E59;
-  --brand-primary-text: #2DD4BF;
-  --brand-primary-soft: rgba(45, 212, 191, 0.14);
-  --semantic-success: #34D399;
-  --semantic-success-soft: #064E3B;
-  --semantic-warning: #FBBF24;
-  --semantic-warning-soft: #451A03;
-  --semantic-danger: #FB7185;
-  --semantic-danger-soft: #4C0519;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-modal: 0 20px 40px -12px rgba(0, 0, 0, 0.55);
+  /* Surfaces — Midnight forest botanical hierarchy (zero slate/blue/indigo) */
+  --bg-canvas: #08110B;
+  --bg-surface: #101D14;
+  --bg-subtle: #17281D;
+  --bg-mint: #152E1C;
+  --bg-mint-strong: #1D3E26;
+  --bg-forest: #1B4726;
+  --bg-forest-deep: #0D2814;
+
+  /* Hairline Borders */
+  --border-subtle: #213728;
+  --border-strong: #304E3A;
+  --border-mint: #264C31;
+
+  /* Ink */
+  --text-primary: #EFF7F0;
+  --text-secondary: #B4CBB9;
+  --text-muted: #7F9A86;
+
+  /* Brand — Forest Primary + Bright Leaf Lime CTA */
+  --brand-primary: #227A3A;
+  --brand-primary-hover: #2A8F45;
+  --brand-primary-text: #67E56B;
+  --brand-primary-soft: rgba(92, 224, 96, 0.14);
+
+  --brand-lime: #5CE060;
+  --brand-lime-hover: #70E874;
+  --brand-lime-ink: #071E0D;
+  --brand-lime-soft: rgba(92, 224, 96, 0.16);
+
+  /* Floating Bottom Nav Pill */
+  --nav-pill-bg: #173B20;
+  --nav-pill-active: #5CE060;
+  --nav-pill-ink: #DCEEE0;
+  --nav-pill-active-ink: #071E0D;
+
+  /* Semantic Status */
+  --semantic-success: #5CE060;
+  --semantic-success-soft: #12351C;
+  --semantic-warning: #F5BC42;
+  --semantic-warning-soft: #332509;
+  --semantic-danger: #F87181;
+  --semantic-danger-soft: #3A1219;
+  --semantic-info: #4AD6A2;
+  --semantic-info-soft: #103227;
+
+  /* Natural Flat Elevation */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-soft: 0 6px 18px -6px rgba(0, 0, 0, 0.42);
+  --shadow-nav: 0 12px 30px -8px rgba(0, 0, 0, 0.65);
+  --shadow-modal: 0 22px 44px -12px rgba(0, 0, 0, 0.65);
+
   color-scheme: dark;
 }
 
 @theme {
-  --font-sans: "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  /* Typography — Geometric Vietnamese-first sans + crisp tabular mono */
+  --font-sans: "Plus Jakarta Sans", "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Core Surface & Ink Tokens (backward-compatible) */
   --color-canvas: var(--bg-canvas);
   --color-surface: var(--bg-surface);
   --color-subtle: var(--bg-subtle);
@@ -65,6 +133,39 @@
   --color-brand-hover: var(--brand-primary-hover);
   --color-brand-text: var(--brand-primary-text);
   --color-brand-soft: var(--brand-primary-soft);
+
+  /* Organic Mint, Forest & Leaf Lime Tokens */
+  --color-mint: var(--bg-mint);
+  --color-mint-strong: var(--bg-mint-strong);
+  --color-border-mint: var(--border-mint);
+  --color-forest: var(--bg-forest);
+  --color-forest-deep: var(--bg-forest-deep);
+  --color-lime: var(--brand-lime);
+  --color-lime-hover: var(--brand-lime-hover);
+  --color-lime-ink: var(--brand-lime-ink);
+  --color-lime-soft: var(--brand-lime-soft);
+
+  /* Floating Nav Pill Tokens */
+  --color-nav-pill: var(--nav-pill-bg);
+  --color-nav-active: var(--nav-pill-active);
+  --color-nav-ink: var(--nav-pill-ink);
+  --color-nav-active-ink: var(--nav-pill-active-ink);
+
+  /* Semantic Status Tokens */
+  --color-success: var(--semantic-success);
+  --color-success-soft: var(--semantic-success-soft);
+  --color-warning: var(--semantic-warning);
+  --color-warning-soft: var(--semantic-warning-soft);
+  --color-danger: var(--semantic-danger);
+  --color-danger-soft: var(--semantic-danger-soft);
+  --color-info: var(--semantic-info);
+  --color-info-soft: var(--semantic-info-soft);
+
+  /* Radii Scale */
+  --radius-card: 1.5rem;
+  --radius-card-sm: 1.25rem;
+  --radius-input: 0.9375rem;
+  --radius-pill: 9999px;
 }
 
 @layer base {
@@ -78,6 +179,7 @@
     overscroll-behavior-y: none;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 }
 
@@ -87,6 +189,26 @@
 
 .pt-safe {
   padding-top: env(safe-area-inset-top);
+}
+
+.bg-forest-banner {
+  background: linear-gradient(135deg, var(--bg-forest) 0%, var(--bg-forest-deep) 100%);
+}
+
+.shadow-card {
+  box-shadow: var(--shadow-card);
+}
+
+.shadow-soft {
+  box-shadow: var(--shadow-soft);
+}
+
+.shadow-nav {
+  box-shadow: var(--shadow-nav);
+}
+
+.shadow-modal {
+  box-shadow: var(--shadow-modal);
 }
 
 .focus-ring:focus-visible {
@@ -107,7 +229,7 @@
   background: linear-gradient(
     90deg,
     var(--bg-subtle) 25%,
-    var(--border-subtle) 50%,
+    var(--bg-mint) 50%,
     var(--bg-subtle) 75%
   );
   background-size: 200% 100%;
@@ -137,7 +259,7 @@
 
   body {
     background: #ffffff !important;
-    color: #0f172a !important;
+    color: #0F1F14 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -158,13 +280,13 @@
 
   .print-table th,
   .print-table td {
-    border: 1px solid #cbd5e1;
+    border: 1px solid #BFD4C3;
     padding: 5px 7px;
     text-align: left;
   }
 
   .print-table th {
-    background-color: #f1f5f9 !important;
+    background-color: #ECF5ED !important;
     font-weight: 600;
   }
 

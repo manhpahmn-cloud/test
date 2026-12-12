@@ -1,37 +1,72 @@
 import React from 'react';
 
-export type StatusBadgeTone = 'success' | 'warning' | 'danger' | 'brand' | 'neutral';
+export type StatusBadgeTone =
+  | 'success'
+  | 'warning'
+  | 'danger'
+  | 'info'
+  | 'brand'
+  | 'mint'
+  | 'lime'
+  | 'forest'
+  | 'neutral';
 
-interface StatusBadgeProps {
+export interface StatusBadgeProps {
   tone?: StatusBadgeTone;
+  size?: 'sm' | 'md';
+  dot?: boolean;
   icon?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
 }
 
 const TONE_CLASSES: Record<StatusBadgeTone, string> = {
-  success:
-    'bg-emerald-50 text-emerald-800 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70',
-  warning:
-    'bg-amber-50 text-amber-800 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',
-  danger:
-    'bg-rose-50 text-rose-800 border-rose-200/80 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70',
-  brand:
-    'bg-brand-soft text-brand-text border-brand/25',
-  neutral:
-    'bg-subtle text-ink-secondary border-border-subtle',
+  success: 'bg-success-soft text-success border-success/20',
+  warning: 'bg-warning-soft text-warning border-warning/25',
+  danger: 'bg-danger-soft text-danger border-danger/20',
+  info: 'bg-info-soft text-info border-info/20',
+  brand: 'bg-brand-soft text-brand-text border-border-mint/80',
+  mint: 'bg-mint text-brand-text border-border-mint',
+  lime: 'bg-lime text-lime-ink border-transparent font-semibold',
+  forest: 'bg-forest text-white border-transparent',
+  neutral: 'bg-subtle text-ink-secondary border-border-subtle',
+};
+
+const DOT_CLASSES: Record<StatusBadgeTone, string> = {
+  success: 'bg-success',
+  warning: 'bg-warning',
+  danger: 'bg-danger',
+  info: 'bg-info',
+  brand: 'bg-brand-text',
+  mint: 'bg-brand-text',
+  lime: 'bg-lime-ink',
+  forest: 'bg-lime',
+  neutral: 'bg-ink-muted',
+};
+
+const SIZE_CLASSES = {
+  sm: 'px-2.5 py-0.5 text-[11px] gap-1',
+  md: 'px-3 py-1 text-xs gap-1.5',
 };
 
 export const StatusBadge: React.FC<StatusBadgeProps> = ({
   tone = 'neutral',
+  size = 'md',
+  dot = false,
   icon,
   children,
   className = '',
 }) => {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap ${TONE_CLASSES[tone]} ${className}`}
+      className={`inline-flex items-center rounded-full border font-medium whitespace-nowrap leading-tight ${SIZE_CLASSES[size]} ${TONE_CLASSES[tone]} ${className}`}
     >
+      {dot && (
+        <span
+          aria-hidden="true"
+          className={`w-1.5 h-1.5 rounded-full shrink-0 ${DOT_CLASSES[tone]}`}
+        />
+      )}
       {icon}
       <span>{children}</span>
     </span>

@@ -230,8 +230,9 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
       open
       onClose={onClose}
       size="lg"
-      title="Import đáp án từ file PDF"
-      subtitle="Hỗ trợ tải nhiều file PDF cùng lúc và tự tách nhiều Mã đề trong cùng 1 file (Phần I, II, III)."
+      headerTone="mint"
+      title="Import đáp án từ PDF"
+      subtitle="Hỗ trợ nhiều file PDF và tự tách các Mã đề (Phần I, II, III)."
       closeLabel="Đóng cửa sổ import PDF"
       bodyClassName="space-y-5"
       footer={
@@ -240,16 +241,16 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
             {invalidCodeCount > 0
               ? `Còn ${invalidCodeCount} mã đề chưa đủ 4 chữ số.`
               : selectedItems.length > 0
-                ? `Sẵn sàng nhập ${selectedItems.length} mã đề vào "${exam.name}".`
-                : 'Chọn file PDF để xem trước đáp án trước khi lưu.'}
+                ? `Sẵn sàng lưu ${selectedItems.length} mã đề vào "${exam.name}".`
+                : 'Chọn file PDF để xem trước đáp án.'}
           </p>
           <div className="flex items-center gap-2 ml-auto">
-            <Button type="button" variant="outline" size="md" onClick={onClose}>
+            <Button type="button" variant="ghost" size="md" onClick={onClose}>
               Hủy
             </Button>
             <Button
               type="button"
-              variant="primary"
+              variant="lime"
               size="md"
               disabled={!canConfirm}
               data-testid="confirm-import-pdf-keys"
@@ -269,10 +270,10 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
         }}
         onDragLeave={() => setDragActive(false)}
         onDrop={handleDrop}
-        className={`rounded-2xl border-2 border-dashed p-5 text-center transition ${
+        className={`rounded-card border-2 border-dashed p-5 text-center transition ${
           dragActive
-            ? 'border-brand bg-brand-soft'
-            : 'border-border-strong bg-subtle/70 hover:border-brand/50'
+            ? 'border-brand bg-mint'
+            : 'border-border-mint bg-mint/45 hover:bg-mint/65'
         }`}
       >
         <input
@@ -285,52 +286,52 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
           className="hidden"
           aria-label="Chọn một hoặc nhiều file PDF đáp án"
         />
-        <div className="w-11 h-11 rounded-xl bg-brand-soft text-brand-text mx-auto flex items-center justify-center">
+        <div className="w-12 h-12 rounded-full bg-surface text-brand-text border border-border-mint mx-auto flex items-center justify-center shadow-card">
           {loading ? (
             <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
           ) : (
             <FileUp className="w-5 h-5" aria-hidden="true" />
           )}
         </div>
-        <p className="mt-2.5 text-sm font-semibold text-ink">
+        <p className="mt-2.5 text-sm font-bold text-ink">
           {loading
-            ? progressLabel || 'Đang phân tích file PDF...'
-            : 'Chọn hoặc kéo thả một hay nhiều file PDF bảng đáp án'}
+            ? progressLabel || 'Đang phân tích PDF...'
+            : 'Chọn hoặc kéo thả file PDF bảng đáp án'}
         </p>
-        <p className="mt-1 text-xs text-ink-muted max-w-lg mx-auto leading-relaxed">
-          Đọc trực tiếp bảng đáp án Phần I (A/B/C/D), Phần II (Đúng/Sai), Phần III (Trả lời ngắn) và lời giải chi tiết; tự dùng AI nếu là PDF ảnh scan.
+        <p className="mt-1 text-xs text-ink-secondary max-w-lg mx-auto leading-relaxed">
+          Đọc trực tiếp Phần I, II, III; tự dùng AI nếu là PDF ảnh scan.
         </p>
 
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
           <Button
             type="button"
-            variant="primary"
+            variant="lime"
             size="md"
             disabled={loading}
             onClick={() => fileInputRef.current?.click()}
             icon={<FileUp className="w-4 h-4" aria-hidden="true" />}
           >
-            {items.length > 0 ? 'Thêm file PDF khác' : 'Chọn nhiều file PDF'}
+            {items.length > 0 ? 'Thêm file PDF' : 'Chọn nhiều file PDF'}
           </Button>
 
           <Button
             type="button"
-            variant="outline"
+            variant="surface"
             size="md"
             disabled={loading}
             data-testid="try-sample-answer-pdf"
             onClick={handleTrySamplePdf}
             icon={<Sparkles className="w-4 h-4 text-brand-text" aria-hidden="true" />}
           >
-            Thử file PDF mẫu (Mã đề 307)
+            Thử PDF mẫu (Đề 307)
           </Button>
         </div>
       </div>
 
       {loading && items.length === 0 && (
         <div className="space-y-3" aria-busy="true">
-          <SkeletonBlock className="h-24 rounded-2xl" />
-          <SkeletonBlock className="h-24 rounded-2xl" />
+          <SkeletonBlock variant="card" className="h-24" />
+          <SkeletonBlock variant="card" className="h-24" />
         </div>
       )}
 
@@ -338,22 +339,22 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
       {errors.length > 0 && (
         <div
           role="alert"
-          className="rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70 p-3.5 space-y-1.5 text-xs sm:text-sm text-amber-900 dark:text-amber-200"
+          className="rounded-card-sm bg-warning-soft border border-warning/30 p-3.5 space-y-1.5 text-xs sm:text-sm text-ink"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold inline-flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+            <span className="font-bold inline-flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-warning shrink-0" aria-hidden="true" />
               Lưu ý khi đọc file PDF
             </span>
             <button
               type="button"
               onClick={() => setErrors([])}
-              className="focus-ring text-xs font-medium text-amber-800 dark:text-amber-300 hover:underline rounded px-1.5 py-0.5"
+              className="focus-ring text-xs font-semibold text-warning hover:underline rounded-full px-2 py-0.5 cursor-pointer"
             >
               Ẩn
             </button>
           </div>
-          <ul className="list-disc pl-5 space-y-0.5 text-xs">
+          <ul className="list-disc pl-5 space-y-0.5 text-xs text-ink-secondary">
             {errors.map((err, i) => (
               <li key={i}>{err}</li>
             ))}
@@ -365,8 +366,8 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
       {items.length > 0 && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-ink">
-              Đã đọc {items.length} mã đề ({selectedItems.length} mã đề được chọn lưu)
+            <h3 className="text-sm font-bold text-ink">
+              Đã đọc {items.length} mã đề ({selectedItems.length} mã được chọn)
             </h3>
             <button
               type="button"
@@ -374,7 +375,7 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
                 setItems([]);
                 setErrors([]);
               }}
-              className="focus-ring text-xs font-medium text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 rounded-lg px-2 py-1 transition"
+              className="focus-ring text-xs font-semibold text-ink-muted hover:text-danger rounded-full px-2.5 py-1 transition cursor-pointer"
             >
               Xóa danh sách
             </button>
@@ -394,11 +395,11 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
                 <article
                   key={item.id}
                   data-testid={`parsed-pdf-key-${item.editedCode || 'unknown'}`}
-                  className={`rounded-2xl border p-4 space-y-3 transition ${
+                  className={`rounded-card-sm border p-4 space-y-3 transition ${
                     item.selected
                       ? isCodeInvalid
-                        ? 'border-rose-400 bg-rose-500/10'
-                        : 'border-border-subtle bg-surface'
+                        ? 'border-danger/50 bg-danger-soft/60'
+                        : 'border-border-subtle bg-surface shadow-card'
                       : 'border-border-subtle bg-subtle/60 opacity-65'
                   }`}
                 >
@@ -426,9 +427,9 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
                           value={item.editedCode}
                           onChange={(e) => updateItemCode(item.id, e.target.value)}
                           placeholder="0307"
-                          className={`focus-ring w-24 min-h-[38px] px-2.5 py-1 text-base sm:text-sm font-mono font-bold tabular-nums rounded-lg border ${
+                          className={`focus-ring w-24 min-h-[38px] px-2.5 py-1 text-base sm:text-sm font-mono font-bold tabular-nums rounded-input border ${
                             isCodeInvalid
-                              ? 'border-rose-400 bg-surface text-rose-700 dark:text-rose-300'
+                              ? 'border-danger bg-surface text-danger'
                               : 'border-border-strong bg-surface text-ink focus:border-brand'
                           }`}
                         />
@@ -446,11 +447,11 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
 
                     <div className="flex items-center gap-2">
                       {isCodeInvalid ? (
-                        <StatusBadge tone="danger">Cần đủ 4 chữ số</StatusBadge>
+                        <StatusBadge tone="danger">Cần đủ 4 số</StatusBadge>
                       ) : isDupInBatch ? (
-                        <StatusBadge tone="warning">Trùng mã trong đợt tải</StatusBadge>
+                        <StatusBadge tone="warning">Trùng mã</StatusBadge>
                       ) : isOverwrite ? (
-                        <StatusBadge tone="warning">Ghi đè mã đề cũ</StatusBadge>
+                        <StatusBadge tone="warning">Ghi đè mã cũ</StatusBadge>
                       ) : (
                         <StatusBadge
                           tone="success"
@@ -464,7 +465,7 @@ export const PdfAnswerImportModal: React.FC<PdfAnswerImportModalProps> = ({
                         type="button"
                         onClick={() => removeItem(item.id)}
                         aria-label={`Bỏ mã đề ${item.editedCode || item.sourceFile}`}
-                        className="focus-ring min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition"
+                        className="focus-ring w-9 h-9 flex items-center justify-center rounded-full text-ink-muted hover:text-danger hover:bg-danger-soft transition cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>

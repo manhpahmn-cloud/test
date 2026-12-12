@@ -254,11 +254,12 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
         open
         onClose={onClose}
         size="lg"
+        headerTone="mint"
         title="Danh sách lớp"
         subtitle={`${exam.name} · ${
           progress.totalStudents > 0
-            ? `Đã chấm ${progress.gradedFromRosterCount}/${progress.totalStudents} học sinh`
-            : 'Chưa nạp danh sách lớp'
+            ? `Đã chấm ${progress.gradedFromRosterCount}/${progress.totalStudents} HS`
+            : 'Chưa nạp danh sách'
         }`}
         closeLabel="Đóng quản lý danh sách lớp"
         bodyClassName="space-y-5"
@@ -274,7 +275,7 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
           />
           <Button
             type="button"
-            variant="primary"
+            variant="lime"
             size="md"
             data-testid="roster-upload-excel-btn"
             onClick={() => fileInputRef.current?.click()}
@@ -284,13 +285,13 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
           </Button>
           <Button
             type="button"
-            variant="secondary"
+            variant="mint"
             size="md"
             data-testid="roster-toggle-paste-btn"
             onClick={() => setShowPasteBox((v) => !v)}
             icon={<ClipboardPaste className="w-4 h-4" aria-hidden="true" />}
           >
-            Dán danh sách nhanh
+            Dán nhanh
           </Button>
 
           {progress.missingStudents.length > 0 && (
@@ -301,23 +302,23 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
               onClick={() => void handleCopyMissing()}
               icon={
                 copiedMissing ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <Check className="w-3.5 h-3.5 text-success" aria-hidden="true" />
                 ) : (
                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 )
               }
               className="text-xs sm:ml-auto"
             >
-              {copiedMissing ? 'Đã sao chép' : `Copy ${progress.missingStudents.length} em chưa chấm`}
+              {copiedMissing ? 'Đã sao chép' : `Copy ${progress.missingStudents.length} em thiếu`}
             </Button>
           )}
         </div>
 
         {/* Quick paste box */}
         {showPasteBox && (
-          <div className="p-4 rounded-xl bg-subtle border border-border-subtle space-y-3">
+          <div className="p-4 rounded-card-sm bg-mint/55 border border-border-mint/80 space-y-3">
             <label htmlFor="roster-paste-area" className="block text-xs font-medium text-ink-secondary">
-              Dán trực tiếp từ Excel hoặc nhập mỗi dòng dạng <span className="font-mono">SBD - Họ và tên</span>:
+              Dán từ Excel hoặc nhập mỗi dòng dạng <span className="font-mono font-semibold text-ink">SBD - Họ tên</span>:
             </label>
             <textarea
               id="roster-paste-area"
@@ -325,7 +326,7 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
               placeholder={'24010589 - Nguyễn Minh Anh\n24010590 - Trần Gia Bảo\n24010591 - Lê Thu Hà'}
-              className="focus-ring w-full px-3 py-2 text-base sm:text-sm bg-surface text-ink border border-border-subtle rounded-xl focus:border-brand font-mono"
+              className="focus-ring w-full px-3 py-2 text-base sm:text-sm bg-surface text-ink border border-border-subtle rounded-input focus:border-brand font-mono"
             />
             <div className="flex items-center justify-end gap-2">
               <Button type="button" variant="ghost" size="sm" onClick={() => setShowPasteBox(false)}>
@@ -333,12 +334,12 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
               </Button>
               <Button
                 type="button"
-                variant="primary"
+                variant="forest"
                 size="sm"
                 data-testid="roster-apply-paste-btn"
                 onClick={handleApplyPaste}
               >
-                Áp dụng danh sách
+                Áp dụng
               </Button>
             </div>
           </div>
@@ -353,7 +354,7 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
             onChange={(e) => setNewSbd(e.target.value)}
             placeholder="SBD (vd: 24010592)"
             aria-label="Số báo danh học sinh mới"
-            className="focus-ring sm:w-44 min-h-[44px] px-3.5 py-2 text-base sm:text-sm font-mono bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+            className="focus-ring sm:w-44 min-h-[44px] px-3.5 py-2 text-base sm:text-sm font-mono bg-subtle text-ink border border-border-subtle rounded-input focus:bg-surface focus:border-brand"
           />
           <input
             type="text"
@@ -361,15 +362,16 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
             onChange={(e) => setNewName(e.target.value)}
             placeholder="Họ và tên học sinh..."
             aria-label="Họ và tên học sinh mới"
-            className="focus-ring flex-1 min-h-[44px] px-3.5 py-2 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+            className="focus-ring flex-1 min-h-[44px] px-3.5 py-2 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-input focus:bg-surface focus:border-brand"
           />
-          <button
+          <Button
             type="submit"
-            className="focus-ring inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 text-sm font-semibold text-brand-text bg-brand-soft hover:opacity-90 rounded-xl transition whitespace-nowrap"
+            variant="forest"
+            size="md"
+            icon={<Plus className="w-4 h-4" aria-hidden="true" />}
           >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            <span>Thêm</span>
-          </button>
+            Thêm
+          </Button>
         </form>
 
         {notice && (
@@ -442,14 +444,14 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
                         <button
                           type="button"
                           onClick={() => handleLoadSavedClass(cls, 'merge')}
-                          className="focus-ring min-h-[32px] px-2.5 py-1 text-[11px] font-semibold text-brand-text bg-brand-soft hover:opacity-90 rounded-lg transition whitespace-nowrap"
+                          className="focus-ring min-h-[32px] px-3 py-1 text-[11px] font-bold text-brand-text bg-mint hover:bg-mint-strong rounded-full transition whitespace-nowrap cursor-pointer"
                         >
                           Nạp gộp
                         </button>
                         <button
                           type="button"
                           onClick={() => handleLoadSavedClass(cls, 'replace')}
-                          className="focus-ring min-h-[32px] px-2.5 py-1 text-[11px] font-medium text-ink-secondary hover:text-ink bg-subtle hover:bg-subtle/80 rounded-lg transition whitespace-nowrap"
+                          className="focus-ring min-h-[32px] px-3 py-1 text-[11px] font-semibold text-ink-secondary hover:text-ink bg-subtle hover:bg-mint/60 rounded-full transition whitespace-nowrap cursor-pointer"
                         >
                           Thay thế
                         </button>
@@ -458,7 +460,7 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
                             type="button"
                             onClick={() => setPendingDeleteClass(cls)}
                             aria-label={`Xóa lớp ${cls.name} khỏi kho`}
-                            className="focus-ring min-h-[32px] min-w-[32px] flex items-center justify-center text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition"
+                            className="focus-ring w-8 h-8 flex items-center justify-center text-ink-muted hover:text-danger hover:bg-danger-soft rounded-full transition cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
@@ -503,7 +505,7 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmClearAll(true)}
-                className="focus-ring min-h-[40px] text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 rounded-lg px-2.5 py-1.5 self-end sm:self-auto whitespace-nowrap transition"
+                className="focus-ring min-h-[40px] text-xs font-semibold text-danger hover:bg-danger-soft rounded-full px-3 py-1.5 self-end sm:self-auto whitespace-nowrap transition cursor-pointer"
               >
                 Xóa toàn bộ
               </button>
@@ -599,7 +601,7 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
                             type="button"
                             onClick={() => handleStartInlineEdit(sbd, name)}
                             aria-label={`Sửa ${name}`}
-                            className="focus-ring min-h-[36px] min-w-[36px] flex items-center justify-center text-ink-muted hover:text-brand-text hover:bg-brand-soft rounded-lg transition"
+                            className="focus-ring w-9 h-9 flex items-center justify-center text-ink-muted hover:text-brand-text hover:bg-mint rounded-full transition cursor-pointer"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
@@ -607,7 +609,7 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
                             type="button"
                             onClick={() => handleRemoveOne(sbd)}
                             aria-label={`Xóa ${name} khỏi danh sách`}
-                            className="focus-ring min-h-[36px] min-w-[36px] flex items-center justify-center text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition"
+                            className="focus-ring w-9 h-9 flex items-center justify-center text-ink-muted hover:text-danger hover:bg-danger-soft rounded-full transition cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

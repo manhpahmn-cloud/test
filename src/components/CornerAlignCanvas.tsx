@@ -86,7 +86,7 @@ export const CornerAlignCanvas: React.FC<CornerAlignCanvasProps> = ({
       ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
       ctx.fillStyle = active ? 'rgba(16, 185, 129, 0.26)' : 'rgba(255, 255, 255, 0.78)';
       ctx.fill();
-      ctx.strokeStyle = active ? '#059669' : '#0D5C63';
+      ctx.strokeStyle = active ? '#157A34' : '#155326';
       ctx.lineWidth = Math.max(3, w * 0.004);
       ctx.stroke();
 
@@ -146,7 +146,7 @@ export const CornerAlignCanvas: React.FC<CornerAlignCanvasProps> = ({
       // Loupe outer ring
       ctx.beginPath();
       ctx.arc(loupeX, loupeY, loupeR, 0, Math.PI * 2);
-      ctx.strokeStyle = '#0D5C63';
+      ctx.strokeStyle = '#155326';
       ctx.lineWidth = Math.max(4, w * 0.0055);
       ctx.stroke();
     }
@@ -297,7 +297,7 @@ export const CornerAlignCanvas: React.FC<CornerAlignCanvasProps> = ({
 
   return (
     <div className="space-y-3">
-      <div className="relative rounded-2xl overflow-hidden border border-border-subtle bg-slate-900 select-none touch-none">
+      <div className="relative rounded-2xl overflow-hidden border border-border-subtle bg-forest-deep select-none touch-none">
         <canvas ref={bgCanvasRef} className="w-full h-auto block pointer-events-none" />
         <canvas
           ref={overlayCanvasRef}
@@ -320,7 +320,7 @@ export const CornerAlignCanvas: React.FC<CornerAlignCanvasProps> = ({
           <button
             type="button"
             onClick={onAutoReset}
-            className="focus-ring inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1 font-medium text-brand-text bg-brand-soft hover:opacity-90 rounded-lg transition whitespace-nowrap"
+            className="focus-ring inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-1 font-medium text-brand-text bg-brand-soft hover:bg-mint-strong rounded-full transition whitespace-nowrap"
           >
             <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Tự bắt 4 góc vuông đen</span>

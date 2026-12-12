@@ -302,16 +302,16 @@ const ScannerLiveStatusPill = forwardRef<ScannerCountdownHandle, ScannerLiveStat
     return (
       <div className="absolute bottom-3 inset-x-4 z-10 flex justify-center">
         <div
-          className={`relative overflow-hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium backdrop-blur-md shadow-sm ${
+          className={`relative overflow-hidden inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold backdrop-blur-md shadow-soft ${
             continuousMode && continuousStage === 'awaiting_swap'
-              ? 'bg-amber-600/95 text-white'
+              ? 'bg-warning text-white'
               : liveStatus === 'locked'
-                ? 'bg-emerald-600/90 text-white'
+                ? 'bg-lime text-lime-ink'
                 : liveStatus === 'locking'
-                  ? 'bg-[#0D5C63]/95 text-white'
+                  ? 'bg-forest/95 text-white'
                   : liveStatus === 'aligning'
-                    ? 'bg-sky-700/90 text-white'
-                    : 'bg-slate-950/75 text-slate-100'
+                    ? 'bg-info/95 text-white'
+                    : 'bg-forest-deep/85 text-white'
           }`}
         >
           <span className="relative z-10 tabular-nums">
@@ -345,7 +345,7 @@ const ScannerLiveStatusPill = forwardRef<ScannerCountdownHandle, ScannerLiveStat
           {continuousMode && continuousStage === 'awaiting_swap' && swapCooldownSec > 0 && (
             <span
               aria-hidden="true"
-              className="absolute bottom-0 left-0 h-1 bg-amber-200/95 transition-all duration-150"
+              className="absolute bottom-0 left-0 h-1 bg-white/80 transition-all duration-150"
               style={{
                 width: `${Math.min(
                   100,
@@ -360,7 +360,7 @@ const ScannerLiveStatusPill = forwardRef<ScannerCountdownHandle, ScannerLiveStat
             captureProgress > 0 && (
               <span
                 aria-hidden="true"
-                className="absolute bottom-0 left-0 h-1 bg-emerald-300/95 transition-all duration-150"
+                className="absolute bottom-0 left-0 h-1 bg-lime transition-all duration-150"
                 style={{ width: `${Math.round(captureProgress * 100)}%` }}
               />
             )}
@@ -1898,7 +1898,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               ? `${exam.answerKeys.length} mã đề sẵn sàng`
               : 'Chưa có đáp án gốc'}
           </p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
+          <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-ink">
             {scanMode === 'batch'
               ? 'Chấm bài hàng loạt'
               : scanMode === 'grade'
@@ -1928,14 +1928,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               aria-pressed={isDark}
               aria-label={isDark ? 'Chuyển sang giao diện Sáng' : 'Bật chế độ Tối cho phòng thiếu sáng'}
               title={isDark ? 'Chế độ Sáng' : 'Chế độ Tối (Thiếu sáng)'}
-              className="focus-ring min-h-[44px] min-w-[44px] px-3 inline-flex items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-surface text-ink-secondary hover:text-ink hover:bg-subtle transition whitespace-nowrap"
+              className="focus-ring min-h-[42px] min-w-[42px] px-3.5 inline-flex items-center justify-center gap-1.5 rounded-full border border-border-subtle bg-surface text-ink-secondary hover:text-ink hover:bg-mint/70 transition whitespace-nowrap cursor-pointer"
             >
               {isDark ? (
-                <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+                <Sun className="w-4 h-4 text-warning" aria-hidden="true" />
               ) : (
                 <Moon className="w-4 h-4 text-brand-text" aria-hidden="true" />
               )}
-              <span className="hidden md:inline text-xs font-medium">
+              <span className="hidden md:inline text-xs font-semibold">
                 {isDark ? 'Sáng' : 'Tối'}
               </span>
             </button>
@@ -1948,21 +1948,23 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         <div
           role="alert"
           data-testid="empty-answer-keys-banner"
-          className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200 dark:border-amber-800/70 text-xs sm:text-sm text-amber-950 dark:text-amber-200"
+          className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 rounded-card-sm bg-warning-soft border border-warning/30 text-xs sm:text-sm text-ink"
         >
           <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Kỳ thi chưa có câu đáp án nào được điền. Bài chấm sẽ ra <strong>0.00 điểm</strong> cho đến khi bạn nhập đáp án ở tab <strong>Đáp án</strong> hoặc quét phiếu <strong>Đáp án gốc</strong>.
+              Kỳ thi chưa có đáp án. Bài chấm sẽ ra <strong>0.00đ</strong> cho đến khi bạn nhập ở tab <strong>Đáp án</strong> hoặc quét <strong>Đáp án gốc</strong>.
             </span>
           </div>
-          <button
+          <Button
             type="button"
+            variant="forest"
+            size="sm"
             onClick={() => onChangeScanMode('masterKey')}
-            className="focus-ring min-h-[40px] px-3.5 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap self-start sm:self-auto transition"
+            className="self-start sm:self-auto"
           >
             Quét đáp án gốc
-          </button>
+          </Button>
         </div>
       )}
 
@@ -1970,12 +1972,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       {scanMode === 'batch' ? (
         <Suspense
           fallback={
-            <div className="bg-surface border border-border-subtle rounded-2xl p-6 space-y-4">
+            <div className="bg-surface border border-border-subtle rounded-card p-6 space-y-4 shadow-card">
               <div className="flex items-center gap-2.5 text-sm text-ink-secondary">
                 <Loader2 className="w-4 h-4 animate-spin text-brand-text" aria-hidden="true" />
-                <span>Đang tải chế độ chấm hàng loạt...</span>
+                <span>Đang tải chấm hàng loạt...</span>
               </div>
-              <SkeletonBlock className="h-28 rounded-xl" />
+              <SkeletonBlock variant="card" className="h-28" />
             </div>
           }
         >
@@ -1992,9 +1994,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       ) : !detected ? (
         <div key="stage-capture" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Primary Camera Stage */}
-          <div className="lg:col-span-8 bg-surface border border-border-subtle rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="lg:col-span-8 bg-surface border border-border-subtle rounded-card p-4 sm:p-5 space-y-4 shadow-card">
             <div
-              className={`relative w-full mx-auto rounded-2xl overflow-hidden bg-gradient-to-b from-[#0E2228] to-[#0B161B] ${
+              className={`relative w-full mx-auto rounded-card-sm overflow-hidden bg-forest-banner ${
                 cameraActive
                   ? 'aspect-[3/4] min-h-[380px] max-h-[560px]'
                   : 'min-h-[260px] sm:min-h-[320px] lg:aspect-[16/10]'
@@ -2019,11 +2021,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     className="pointer-events-none absolute inset-0 w-full h-full object-cover"
                   />
                   {/* Viewfinder edge guide + pulse feedback on locked corners */}
-                  <div className="pointer-events-none absolute inset-4 border border-white/15 rounded-xl" />
+                  <div className="pointer-events-none absolute inset-4 border border-white/20 rounded-card-sm" />
                   {liveStatus === 'locked' && (
                     <motion.div
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-3 rounded-2xl border-2 border-emerald-400"
+                      className="pointer-events-none absolute inset-3 rounded-card-sm border-2 border-lime"
                       initial={{ opacity: 0.35 }}
                       animate={{ opacity: [0.35, 0.95, 0.35] }}
                       transition={{ duration: 0.85, repeat: Infinity, ease: 'easeInOut' }}
@@ -2034,16 +2036,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     <button
                       type="button"
                       onClick={handleResumeVideoPlayback}
-                      className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-slate-950/75 text-white p-6 text-center"
+                      className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-forest-deep/85 text-white p-6 text-center cursor-pointer"
                     >
-                      <span className="w-14 h-14 rounded-2xl bg-brand flex items-center justify-center shadow-lg">
-                        <Play className="w-7 h-7 fill-white text-white ml-0.5" aria-hidden="true" />
+                      <span className="w-14 h-14 rounded-full bg-lime text-lime-ink flex items-center justify-center shadow-soft">
+                        <Play className="w-7 h-7 fill-current ml-0.5" aria-hidden="true" />
                       </span>
-                      <span className="text-sm font-semibold">
+                      <span className="text-sm font-bold">
                         Chạm để phát hình ảnh camera
                       </span>
-                      <span className="text-xs text-slate-300 max-w-xs">
-                        iPhone (Chế độ nguồn điện thấp) yêu cầu chạm 1 lần để bắt đầu hiển thị video trực tiếp.
+                      <span className="text-xs text-white/75 max-w-xs">
+                        iPhone (Chế độ nguồn điện thấp) yêu cầu chạm 1 lần để mở video trực tiếp.
                       </span>
                     </button>
                   )}
@@ -2055,10 +2057,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       onClick={() => void toggleTorch()}
                       aria-label={torchOn ? 'Tắt đèn Flash' : 'Bật đèn Flash'}
                       aria-pressed={torchOn}
-                      className={`focus-ring absolute top-3 right-3 z-20 min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md border transition inline-flex items-center gap-1.5 ${
+                      className={`focus-ring absolute top-3 right-3 z-20 min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-bold backdrop-blur-md border transition inline-flex items-center gap-1.5 cursor-pointer ${
                         torchOn
-                          ? 'bg-amber-500/95 border-amber-300 text-white shadow-md'
-                          : 'bg-slate-950/70 border-white/20 text-white hover:bg-slate-900/85'
+                          ? 'bg-lime border-lime text-lime-ink shadow-soft'
+                          : 'bg-forest-deep/75 border-white/20 text-white hover:bg-forest-deep/90'
                       }`}
                     >
                       <Flashlight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2071,15 +2073,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     <div
                       role="status"
                       data-testid="camera-quality-hint"
-                      className="absolute top-3 left-3 right-28 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-950/85 border border-amber-400/50 text-amber-100 text-xs font-medium backdrop-blur-md shadow-sm"
+                      className="absolute top-3 left-3 right-28 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-forest-deep/88 border border-warning/50 text-white text-xs font-medium backdrop-blur-md shadow-soft"
                     >
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
+                      <AlertTriangle className="w-3.5 h-3.5 text-warning shrink-0" aria-hidden="true" />
                       <span className="truncate">{frameQualityHint.hint}</span>
                       {frameQualityHint.issue === 'low_light' && torchSupported && !torchOn && (
                         <button
                           type="button"
                           onClick={() => void toggleTorch()}
-                          className="ml-auto shrink-0 px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[11px] font-bold hover:bg-amber-300 transition"
+                          className="ml-auto shrink-0 px-2.5 py-0.5 rounded-full bg-lime text-lime-ink text-[11px] font-bold hover:bg-lime-hover transition cursor-pointer"
                         >
                           Bật Flash
                         </button>
@@ -2101,9 +2103,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   />
                 </>
               ) : (
-                <div className="relative z-10 w-full h-full min-h-[260px] sm:min-h-[320px] flex items-center justify-center p-6 bg-gradient-to-b from-[#0E2228] to-[#0B161B]">
+                <div className="relative z-10 w-full h-full min-h-[260px] sm:min-h-[320px] flex items-center justify-center p-6 bg-forest-banner">
                   <div className="text-center max-w-sm space-y-4">
-                    <div className="w-14 h-14 rounded-2xl bg-white/10 text-emerald-300 mx-auto flex items-center justify-center">
+                    <div className="w-14 h-14 rounded-full bg-white/12 text-lime mx-auto flex items-center justify-center border border-white/10">
                       {cameraStarting ? (
                         <Loader2 className="w-7 h-7 animate-spin" aria-hidden="true" />
                       ) : (
@@ -2111,32 +2113,31 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       )}
                     </div>
                     <div>
-                      <h2 className="text-lg font-semibold text-white">
+                      <h2 className="text-lg font-bold text-white">
                         {continuousMode
-                          ? 'Quét liên tục từng tờ phiếu'
-                          : 'Sẵn sàng quét phiếu bài làm'}
+                          ? 'Quét liên tục từng tờ'
+                          : 'Sẵn sàng quét phiếu'}
                       </h2>
-                      <p className="mt-1.5 text-xs sm:text-sm text-slate-300 leading-relaxed">
+                      <p className="mt-1.5 text-xs sm:text-sm text-white/75 leading-relaxed">
                         {continuousMode
-                          ? 'Đặt từng tờ vào khung camera. Máy tự chấm, lưu điểm và chờ bạn đổi tờ tiếp theo.'
-                          : 'Đặt trọn tờ phiếu vào khung hình. Máy tự khóa góc, xoay chiều và nhận diện mẫu phiếu.'}
+                          ? 'Đặt từng tờ vào khung. Máy tự chấm, lưu điểm và chờ tờ tiếp theo.'
+                          : 'Đưa trọn tờ phiếu vào khung hình để tự khóa góc và chấm ngay.'}
                       </p>
                     </div>
-                    <button
+                    <Button
                       type="button"
-                      disabled={cameraStarting}
+                      variant="lime"
+                      size="lg"
+                      loading={cameraStarting}
                       onClick={() => void startCamera()}
-                      className="focus-ring w-full sm:w-auto sm:min-w-[220px] min-h-[52px] px-6 py-2.5 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-70 text-white text-sm font-semibold transition inline-flex items-center justify-center gap-2"
+                      className="w-full sm:w-auto sm:min-w-[220px]"
                     >
-                      {cameraStarting && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-                      <span>
-                        {cameraStarting
-                          ? 'Đang bật camera...'
-                          : continuousMode
-                            ? 'Bắt đầu quét liên tục'
-                            : 'Bật camera chấm bài'}
-                      </span>
-                    </button>
+                      {cameraStarting
+                        ? 'Đang bật camera...'
+                        : continuousMode
+                          ? 'Bắt đầu quét liên tục'
+                          : 'Bật camera chấm bài'}
+                    </Button>
                   </div>
                 </div>
               )}
@@ -2152,20 +2153,20 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   exit={{ opacity: 0, y: -8 }}
                   transition={{ duration: 0.2 }}
                   data-testid="continuous-last-saved-hud"
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/55 border border-emerald-200/80 dark:border-emerald-800/70 text-xs sm:text-sm"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-card-sm bg-mint border border-border-mint text-xs sm:text-sm"
                 >
                   <div className="min-w-0">
-                    <div className="font-semibold text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5 flex-wrap">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                    <div className="font-bold text-ink flex items-center gap-1.5 flex-wrap">
+                      <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
                       <span>
                         Đã lưu #{continuousLastCard.order} · SBD{' '}
                         <span className="font-mono">{continuousLastCard.sbd}</span>
                         {continuousLastCard.studentName ? ` (${continuousLastCard.studentName})` : ''}
                       </span>
                     </div>
-                    <p className="text-xs text-emerald-800 dark:text-emerald-300 mt-0.5 font-mono tabular-nums">
+                    <p className="text-xs text-ink-secondary mt-0.5 font-mono tabular-nums">
                       Đề {continuousLastCard.examCode} ·{' '}
-                      <strong>
+                      <strong className="text-brand-text">
                         {continuousLastCard.score.toFixed(2)}/{continuousLastCard.totalMax.toFixed(2)}đ
                       </strong>
                       {continuousLastCard.templateName ? ` · ${continuousLastCard.templateName}` : ''}
@@ -2190,21 +2191,22 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           swapCooldownSec: 1.5,
                         });
                       }}
-                      className="focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-surface border border-rose-200 dark:border-rose-800/70 hover:bg-rose-500/10 rounded-lg transition whitespace-nowrap"
+                      className="focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-danger bg-surface border border-danger/25 hover:bg-danger-soft rounded-full transition whitespace-nowrap cursor-pointer"
                     >
                       <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Hoàn tác</span>
                     </button>
-                    <button
+                    <Button
                       type="button"
+                      variant="forest"
+                      size="sm"
                       onClick={() => {
                         stopCamera();
                         onGoToResults();
                       }}
-                      className="focus-ring min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-brand hover:bg-brand-hover rounded-lg transition whitespace-nowrap"
                     >
                       Bảng điểm
-                    </button>
+                    </Button>
                   </div>
                 </motion.div>
               )}
@@ -2214,15 +2216,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               <div
                 role="status"
                 data-testid="continuous-warning-queue-banner"
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200 dark:border-amber-800/70 text-xs sm:text-sm text-amber-950 dark:text-amber-200"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-card-sm bg-warning-soft border border-warning/30 text-xs sm:text-sm text-ink"
               >
                 <div className="flex items-start gap-2 min-w-0">
-                  <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" aria-hidden="true" />
                   <div className="min-w-0">
-                    <span className="font-semibold">
-                      Hàng đợi rà soát cuối phiên ({continuousWarningQueue.length} bài có cảnh báo):
+                    <span className="font-bold">
+                      Hàng đợi rà soát ({continuousWarningQueue.length} bài):
                     </span>{' '}
-                    <span className="font-mono text-xs text-amber-900 dark:text-amber-300">
+                    <span className="font-mono text-xs text-ink-secondary">
                       {continuousWarningQueue
                         .slice(-5)
                         .map((w) => w.sbd || '????')
@@ -2232,24 +2234,26 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
+                  <Button
                     type="button"
+                    variant="forest"
+                    size="sm"
                     onClick={() => {
                       stopCamera();
                       setContinuousWarningQueue([]);
                       onGoToResults();
                     }}
-                    className="focus-ring min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg transition whitespace-nowrap"
                   >
-                    Xem lại bài có cảnh báo
-                  </button>
-                  <button
+                    Xem lại
+                  </Button>
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="sm"
                     onClick={() => setContinuousWarningQueue([])}
-                    className="focus-ring min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-500/15 rounded-lg transition"
                   >
                     Bỏ qua
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -2257,9 +2261,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             {cameraError && (
               <div
                 role="alert"
-                className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200/80 dark:border-amber-800/70 text-xs sm:text-sm text-amber-900 dark:text-amber-200"
+                className="flex items-start gap-2.5 p-3.5 rounded-card-sm bg-warning-soft border border-warning/30 text-xs sm:text-sm text-ink"
               >
-                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{cameraError}</span>
               </div>
             )}
@@ -2268,14 +2272,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             <div className="flex items-center gap-2.5 flex-wrap">
               {cameraActive && (
                 <>
-                  <button
+                  <Button
                     type="button"
+                    variant="lime"
+                    size="lg"
                     onClick={captureFromCamera}
-                    className="focus-ring flex-1 min-h-[52px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-brand hover:bg-brand-hover active:scale-[0.98] rounded-xl transition"
+                    icon={<Camera className="w-5 h-5" aria-hidden="true" />}
+                    className="flex-1"
                   >
-                    <Camera className="w-5 h-5" aria-hidden="true" />
-                    <span>Chụp & chấm ngay</span>
-                  </button>
+                    Chụp & chấm ngay
+                  </Button>
                   {torchSupported && (
                     <button
                       type="button"
@@ -2283,14 +2289,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       onClick={() => void toggleTorch()}
                       aria-label={torchOn ? 'Tắt đèn flash' : 'Bật đèn flash'}
                       aria-pressed={torchOn}
-                      className={`focus-ring min-h-[52px] min-w-[52px] sm:px-3.5 inline-flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition ${
+                      className={`focus-ring min-h-[50px] min-w-[50px] sm:px-4 inline-flex items-center justify-center gap-1.5 rounded-full border text-xs font-bold transition cursor-pointer ${
                         torchOn
-                          ? 'bg-amber-500 border-amber-500 text-white'
-                          : 'bg-surface border-border-subtle text-ink-secondary hover:border-brand'
+                          ? 'bg-warning border-warning text-white'
+                          : 'bg-subtle border-border-subtle text-ink-secondary hover:bg-mint'
                       }`}
                     >
                       <Flashlight className="w-5 h-5" aria-hidden="true" />
-                      <span className="hidden sm:inline">{torchOn ? 'Tắt Flash' : 'Đèn Flash'}</span>
+                      <span className="hidden sm:inline">{torchOn ? 'Tắt Flash' : 'Flash'}</span>
                     </button>
                   )}
                   {availableCameras.length > 1 && (
@@ -2299,7 +2305,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       onClick={handleSwitchCamera}
                       aria-label="Đổi ống kính camera"
                       title="Đổi ống kính camera"
-                      className="focus-ring min-h-[52px] min-w-[52px] flex items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary hover:border-brand transition"
+                      className="focus-ring min-h-[50px] min-w-[50px] flex items-center justify-center rounded-full border border-border-subtle bg-subtle text-ink-secondary hover:bg-mint hover:text-brand-text transition cursor-pointer"
                     >
                       <SwitchCamera className="w-5 h-5" />
                     </button>
@@ -2309,17 +2315,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     onClick={() => void startCamera(activeDeviceId || undefined)}
                     aria-label="Tải lại camera"
                     title="Tải lại camera"
-                    className="focus-ring min-h-[52px] min-w-[52px] flex items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary hover:border-brand transition"
+                    className="focus-ring min-h-[50px] min-w-[50px] flex items-center justify-center rounded-full border border-border-subtle bg-subtle text-ink-secondary hover:bg-mint hover:text-brand-text transition cursor-pointer"
                   >
                     <RefreshCw className={`w-4 h-4 ${cameraStarting ? 'animate-spin' : ''}`} />
                   </button>
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="lg"
                     onClick={stopCamera}
-                    className="focus-ring min-h-[52px] px-4 py-2 text-sm font-medium text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-xl transition"
                   >
                     Tắt
-                  </button>
+                  </Button>
                 </>
               )}
 
@@ -2333,14 +2340,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 aria-label="Chụp trực tiếp bằng ứng dụng Camera của thiết bị"
               />
               {!cameraActive && (
-                <button
+                <Button
                   type="button"
+                  variant="mint"
+                  size="lg"
                   onClick={() => nativeCameraInputRef.current?.click()}
-                  className="focus-ring flex-1 min-h-[52px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-brand-text bg-brand-soft hover:opacity-90 border border-brand/25 rounded-xl transition whitespace-nowrap"
+                  icon={<Camera className="w-4 h-4 shrink-0" aria-hidden="true" />}
+                  className="flex-1"
                 >
-                  <Camera className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Chụp bằng Camera iPhone</span>
-                </button>
+                  Chụp bằng Camera iPhone
+                </Button>
               )}
 
               <input
@@ -2351,22 +2360,22 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 className="hidden"
                 aria-label="Tải ảnh phiếu trả lời trắc nghiệm"
               />
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="lg"
                 onClick={() => fileInputRef.current?.click()}
-                className={`${
-                  cameraActive ? '' : 'flex-1'
-                } focus-ring min-h-[52px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-xl transition whitespace-nowrap`}
+                icon={<ImageUp className="w-4 h-4 shrink-0" aria-hidden="true" />}
+                className={cameraActive ? '' : 'flex-1'}
               >
-                <ImageUp className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Chọn ảnh từ thư viện</span>
-              </button>
+                Chọn ảnh từ thư viện
+              </Button>
             </div>
 
             {/* Compact Template + Scan Mode Utility Row + Collapsible Settings Popover */}
             <div className="pt-3.5 border-t border-border-subtle space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2 min-w-0 w-full sm:w-auto sm:flex-1">
                   <LayoutGrid className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
                   <label htmlFor="scanner-template-select" className="sr-only">
                     Chọn mẫu phiếu
@@ -2376,7 +2385,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     data-testid="scanner-template-select"
                     value={selectedTemplateId}
                     onChange={(e) => setSelectedTemplateId(e.target.value)}
-                    className="focus-ring flex-1 min-w-[155px] max-w-[280px] min-h-[40px] px-2.5 py-1.5 text-base sm:text-xs font-medium text-ink bg-subtle border border-border-subtle rounded-xl focus:border-brand focus:bg-surface"
+                    className="focus-ring flex-1 min-w-0 sm:min-w-[175px] max-w-[280px] min-h-[40px] px-3.5 py-1.5 text-base sm:text-xs font-semibold text-ink bg-subtle border border-border-subtle rounded-full focus:border-brand focus:bg-surface cursor-pointer"
                   >
                     <option value="auto">Tự nhận diện mẫu ({templates.length})</option>
                     {templates.map((tpl) => (
@@ -2388,13 +2397,13 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   <button
                     type="button"
                     onClick={onOpenTemplateStudio}
-                    className="focus-ring min-h-[40px] px-2.5 text-xs font-semibold text-brand-text hover:bg-brand-soft rounded-lg transition whitespace-nowrap"
+                    className="focus-ring shrink-0 min-h-[38px] px-3 text-xs font-bold text-brand-text hover:bg-mint rounded-full transition whitespace-nowrap cursor-pointer"
                   >
                     + Mẫu mới
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {scanMode === 'grade' && (
                     <button
                       type="button"
@@ -2420,10 +2429,10 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           return next;
                         });
                       }}
-                      className={`focus-ring min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition whitespace-nowrap ${
+                      className={`focus-ring min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-full border transition whitespace-nowrap cursor-pointer ${
                         continuousMode
-                          ? 'border-brand bg-brand text-white'
-                          : 'border-border-subtle bg-surface text-ink-secondary hover:border-border-strong'
+                          ? 'border-transparent bg-lime text-lime-ink shadow-card'
+                          : 'border-border-subtle bg-subtle text-ink-secondary hover:bg-mint/70 hover:text-ink'
                       }`}
                     >
                       <Repeat className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -2435,7 +2444,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     type="button"
                     onClick={() => setShowScanOptions((v) => !v)}
                     aria-expanded={showScanOptions}
-                    className="focus-ring min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink bg-subtle hover:bg-border-subtle/70 rounded-xl transition whitespace-nowrap"
+                    className="focus-ring min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-ink-secondary hover:text-ink bg-subtle hover:bg-mint/70 rounded-full transition whitespace-nowrap cursor-pointer"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Tùy chỉnh</span>
@@ -2450,7 +2459,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
               {/* Compact Popover Panel for Delay & Behavior Switches */}
               {showScanOptions && (
-                <div className="p-3 rounded-xl bg-subtle/80 border border-border-subtle space-y-3 text-xs">
+                <div className="p-3.5 rounded-card-sm bg-subtle/80 border border-border-subtle space-y-3 text-xs">
                   {(autoCapture || (continuousMode && scanMode === 'grade')) && (
                     <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5">
                       <div
@@ -2461,16 +2470,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           <Clock className="w-3.5 h-3.5 text-brand-text shrink-0" aria-hidden="true" />
                           <span>Độ trễ tự chụp:</span>
                         </span>
-                        <div className="inline-flex items-center p-0.5 bg-surface border border-border-subtle rounded-lg">
+                        <div className="inline-flex items-center p-0.5 bg-surface border border-border-subtle rounded-full">
                           {AUTO_CAPTURE_DELAY_OPTIONS.map((opt) => (
                             <button
                               key={opt.ms}
                               type="button"
                               onClick={() => handleSelectAutoCaptureDelay(opt.ms)}
                               aria-pressed={autoCaptureDelayMs === opt.ms}
-                              className={`focus-ring min-h-[30px] px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-semibold transition ${
+                              className={`focus-ring min-h-[30px] px-2.5 py-1 rounded-full text-xs font-mono tabular-nums font-bold transition cursor-pointer ${
                                 autoCaptureDelayMs === opt.ms
-                                  ? 'bg-brand text-white shadow-xs'
+                                  ? 'bg-lime text-lime-ink shadow-card'
                                   : 'text-ink-secondary hover:text-ink'
                               }`}
                             >
@@ -2486,19 +2495,19 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           className="flex items-center justify-between sm:justify-start gap-2 sm:pl-2.5 sm:border-l sm:border-border-subtle"
                         >
                           <span className="inline-flex items-center gap-1.5 text-ink-secondary font-medium whitespace-nowrap">
-                            <Timer className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-                            <span>Chờ đổi tờ mới:</span>
+                            <Timer className="w-3.5 h-3.5 text-warning shrink-0" aria-hidden="true" />
+                            <span>Chờ đổi tờ:</span>
                           </span>
-                          <div className="inline-flex items-center p-0.5 bg-surface border border-border-subtle rounded-lg">
+                          <div className="inline-flex items-center p-0.5 bg-surface border border-border-subtle rounded-full">
                             {CONTINUOUS_SWAP_DELAY_OPTIONS.map((opt) => (
                               <button
                                 key={opt.ms}
                                 type="button"
                                 onClick={() => handleSelectContinuousSwapDelay(opt.ms)}
                                 aria-pressed={continuousSwapDelayMs === opt.ms}
-                                className={`focus-ring min-h-[30px] px-2.5 py-1 rounded-md text-xs font-mono tabular-nums font-semibold transition ${
+                                className={`focus-ring min-h-[30px] px-2.5 py-1 rounded-full text-xs font-mono tabular-nums font-bold transition cursor-pointer ${
                                   continuousSwapDelayMs === opt.ms
-                                    ? 'bg-amber-600 text-white shadow-xs'
+                                    ? 'bg-warning text-white shadow-card'
                                     : 'text-ink-secondary hover:text-ink'
                                 }`}
                               >
@@ -2517,14 +2526,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       role="switch"
                       aria-checked={autoCapture}
                       onClick={() => setAutoCapture((v) => !v)}
-                      className={`focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border transition whitespace-nowrap ${
+                      className={`focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-full border transition whitespace-nowrap cursor-pointer ${
                         autoCapture
-                          ? 'border-brand/35 bg-brand-soft text-brand-text'
+                          ? 'border-border-mint bg-mint text-brand-text'
                           : 'border-border-subtle bg-surface text-ink-secondary'
                       }`}
                     >
                       <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>Tự chụp khi khóa góc: {autoCapture ? 'Bật' : 'Tắt'}</span>
+                      <span>Tự chụp: {autoCapture ? 'Bật' : 'Tắt'}</span>
                     </button>
 
                     {continuousMode && scanMode === 'grade' && (
@@ -2533,14 +2542,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                         role="switch"
                         aria-checked={pauseOnWarning}
                         onClick={() => setPauseOnWarning((v) => !v)}
-                        className={`focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border transition whitespace-nowrap ${
+                        className={`focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-full border transition whitespace-nowrap cursor-pointer ${
                           pauseOnWarning
-                            ? 'border-amber-400/50 bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200'
+                            ? 'border-warning/40 bg-warning-soft text-warning'
                             : 'border-border-subtle bg-surface text-ink-secondary'
                         }`}
                       >
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>Dừng khi có cảnh báo: {pauseOnWarning ? 'Bật' : 'Tắt'}</span>
+                        <span>Dừng khi cảnh báo: {pauseOnWarning ? 'Bật' : 'Tắt'}</span>
                       </button>
                     )}
 
@@ -2549,9 +2558,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       role="switch"
                       aria-checked={soundEnabled}
                       onClick={() => setSoundEnabled((v) => !v)}
-                      className={`focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border transition whitespace-nowrap ${
+                      className={`focus-ring min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-full border transition whitespace-nowrap cursor-pointer ${
                         soundEnabled
-                          ? 'border-brand/35 bg-brand-soft text-brand-text'
+                          ? 'border-border-mint bg-mint text-brand-text'
                           : 'border-border-subtle bg-surface text-ink-secondary'
                       }`}
                     >
@@ -2570,7 +2579,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
           {/* Right Column: Live Progress & Recent Graded Papers + Quiet Collapsible Sample Sheets */}
           <div className="lg:col-span-4 space-y-4">
-            <section className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-4">
+            <section className="bg-surface border border-border-subtle rounded-card p-5 space-y-4 shadow-card">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-ink">Tiến độ chấm bài</h2>
                 <button
@@ -2649,12 +2658,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             </section>
 
             {/* Quiet Collapsible Sample Sheets Disclosure */}
-            <section className="bg-surface border border-border-subtle rounded-2xl overflow-hidden">
+            <section className="bg-surface border border-border-subtle rounded-card overflow-hidden shadow-card">
               <button
                 type="button"
                 onClick={() => setShowSampleTests((v) => !v)}
                 aria-expanded={showSampleTests}
-                className="focus-ring w-full min-h-[48px] px-5 py-3 flex items-center justify-between gap-2 text-left text-xs font-semibold text-ink-secondary hover:text-ink hover:bg-subtle/70 transition"
+                className="focus-ring w-full min-h-[48px] px-5 py-3 flex items-center justify-between gap-2 text-left text-xs font-bold text-ink-secondary hover:text-ink hover:bg-subtle/70 transition cursor-pointer"
               >
                 <span>Dùng thử với phiếu mẫu</span>
                 {showSampleTests ? (
@@ -2729,7 +2738,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         /* STAGE 2: Review Graded Overlay + Magnifier Corner Adjustment + Rapid Batch Save */
         <div key="stage-review" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Annotated Sheet Canvas OR Corner Alignment Editor with 2.6x Loupe */}
-          <div className="lg:col-span-6 bg-surface border border-border-subtle rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="lg:col-span-6 bg-surface border border-border-subtle rounded-card p-4 sm:p-5 space-y-4 shadow-card">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-sm font-semibold text-ink">
@@ -2840,15 +2849,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-secondary">
                   <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-success" aria-hidden="true" />
                     Xanh lá: Đúng
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+                    <XCircle className="w-3.5 h-3.5 text-danger" aria-hidden="true" />
                     Đỏ: Sai
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                    <AlertTriangle className="w-3.5 h-3.5 text-warning" aria-hidden="true" />
                     Nét đứt vàng: Đáp án chuẩn
                   </span>
                 </div>
@@ -2959,19 +2968,19 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             {scanMode === 'grade' && breakdown && (
               <section
                 data-testid="scan-score-summary"
-                className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-4"
+                className="bg-mint border border-border-mint rounded-card p-5 space-y-4"
               >
                 <div className="flex items-baseline justify-between gap-4">
                   <div>
-                    <p className="text-xs font-medium text-ink-muted">Tổng điểm bài thi</p>
+                    <p className="text-xs font-semibold text-brand-text">Tổng điểm bài thi</p>
                     <div className="mt-1 flex items-baseline gap-1.5">
                       <span
                         data-testid="detected-total-score"
-                        className="text-4xl font-bold font-mono tabular-nums text-ink"
+                        className="text-4xl font-extrabold font-mono tabular-nums text-ink"
                       >
                         {breakdown.totalScore.toFixed(2)}
                       </span>
-                      <span className="text-base font-mono tabular-nums text-ink-muted">
+                      <span className="text-base font-mono tabular-nums text-ink-secondary">
                         / {breakdown.totalMax.toFixed(2)}
                       </span>
                     </div>
@@ -2996,11 +3005,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 {!matchedKey && (
                   <div
                     role="alert"
-                    className="flex items-start gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200"
+                    className="flex items-start gap-2 p-3 rounded-card-sm bg-warning-soft border border-warning/30 text-xs text-ink"
                   >
-                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" aria-hidden="true" />
                     <span>
-                      Mã đề <strong className="font-mono">{examCodeInput || '----'}</strong> chưa có trong danh sách đáp án. Chọn mã đề đúng bên dưới.
+                      Mã đề <strong className="font-mono">{examCodeInput || '----'}</strong> chưa có đáp án. Chọn mã đề đúng bên dưới.
                     </span>
                   </div>
                 )}
@@ -3008,32 +3017,34 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 {existingDuplicatePaper && !savedNotice && (
                   <div
                     role="alert"
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/55 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-card-sm bg-warning-soft border border-warning/30 text-xs text-ink"
                   >
                     <div className="flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                      <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" aria-hidden="true" />
                       <span>
-                        SBD <strong className="font-mono">{existingDuplicatePaper.sbd}</strong> đã được chấm trước đó (
+                        SBD <strong className="font-mono">{existingDuplicatePaper.sbd}</strong> đã có bài (
                         <strong className="font-mono">{existingDuplicatePaper.breakdown.totalScore.toFixed(2)}đ</strong>).
                       </span>
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      variant="forest"
+                      size="sm"
                       onClick={() => handleSave({ replaceId: existingDuplicatePaper.id })}
-                      className="focus-ring min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap self-start sm:self-auto"
+                      className="self-start sm:self-auto"
                     >
                       Ghi đè bài cũ
-                    </button>
+                    </Button>
                   </div>
                 )}
 
                 {detected.warnings.length > 0 && (
-                  <div className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50/70 dark:bg-amber-950/45 border border-amber-200/80 dark:border-amber-800/60 rounded-xl p-3 space-y-1">
-                    <div className="font-semibold flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                  <div className="text-xs text-ink bg-warning-soft border border-warning/30 rounded-card-sm p-3 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-warning" aria-hidden="true" />
                       <span>Cần kiểm tra nhanh ({detected.warnings.length})</span>
                     </div>
-                    <ul className="list-disc pl-4 space-y-0.5">
+                    <ul className="list-disc pl-4 space-y-0.5 text-ink-secondary">
                       {detected.warnings.slice(0, 4).map((w, i) => (
                         <li key={i}>{w}</li>
                       ))}
@@ -3044,7 +3055,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             )}
 
             {/* Candidate Info & Exam Code Verification */}
-            <section className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-3.5">
+            <section className="bg-surface border border-border-subtle rounded-card p-5 space-y-3.5 shadow-card">
               <h2 className="text-sm font-semibold text-ink">
                 Thông tin nhận diện từ phiếu
               </h2>
@@ -3141,7 +3152,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       className="focus-ring mt-1 w-full min-h-[44px] px-3 py-2 text-base sm:text-sm bg-subtle text-ink border border-border-strong rounded-xl focus:bg-surface focus:border-brand"
                     />
                     {singleOcrNotice && (
-                      <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{singleOcrNotice}</p>
+                      <p className="mt-1 text-[11px] text-warning">{singleOcrNotice}</p>
                     )}
                   </div>
                   {exam.config.includePart4Essay && (
@@ -3169,14 +3180,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             {savedNotice && (
               <div
                 role="status"
-                className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/55 border border-emerald-200 dark:border-emerald-800/70 text-xs sm:text-sm text-emerald-900 dark:text-emerald-200"
+                className="flex items-center justify-between gap-3 p-3.5 rounded-card-sm bg-success-soft border border-success/25 text-xs sm:text-sm text-ink"
               >
-                <span className="font-medium">{savedNotice}</span>
+                <span className="font-semibold">{savedNotice}</span>
                 {scanMode === 'grade' && (
                   <button
                     type="button"
                     onClick={onGoToResults}
-                    className="focus-ring font-semibold text-brand-text underline rounded px-1 whitespace-nowrap shrink-0"
+                    className="focus-ring font-bold text-brand-text underline rounded-full px-1 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Xem bảng điểm
                   </button>
@@ -3184,40 +3195,43 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               </div>
             )}
 
-            <div className="sticky bottom-[calc(env(safe-area-inset-bottom)+4.25rem)] lg:static z-20 bg-surface/95 lg:bg-transparent backdrop-blur-md lg:backdrop-blur-none border border-border-subtle lg:border-0 rounded-2xl lg:rounded-none p-2.5 lg:p-0 shadow-lg lg:shadow-none flex flex-col sm:flex-row gap-2">
-              <button
+            <div className="sticky bottom-[calc(env(safe-area-inset-bottom)+5.25rem)] lg:static z-20 bg-surface/95 lg:bg-transparent backdrop-blur-md lg:backdrop-blur-none border border-border-subtle lg:border-0 rounded-card lg:rounded-none p-2.5 lg:p-0 shadow-modal lg:shadow-none flex flex-col sm:flex-row gap-2">
+              <Button
                 type="button"
+                variant="lime"
+                size="lg"
                 onClick={() => handleSave()}
-                className="focus-ring flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-brand hover:bg-brand-hover active:scale-[0.99] rounded-xl transition"
+                icon={<Save className="w-4 h-4 shrink-0" aria-hidden="true" />}
+                className="flex-1"
               >
-                <Save className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{scanMode === 'grade' ? 'Lưu bài chấm' : 'Lưu làm bộ đáp án gốc'}</span>
-              </button>
+                {scanMode === 'grade' ? 'Lưu bài chấm' : 'Lưu bộ đáp án gốc'}
+              </Button>
               {scanMode === 'grade' && (
-                <button
+                <Button
                   type="button"
+                  variant="forest"
+                  size="lg"
                   onClick={() => handleSave({ scanNext: true })}
-                  className="focus-ring min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-brand-text bg-surface border border-brand/35 hover:bg-brand-soft rounded-xl transition whitespace-nowrap"
+                  icon={<CornerUpLeft className="w-4 h-4 shrink-0" aria-hidden="true" />}
                 >
-                  <CornerUpLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Lưu & quét tiếp</span>
-                </button>
+                  Lưu & quét tiếp
+                </Button>
               )}
             </div>
 
             {/* Interactive Manual Override Review by Part */}
-            <section className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-4">
+            <section className="bg-surface border border-border-subtle rounded-card p-5 space-y-4 shadow-card">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <h2 className="text-sm font-semibold text-ink">
-                  Chi tiết từng câu (chạm để sửa nhanh)
+                <h2 className="text-sm font-bold text-ink">
+                  Chi tiết từng câu (chạm để sửa)
                 </h2>
-                <div className="inline-flex p-1 bg-subtle rounded-lg text-xs border border-border-subtle">
+                <div className="inline-flex p-1 bg-subtle rounded-full text-xs border border-border-subtle">
                   {exam.config.part1Count > 0 && (
                     <button
                       type="button"
                       onClick={() => setReviewSection('p1')}
-                      className={`focus-ring px-3 py-1.5 rounded-md font-medium transition whitespace-nowrap ${
-                        reviewSection === 'p1' ? 'bg-surface text-ink shadow-sm' : 'text-ink-secondary'
+                      className={`focus-ring px-3 py-1.5 rounded-full font-semibold transition whitespace-nowrap cursor-pointer ${
+                        reviewSection === 'p1' ? 'bg-lime text-lime-ink shadow-card' : 'text-ink-secondary'
                       }`}
                     >
                       Phần I ({exam.config.part1Count})
@@ -3227,8 +3241,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setReviewSection('p2')}
-                      className={`focus-ring px-3 py-1.5 rounded-md font-medium transition whitespace-nowrap ${
-                        reviewSection === 'p2' ? 'bg-surface text-ink shadow-sm' : 'text-ink-secondary'
+                      className={`focus-ring px-3 py-1.5 rounded-full font-semibold transition whitespace-nowrap cursor-pointer ${
+                        reviewSection === 'p2' ? 'bg-lime text-lime-ink shadow-card' : 'text-ink-secondary'
                       }`}
                     >
                       Phần II ({exam.config.part2Count})
@@ -3238,8 +3252,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setReviewSection('p3')}
-                      className={`focus-ring px-3 py-1.5 rounded-md font-medium transition whitespace-nowrap ${
-                        reviewSection === 'p3' ? 'bg-surface text-ink shadow-sm' : 'text-ink-secondary'
+                      className={`focus-ring px-3 py-1.5 rounded-full font-semibold transition whitespace-nowrap cursor-pointer ${
+                        reviewSection === 'p3' ? 'bg-lime text-lime-ink shadow-card' : 'text-ink-secondary'
                       }`}
                     >
                       Phần III ({exam.config.part3Count})
@@ -3261,14 +3275,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                         className="flex items-center justify-between gap-2 py-1.5 border-b border-border-subtle"
                       >
                         <div className="flex items-center gap-1.5 min-w-[54px]">
-                          <span className="text-xs font-mono tabular-nums font-semibold text-ink-secondary">
+                          <span className="text-xs font-mono tabular-nums font-bold text-ink-secondary">
                             {String(q).padStart(2, '0')}
                           </span>
                           {scanMode === 'grade' && cor && (
                             isCorrect ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-label="Đúng" />
+                              <CheckCircle2 className="w-3.5 h-3.5 text-success" aria-label="Đúng" />
                             ) : (
-                              <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" aria-label="Sai" />
+                              <XCircle className="w-3.5 h-3.5 text-danger" aria-label="Sai" />
                             )
                           )}
                         </div>
@@ -3282,16 +3296,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                                 type="button"
                                 onClick={() => overridePart1(q, ch)}
                                 aria-label={`Sửa Phần I Câu ${q} thành ${ch}`}
-                                className={`focus-ring min-h-[44px] min-w-[44px] rounded-full text-xs font-semibold transition flex items-center justify-center ${
+                                className={`focus-ring min-h-[42px] min-w-[42px] rounded-full text-xs font-bold transition flex items-center justify-center cursor-pointer ${
                                   active
                                     ? scanMode === 'grade' && cor
                                       ? isCorrect
-                                        ? 'bg-emerald-600 text-white'
-                                        : 'bg-rose-600 text-white'
-                                      : 'bg-brand text-white'
+                                        ? 'bg-lime text-lime-ink'
+                                        : 'bg-danger text-white dark:text-[#1C0609]'
+                                      : 'bg-forest text-white'
                                     : isRightKey
-                                      ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-400 dark:border-amber-600'
-                                      : 'bg-subtle text-ink-secondary hover:bg-border-subtle/70'
+                                      ? 'bg-warning-soft text-warning border border-warning/40'
+                                      : 'bg-subtle text-ink-secondary hover:bg-mint/70'
                                 }`}
                               >
                                 {ch}
@@ -3312,9 +3326,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     const row = detected.part2[q] ?? { a: null, b: null, c: null, d: null };
                     const item = breakdown?.part2Items[idx];
                     return (
-                      <div key={q} className="rounded-xl border border-border-subtle bg-subtle/40 p-3 space-y-2">
+                      <div key={q} className="rounded-card-sm border border-border-subtle bg-subtle/50 p-3 space-y-2">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-ink">Câu {q}</span>
+                          <span className="font-bold text-ink">Câu {q}</span>
                           {scanMode === 'grade' && item && (
                             <span className="font-mono tabular-nums text-ink-secondary">
                               {item.correctSubCount}/4 ý · +{item.points.toFixed(2)}đ
@@ -3326,8 +3340,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           const cor = matchedKey?.part2[q]?.[sk] ?? null;
                           return (
                             <div key={sk} className="flex items-center justify-between gap-2 text-xs">
-                              <span className="font-mono font-semibold text-ink-secondary w-5">{sk})</span>
-                              <div className="grid grid-cols-2 gap-1 flex-1">
+                              <span className="font-mono font-bold text-ink-secondary w-5">{sk})</span>
+                              <div className="grid grid-cols-2 gap-1.5 flex-1">
                                 {(['D', 'S'] as const).map((opt) => {
                                   const active = val === opt;
                                   const ok = cor === opt;
@@ -3336,15 +3350,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                                       key={opt}
                                       type="button"
                                       onClick={() => overridePart2(q, sk, opt)}
-                                      className={`focus-ring min-h-[44px] rounded-lg font-semibold transition ${
+                                      className={`focus-ring min-h-[40px] rounded-full font-bold transition cursor-pointer ${
                                         active
                                           ? scanMode === 'grade' && cor
                                             ? ok
-                                              ? 'bg-emerald-600 text-white'
-                                              : 'bg-rose-600 text-white'
-                                            : 'bg-brand text-white'
+                                              ? 'bg-lime text-lime-ink'
+                                              : 'bg-danger text-white dark:text-[#1C0609]'
+                                            : 'bg-forest text-white'
                                           : scanMode === 'grade' && ok
-                                            ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-400 dark:border-amber-600'
+                                            ? 'bg-warning-soft text-warning border border-warning/40'
                                             : 'bg-surface border border-border-subtle text-ink-secondary'
                                       }`}
                                     >
@@ -3369,17 +3383,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     const detStr = detected.part3[q] ?? '';
                     const item = breakdown?.part3Items[idx];
                     return (
-                      <div key={q} className="rounded-xl border border-border-subtle bg-subtle/40 p-3 space-y-2">
+                      <div key={q} className="rounded-card-sm border border-border-subtle bg-subtle/50 p-3 space-y-2">
                         <div className="flex items-center justify-between text-xs">
-                          <label htmlFor={`override-p3-${q}`} className="font-semibold text-ink">
+                          <label htmlFor={`override-p3-${q}`} className="font-bold text-ink">
                             Câu {q}
                           </label>
                           {scanMode === 'grade' && item && (
                             <span
-                              className={`font-mono font-semibold ${
-                                item.isCorrect
-                                  ? 'text-emerald-700 dark:text-emerald-300'
-                                  : 'text-rose-600 dark:text-rose-400'
+                              className={`font-mono font-bold ${
+                                item.isCorrect ? 'text-success' : 'text-danger'
                               }`}
                             >
                               {item.isCorrect ? 'Đúng' : `Đ/A: ${item.correct || '—'}`}
@@ -3392,7 +3404,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           maxLength={4}
                           value={detStr}
                           onChange={(e) => overridePart3(q, e.target.value)}
-                          className="focus-ring w-full min-h-[40px] px-3 py-1.5 text-base sm:text-sm font-mono tabular-nums bg-surface text-ink border border-border-strong rounded-lg focus:border-brand"
+                          className="focus-ring w-full min-h-[40px] px-3 py-1.5 text-base sm:text-sm font-mono tabular-nums bg-surface text-ink border border-border-strong rounded-input focus:border-brand"
                         />
                       </div>
                     );

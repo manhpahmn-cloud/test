@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 
 export type ModalSheetSize = 'sm' | 'md' | 'lg' | 'xl' | 'drawer';
 
-interface ModalSheetProps {
+export interface ModalSheetProps {
   open: boolean;
   onClose: () => void;
   title: string;
@@ -14,15 +14,16 @@ interface ModalSheetProps {
   footer?: React.ReactNode;
   children: React.ReactNode;
   bodyClassName?: string;
+  headerTone?: 'surface' | 'mint';
 }
 
 const PANEL_CLASSES: Record<ModalSheetSize, string> = {
-  sm: 'w-full sm:max-w-md max-h-[90vh] rounded-t-3xl sm:rounded-2xl',
-  md: 'w-full sm:max-w-lg max-h-[90vh] rounded-t-3xl sm:rounded-2xl',
-  lg: 'w-full sm:max-w-2xl max-h-[92vh] rounded-t-3xl sm:rounded-2xl',
-  xl: 'w-full sm:max-w-5xl max-h-[92vh] rounded-t-3xl sm:rounded-2xl',
+  sm: 'w-full sm:max-w-md max-h-[90vh] rounded-t-[28px] sm:rounded-card',
+  md: 'w-full sm:max-w-lg max-h-[90vh] rounded-t-[28px] sm:rounded-card',
+  lg: 'w-full sm:max-w-2xl max-h-[92vh] rounded-t-[28px] sm:rounded-card',
+  xl: 'w-full sm:max-w-5xl max-h-[92vh] rounded-t-[28px] sm:rounded-card',
   drawer:
-    'w-full sm:max-w-md max-h-[90vh] sm:max-h-none sm:h-full rounded-t-3xl sm:rounded-none sm:rounded-l-2xl',
+    'w-full sm:max-w-md max-h-[90vh] sm:max-h-none sm:h-full rounded-t-[28px] sm:rounded-none sm:rounded-l-card',
 };
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -49,6 +50,7 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
   footer,
   children,
   bodyClassName = 'p-5 sm:p-6 space-y-5',
+  headerTone = 'surface',
 }) => {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -110,7 +112,7 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
             isDrawer
               ? 'items-end sm:items-stretch sm:justify-end'
               : 'items-end sm:items-center justify-center p-0 sm:p-4'
-          } bg-slate-950/50 backdrop-blur-sm`}
+          } bg-forest-deep/55 dark:bg-black/70 backdrop-blur-sm`}
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
@@ -125,13 +127,19 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
             animate={isDrawer ? { x: 0, opacity: 1 } : { y: 0, scale: 1, opacity: 1 }}
             exit={isDrawer ? { x: 24, opacity: 0 } : { y: 20, scale: 0.98, opacity: 0 }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className={`${PANEL_CLASSES[size]} bg-surface border border-border-subtle shadow-[var(--shadow-modal)] flex flex-col overflow-hidden outline-none`}
+            className={`${PANEL_CLASSES[size]} bg-surface border border-border-subtle shadow-modal flex flex-col overflow-hidden outline-none`}
           >
-            <div className="w-10 h-1.5 bg-border-strong rounded-full mx-auto mt-3 sm:hidden shrink-0" />
+            <div className="w-11 h-1.5 bg-border-strong/80 rounded-full mx-auto mt-3 sm:hidden shrink-0" />
 
-            <div className="px-5 sm:px-6 py-4 border-b border-border-subtle flex items-start justify-between gap-3 shrink-0">
-              <div className="min-w-0">
-                <h2 id={titleId} className="text-base sm:text-lg font-bold text-ink">
+            <div
+              className={`px-5 sm:px-6 py-4 border-b flex items-start justify-between gap-3 shrink-0 ${
+                headerTone === 'mint'
+                  ? 'bg-mint/70 border-border-mint/70'
+                  : 'bg-surface border-border-subtle'
+              }`}
+            >
+              <div className="min-w-0 pt-0.5">
+                <h2 id={titleId} className="text-base sm:text-lg font-bold text-ink tracking-tight">
                   {title}
                 </h2>
                 {subtitle && (
@@ -142,16 +150,16 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label={closeLabel}
-                className="focus-ring min-h-[44px] min-w-[44px] -mr-2 -mt-1 flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-subtle rounded-xl transition shrink-0"
+                className="focus-ring min-h-[40px] min-w-[40px] -mr-1 -mt-0.5 flex items-center justify-center bg-subtle hover:bg-mint text-ink-secondary hover:text-ink rounded-full transition-all duration-150 active:scale-[0.95] shrink-0 cursor-pointer"
               >
-                <X className="w-5 h-5" aria-hidden="true" />
+                <X className="w-4.5 h-4.5" aria-hidden="true" />
               </button>
             </div>
 
             <div className={`flex-1 overflow-y-auto ${bodyClassName}`}>{children}</div>
 
             {footer && (
-              <div className="px-5 sm:px-6 py-3.5 pb-safe border-t border-border-subtle bg-surface shrink-0">
+              <div className="px-5 sm:px-6 py-3.5 pb-safe border-t border-border-subtle bg-canvas/60 shrink-0">
                 {footer}
               </div>
             )}

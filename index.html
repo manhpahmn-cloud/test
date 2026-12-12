@@ -15,7 +15,7 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#0D5C63" />
+    <meta name="theme-color" content="#F7FAF7" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -25,7 +25,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
     <script>
@@ -41,13 +41,13 @@
           document.documentElement.setAttribute('data-theme', theme);
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) {
-            meta.setAttribute('content', theme === 'dark' ? '#0B1215' : '#0D5C63');
+            meta.setAttribute('content', theme === 'dark' ? '#08110B' : '#F7FAF7');
           }
         } catch (e) {}
       })();
     </script>
   </head>
-  <body class="bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased selection:bg-[#0D5C63]/15 selection:text-[#0D5C63] dark:selection:bg-[#2DD4BF]/20 dark:selection:text-[#2DD4BF]">
+  <body class="bg-canvas text-ink antialiased selection:bg-lime/35 selection:text-lime-ink dark:selection:bg-lime/25 dark:selection:text-ink">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

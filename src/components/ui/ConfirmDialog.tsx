@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 
-interface ConfirmDialogProps {
+export interface ConfirmDialogProps {
   open: boolean;
   title: string;
   description: string;
@@ -57,7 +57,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15 }}
-          className="no-print fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-sm p-0 sm:p-4"
+          className="no-print fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-forest-deep/55 dark:bg-black/70 backdrop-blur-sm p-0 sm:p-4"
           role="alertdialog"
           aria-modal="true"
           aria-labelledby={titleId}
@@ -70,23 +70,23 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             initial={{ y: 20, scale: 0.98, opacity: 0.92 }}
             animate={{ y: 0, scale: 1, opacity: 1 }}
             exit={{ y: 16, scale: 0.98, opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            className="w-full sm:max-w-md bg-surface rounded-t-3xl sm:rounded-2xl border border-border-subtle shadow-[var(--shadow-modal)] p-5 sm:p-6 pb-safe space-y-4"
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="w-full sm:max-w-md bg-surface rounded-t-[28px] sm:rounded-card border border-border-subtle shadow-modal p-5 sm:p-6 pb-safe space-y-4"
           >
-            <div className="w-10 h-1.5 bg-border-strong rounded-full mx-auto sm:hidden" />
+            <div className="w-11 h-1.5 bg-border-strong/80 rounded-full mx-auto sm:hidden" />
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-3 min-w-0">
+              <div className="flex items-start gap-3.5 min-w-0">
                 <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  className={`w-11 h-11 rounded-full border flex items-center justify-center shrink-0 ${
                     isDanger
-                      ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
-                      : 'bg-amber-50 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300'
+                      ? 'bg-danger-soft text-danger border-danger/20'
+                      : 'bg-warning-soft text-warning border-warning/25'
                   }`}
                 >
                   <AlertTriangle className="w-5 h-5" aria-hidden="true" />
                 </div>
-                <div className="min-w-0">
-                  <h3 id={titleId} className="text-base font-bold text-ink">
+                <div className="min-w-0 pt-0.5">
+                  <h3 id={titleId} className="text-base font-bold text-ink tracking-tight">
                     {title}
                   </h3>
                   <p id={descId} className="mt-1 text-sm text-ink-secondary leading-relaxed">
@@ -98,9 +98,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                 type="button"
                 onClick={onCancel}
                 aria-label="Đóng hộp thoại xác nhận"
-                className="focus-ring min-h-[44px] min-w-[44px] -mr-2 -mt-2 flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle rounded-xl transition shrink-0"
+                className="focus-ring min-h-[40px] min-w-[40px] -mr-1 -mt-1 flex items-center justify-center bg-subtle hover:bg-mint text-ink-muted hover:text-ink rounded-full transition-all duration-150 active:scale-[0.95] shrink-0 cursor-pointer"
               >
-                <X className="w-5 h-5" aria-hidden="true" />
+                <X className="w-4.5 h-4.5" aria-hidden="true" />
               </button>
             </div>
 
@@ -109,7 +109,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                 ref={cancelBtnRef}
                 type="button"
                 onClick={onCancel}
-                className="focus-ring min-h-[44px] px-4 py-2 text-sm font-medium text-ink-secondary bg-subtle hover:bg-border-subtle rounded-xl transition"
+                className="focus-ring min-h-[44px] px-5 py-2 text-sm font-semibold text-ink bg-subtle hover:bg-mint rounded-full transition-all duration-150 active:scale-[0.98] cursor-pointer"
               >
                 {cancelLabel}
               </button>
@@ -117,10 +117,10 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                 type="button"
                 data-testid="confirm-dialog-confirm-btn"
                 onClick={onConfirm}
-                className={`focus-ring min-h-[44px] px-5 py-2 text-sm font-semibold text-white rounded-xl transition ${
+                className={`focus-ring min-h-[44px] px-5 py-2 text-sm font-semibold rounded-full shadow-card transition-all duration-150 active:scale-[0.98] cursor-pointer ${
                   isDanger
-                    ? 'bg-rose-600 hover:bg-rose-700'
-                    : 'bg-amber-700 hover:bg-amber-800'
+                    ? 'bg-danger hover:brightness-95 dark:hover:brightness-105 text-white dark:text-[#1C0609]'
+                    : 'bg-warning hover:brightness-95 dark:hover:brightness-105 text-white dark:text-[#1F1502]'
                 }`}
               >
                 {confirmLabel}

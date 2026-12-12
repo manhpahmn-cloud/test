@@ -559,7 +559,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           <p className="text-xs sm:text-sm text-ink-muted">
             {exam.name} · {exam.subject}
           </p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-ink">
+          <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-ink">
             Bảng điểm
           </h1>
         </div>
@@ -567,11 +567,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         <div className="flex items-center gap-2 flex-wrap">
           <Button
             type="button"
-            variant="outline"
+            variant="mint"
             size="md"
             data-testid="results-open-roster-btn"
             onClick={onOpenRoster}
-            icon={<Users className="w-4 h-4 text-brand-text" aria-hidden="true" />}
+            icon={<Users className="w-4 h-4" aria-hidden="true" />}
           >
             {rosterProgress.totalStudents > 0
               ? `Danh sách lớp (${rosterProgress.totalStudents})`
@@ -580,7 +580,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
           <Button
             type="button"
-            variant="primary"
+            variant="lime"
             size="md"
             data-testid="results-export-xlsx-btn"
             disabled={exam.papers.length === 0}
@@ -596,7 +596,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               disabled={exam.papers.length === 0 || zipBusy}
               onClick={() => setShowMoreExport((v) => !v)}
               aria-expanded={showMoreExport}
-              className="focus-ring inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 text-sm font-medium text-ink-secondary bg-surface border border-border-subtle hover:bg-subtle disabled:opacity-45 rounded-xl transition whitespace-nowrap"
+              className="focus-ring inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 text-sm font-semibold text-ink-secondary bg-surface border border-border-subtle hover:bg-subtle disabled:opacity-45 rounded-full transition whitespace-nowrap cursor-pointer"
             >
               {zipBusy ? (
                 <>
@@ -612,12 +612,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             </button>
 
             {showMoreExport && (
-              <div className="absolute right-0 mt-1.5 w-56 bg-surface rounded-xl border border-border-subtle shadow-lg py-1.5 z-30">
+              <div className="absolute right-0 mt-2 w-56 bg-surface rounded-card-sm border border-border-subtle shadow-modal py-1.5 z-30">
                 <button
                   type="button"
                   data-testid="results-export-zip-btn"
                   onClick={() => void handleDownloadAllZip()}
-                  className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle flex items-center gap-2.5"
+                  className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle hover:text-ink flex items-center gap-2.5 cursor-pointer"
                 >
                   <Archive className="w-4 h-4 text-brand-text" aria-hidden="true" />
                   <span>Tải ảnh bài chấm (.zip)</span>
@@ -625,7 +625,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 <button
                   type="button"
                   onClick={handleExportCsv}
-                  className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle flex items-center gap-2.5"
+                  className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle hover:text-ink flex items-center gap-2.5 cursor-pointer"
                 >
                   <Download className="w-4 h-4 text-ink-muted" aria-hidden="true" />
                   <span>Xuất tệp CSV</span>
@@ -636,7 +636,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     setShowMoreExport(false);
                     window.print();
                   }}
-                  className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle flex items-center gap-2.5"
+                  className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle hover:text-ink flex items-center gap-2.5 cursor-pointer"
                 >
                   <Printer className="w-4 h-4 text-ink-muted" aria-hidden="true" />
                   <span>In bảng điểm A4</span>
@@ -648,12 +648,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       </div>
 
       {exportNotice && (
-        <p role="status" className="text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-300">
+        <p role="status" className="text-xs sm:text-sm font-semibold text-success">
           {exportNotice}
         </p>
       )}
       {exportError && (
-        <p role="alert" className="text-xs sm:text-sm font-medium text-rose-700 dark:text-rose-300">
+        <p role="alert" className="text-xs sm:text-sm font-semibold text-danger">
           {exportError}
         </p>
       )}
@@ -662,17 +662,17 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       {visibleAnomalies.length > 0 && (
         <section
           data-testid="answer-key-anomaly-panel"
-          className="no-print bg-amber-50/85 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-800/70 rounded-2xl p-4 sm:p-5 space-y-3"
+          className="no-print bg-warning-soft border border-warning/30 rounded-card p-4 sm:p-5 space-y-3"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3 min-w-0">
-              <AlertTriangle className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <AlertTriangle className="w-5 h-5 text-warning shrink-0 mt-0.5" aria-hidden="true" />
               <div className="min-w-0">
-                <h2 className="text-sm font-bold text-amber-950 dark:text-amber-200">
-                  Nghi ngờ sai đáp án gốc ({visibleAnomalies.length} câu bất thường)
+                <h2 className="text-sm font-bold text-ink">
+                  Nghi ngờ sai đáp án gốc ({visibleAnomalies.length} câu)
                 </h2>
-                <p className="text-xs text-amber-900/80 dark:text-amber-200/80 mt-0.5">
-                  Đa số học sinh cùng mã đề chọn chung đáp án khác với đáp án đang lưu.
+                <p className="text-xs text-ink-secondary mt-0.5">
+                  Đa số học sinh cùng mã đề chọn khác đáp án đang lưu.
                 </p>
               </div>
             </div>
@@ -680,14 +680,14 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               <button
                 type="button"
                 onClick={onRestoreAnomalies}
-                className="focus-ring text-xs font-semibold text-amber-900 dark:text-amber-200 hover:underline rounded px-1.5 py-0.5 whitespace-nowrap shrink-0"
+                className="focus-ring text-xs font-semibold text-warning hover:underline rounded-full px-2 py-0.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Hiện lại ({hiddenAnomalyCount})
               </button>
             )}
           </div>
 
-          <div className="divide-y divide-amber-200/70 dark:divide-amber-800/60 bg-surface rounded-xl border border-amber-200/70 dark:border-amber-800/60 overflow-hidden">
+          <div className="divide-y divide-border-subtle bg-surface rounded-card-sm border border-warning/25 overflow-hidden">
             {visibleAnomalies.map((an) => (
               <div
                 key={an.id}
@@ -697,8 +697,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-ink">{an.label}</p>
                   <p className="text-xs text-ink-secondary mt-0.5 font-mono tabular-nums">
-                    Đang lưu: <strong className="text-rose-700 dark:text-rose-300">{an.currentAnswer}</strong> ({an.correctCount}/{an.sampleSize} đúng) · Đa số chọn:{' '}
-                    <strong className="text-emerald-700 dark:text-emerald-300">{an.suggestedAnswer}</strong> ({an.suggestedPercent}%)
+                    Đang lưu: <strong className="text-danger">{an.currentAnswer}</strong> ({an.correctCount}/{an.sampleSize} đúng) · Đa số chọn:{' '}
+                    <strong className="text-success">{an.suggestedAnswer}</strong> ({an.suggestedPercent}%)
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -716,14 +716,14 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                   )}
                   <Button
                     type="button"
-                    variant="primary"
+                    variant="forest"
                     size="sm"
                     data-testid={`fix-anomaly-${an.id}`}
                     onClick={() => {
                       const ok = onFixAnomaly(an);
                       if (ok) {
                         setExportNotice(
-                          `Đã đổi đáp án ${an.label} sang "${an.suggestedAnswer}" và tự chấm lại toàn bộ bài Mã đề ${an.examCode}.`
+                          `Đã đổi đáp án ${an.label} sang "${an.suggestedAnswer}" và chấm lại toàn bộ Mã đề ${an.examCode}.`
                         );
                       }
                     }}
@@ -739,48 +739,48 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         </section>
       )}
       {visibleAnomalies.length === 0 && hiddenAnomalyCount > 0 && onRestoreAnomalies && (
-        <div className="no-print flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-subtle border border-border-subtle text-xs text-ink-secondary">
-          <span>Đã ẩn {hiddenAnomalyCount} cảnh báo nghi ngờ đáp án gốc.</span>
+        <div className="no-print flex items-center justify-between gap-2 px-4 py-2.5 rounded-full bg-subtle border border-border-subtle text-xs text-ink-secondary">
+          <span>Đã ẩn {hiddenAnomalyCount} cảnh báo đáp án gốc.</span>
           <button
             type="button"
             onClick={onRestoreAnomalies}
-            className="focus-ring font-semibold text-brand-text hover:underline rounded px-1.5 py-0.5 whitespace-nowrap"
+            className="focus-ring font-semibold text-brand-text hover:underline rounded-full px-2 py-0.5 whitespace-nowrap cursor-pointer"
           >
-            Hiện lại cảnh báo
+            Hiện lại
           </button>
         </div>
       )}
 
-      {/* Clean Single-Surface 4-KPI Summary Strip (2x2 balanced grid on mobile, 4-col on desktop) */}
-      <section className="no-print bg-border-subtle rounded-2xl border border-border-subtle grid grid-cols-2 lg:grid-cols-4 gap-px overflow-hidden">
-        <div className="bg-surface p-4 sm:p-5">
-          <p className="text-xs text-ink-muted">
+      {/* 4-KPI Summary Cards */}
+      <section className="no-print grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-surface border border-border-subtle rounded-card p-4 sm:p-5 shadow-card">
+          <p className="text-xs font-medium text-ink-muted">
             {rosterProgress.totalStudents > 0 ? 'Tiến độ lớp' : 'Đã chấm'}
           </p>
           <p
             data-testid="results-total-count"
-            className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-ink"
+            className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-ink"
           >
             {rosterProgress.totalStudents > 0
               ? `${rosterProgress.gradedFromRosterCount}/${rosterProgress.totalStudents}`
               : stats.count}
           </p>
         </div>
-        <div className="bg-surface p-4 sm:p-5">
-          <p className="text-xs text-ink-muted">Điểm trung bình</p>
-          <p className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-brand-text">
+        <div className="bg-mint border border-border-mint/80 rounded-card p-4 sm:p-5">
+          <p className="text-xs font-semibold text-brand-text">Điểm trung bình</p>
+          <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-ink">
             {stats.count > 0 ? stats.average.toFixed(2) : '—'}
           </p>
         </div>
-        <div className="bg-surface p-4 sm:p-5">
-          <p className="text-xs text-ink-muted">Cao / Thấp nhất</p>
-          <p className="mt-1 text-lg sm:text-2xl font-bold font-mono tabular-nums text-ink whitespace-nowrap">
+        <div className="bg-surface border border-border-subtle rounded-card p-4 sm:p-5 shadow-card">
+          <p className="text-xs font-medium text-ink-muted">Cao / Thấp nhất</p>
+          <p className="mt-1.5 text-lg sm:text-2xl font-extrabold font-mono tabular-nums text-ink whitespace-nowrap">
             {stats.count > 0 ? `${stats.highest.toFixed(2)} / ${stats.lowest.toFixed(2)}` : '—'}
           </p>
         </div>
-        <div className="bg-surface p-4 sm:p-5">
-          <p className="text-xs text-ink-muted">Đạt từ trung bình</p>
-          <p className="mt-1 text-2xl sm:text-3xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+        <div className="bg-forest-banner border border-white/10 rounded-card p-4 sm:p-5 shadow-soft">
+          <p className="text-xs font-medium text-white/75">Đạt từ trung bình</p>
+          <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-lime">
             {stats.count > 0 ? `${stats.passRate}%` : '—'}
           </p>
         </div>
@@ -788,7 +788,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
       {/* Main Content Split: Graded/Missing List + Compact Analytics */}
       <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-8 bg-surface border border-border-subtle rounded-2xl overflow-hidden">
+        <section className="lg:col-span-8 bg-surface border border-border-subtle rounded-card overflow-hidden shadow-card">
           {/* Segmented Tabs + Search Bar */}
           <div className="p-4 border-b border-border-subtle space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -820,7 +820,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     data-testid="results-code-filter"
                     value={codeFilter}
                     onChange={(e) => setCodeFilter(e.target.value)}
-                    className="focus-ring min-h-[38px] px-2.5 py-1 text-base sm:text-xs font-medium text-ink-secondary bg-subtle border border-border-subtle rounded-xl"
+                    className="focus-ring min-h-[38px] px-3 py-1 text-base sm:text-xs font-semibold text-ink-secondary bg-subtle border border-border-subtle rounded-full cursor-pointer"
                   >
                     <option value="all">Mọi mã đề</option>
                     {availableExamCodes.map((c) => (
@@ -836,14 +836,14 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     onChange={(e) =>
                       setScoreRangeFilter(e.target.value as 'all' | 'lt5' | '5to8' | 'gte8')
                     }
-                    className="focus-ring min-h-[38px] px-2.5 py-1 text-base sm:text-xs font-medium text-ink-secondary bg-subtle border border-border-subtle rounded-xl"
+                    className="focus-ring min-h-[38px] px-3 py-1 text-base sm:text-xs font-semibold text-ink-secondary bg-subtle border border-border-subtle rounded-full cursor-pointer"
                   >
                     <option value="all">Mọi mức điểm</option>
                     <option value="lt5">&lt; 5.0 điểm</option>
                     <option value="5to8">5.0 – &lt; 8.0</option>
                     <option value="gte8">&ge; 8.0 điểm</option>
                   </select>
-                  <div className="flex items-center gap-1 p-1 bg-subtle rounded-xl border border-border-subtle">
+                  <div className="flex items-center gap-1 p-1 bg-subtle rounded-full border border-border-subtle">
                     {(
                       [
                         ['recent', 'Mới nhất'],
@@ -855,8 +855,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         key={key}
                         type="button"
                         onClick={() => setSortBy(key)}
-                        className={`focus-ring min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg transition whitespace-nowrap ${
-                          sortBy === key ? 'bg-surface text-ink shadow-xs' : 'text-ink-secondary'
+                        className={`focus-ring min-h-[32px] px-3 py-1 text-xs font-semibold rounded-full transition whitespace-nowrap cursor-pointer ${
+                          sortBy === key
+                            ? 'bg-lime text-lime-ink shadow-card'
+                            : 'text-ink-secondary hover:text-ink'
                         }`}
                       >
                         {label}
@@ -871,10 +873,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                   type="button"
                   data-testid="copy-missing-students-btn"
                   onClick={() => void handleCopyMissingList()}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-brand-text bg-brand-soft hover:opacity-90 rounded-xl transition whitespace-nowrap"
+                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-brand-text bg-mint hover:bg-mint-strong rounded-full transition whitespace-nowrap cursor-pointer"
                 >
                   {copiedMissing ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <Check className="w-3.5 h-3.5 text-success" aria-hidden="true" />
                   ) : (
                     <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
@@ -906,10 +908,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                       type="button"
                       data-testid={`review-filter-${code}`}
                       onClick={() => setReviewFilter(code)}
-                      className={`focus-ring min-h-[36px] px-3 py-1 text-xs font-medium rounded-lg border transition whitespace-nowrap ${
+                      className={`focus-ring min-h-[36px] px-3.5 py-1 text-xs font-semibold rounded-full border transition whitespace-nowrap cursor-pointer ${
                         reviewFilter === code
-                          ? 'border-brand bg-brand text-white font-semibold'
-                          : 'border-border-subtle bg-surface text-ink-secondary hover:border-border-strong hover:text-ink'
+                          ? 'border-transparent bg-lime text-lime-ink shadow-card'
+                          : 'border-border-subtle bg-subtle text-ink-secondary hover:bg-mint/70 hover:text-ink'
                       }`}
                     >
                       {label}
@@ -920,9 +922,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
             {/* Quiet 1-line jump notice when graded tab has flagged papers */}
             {listView === 'graded' && reviewSummary.totalFlagged > 0 && (
-              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-card-sm bg-warning-soft border border-warning/30 text-xs text-ink">
                 <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                  <AlertTriangle className="w-3.5 h-3.5 text-warning shrink-0" aria-hidden="true" />
                   <span className="truncate">
                     Có <strong>{reviewSummary.totalFlagged}</strong> bài cần rà soát
                     {reviewSummary.countsByType.duplicate_sbd > 0
@@ -936,7 +938,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setListView('review')}
-                  className="focus-ring font-semibold text-brand-text hover:underline rounded px-1.5 py-0.5 whitespace-nowrap shrink-0"
+                  className="focus-ring font-bold text-brand-text hover:underline rounded-full px-2 py-0.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Rà soát ngay
                 </button>
@@ -961,12 +963,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={
                     listView === 'graded'
-                      ? 'Tìm SBD, họ tên, mã đề... (chạm dòng để sửa nhanh & phúc khảo)'
+                      ? 'Tìm SBD, họ tên, mã đề...'
                       : listView === 'review'
-                        ? 'Tìm trong danh sách bài cần rà soát...'
-                        : 'Tìm học sinh chưa chấm theo SBD hoặc họ tên...'
+                        ? 'Tìm bài cần rà soát...'
+                        : 'Tìm học sinh chưa chấm...'
                   }
-                  className="focus-ring w-full min-h-[42px] pl-10 pr-3.5 py-2 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
+                  className="focus-ring w-full min-h-[42px] pl-10 pr-4 py-2 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-full focus:bg-surface focus:border-brand"
                 />
               </div>
             )}
@@ -976,18 +978,18 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           {listView === 'graded' ? (
             exam.papers.length === 0 ? (
               <div className="p-10 text-center space-y-3">
-                <p className="text-base font-semibold text-ink">Chưa có bài chấm nào</p>
+                <p className="text-base font-bold text-ink">Chưa có bài chấm</p>
                 <p className="text-sm text-ink-muted max-w-sm mx-auto">
-                  Quét phiếu bằng camera iPhone hoặc chấm hàng loạt để kết quả hiển thị ngay tại đây.
+                  Quét phiếu bằng camera hoặc chấm hàng loạt để xem bảng điểm.
                 </p>
                 <Button
                   type="button"
-                  variant="primary"
+                  variant="lime"
                   size="md"
                   onClick={onStartScan}
                   icon={<Camera className="w-4 h-4" aria-hidden="true" />}
                 >
-                  Bắt đầu quét phiếu
+                  Quét phiếu ngay
                 </Button>
               </div>
             ) : (
@@ -1017,29 +1019,29 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         type="button"
                         data-testid={`paper-row-${paper.sbd}`}
                         onClick={() => setSelectedPaperId(paper.id)}
-                        className="focus-ring rounded-xl flex-1 min-w-0 text-left flex items-center justify-between gap-4"
+                        className="focus-ring rounded-xl flex-1 min-w-0 text-left flex items-center justify-between gap-4 cursor-pointer"
                       >
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+                          <div className="flex items-center gap-2 text-sm font-bold text-ink">
                             <span className="font-mono tabular-nums">{paper.sbd}</span>
                             {paper.studentName && (
                               <>
                                 <span aria-hidden="true" className="text-border-strong">·</span>
-                                <span className="truncate font-normal text-ink-secondary">
+                                <span className="truncate font-medium text-ink-secondary">
                                   {paper.studentName}
                                 </span>
                               </>
                             )}
                           </div>
                           <div className="mt-0.5 text-xs text-ink-muted font-mono tabular-nums flex flex-wrap items-center gap-x-2">
-                            <span className={missingKey ? 'text-amber-700 dark:text-amber-300 font-medium' : ''}>
+                            <span className={missingKey ? 'text-warning font-semibold' : ''}>
                               Đề {paper.examCode}
                               {missingKey ? ' (thiếu đáp án)' : ''}
                             </span>
                             {isDuplicate && (
                               <>
                                 <span aria-hidden="true" className="text-border-strong">·</span>
-                                <span className="text-rose-700 dark:text-rose-300 font-sans font-medium">
+                                <span className="text-danger font-sans font-semibold">
                                   Trùng SBD
                                 </span>
                               </>
@@ -1053,7 +1055,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                               <span>· P.III {paper.breakdown.part3Score.toFixed(2)}</span>
                             )}
                             {paper.part4Score > 0 && (
-                              <span className="text-brand-text font-medium">
+                              <span className="text-brand-text font-semibold">
                                 · TL +{paper.part4Score.toFixed(2)}
                               </span>
                             )}
@@ -1061,7 +1063,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         </div>
 
                         <div className="text-right shrink-0">
-                          <div className="text-lg font-bold font-mono tabular-nums text-ink">
+                          <div className="text-lg font-extrabold font-mono tabular-nums text-ink">
                             {paper.breakdown.totalScore.toFixed(2)}
                           </div>
                           <div className="text-[11px] font-mono tabular-nums text-ink-muted">
@@ -1070,13 +1072,13 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         </div>
                       </button>
 
-                      <div className="flex items-center gap-0.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => setSelectedPaperId(paper.id)}
                           aria-label={`Sửa nhanh bài thi SBD ${paper.sbd}`}
                           title="Sửa nhanh & Phúc khảo từng câu"
-                          className="focus-ring hidden sm:flex min-h-[42px] min-w-[42px] items-center justify-center text-ink-muted hover:text-brand-text hover:bg-brand-soft rounded-xl transition"
+                          className="focus-ring hidden sm:flex w-10 h-10 items-center justify-center text-ink-muted hover:text-brand-text hover:bg-mint rounded-full transition cursor-pointer"
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
@@ -1087,7 +1089,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                           onClick={() => void handleDownloadSingleSlip(paper)}
                           aria-label={`Tải ảnh bài chấm SBD ${paper.sbd}`}
                           title="Tải ảnh phiếu trả bài (.png)"
-                          className="focus-ring min-h-[42px] min-w-[42px] flex items-center justify-center text-ink-muted hover:text-brand-text hover:bg-brand-soft rounded-xl transition"
+                          className="focus-ring w-10 h-10 flex items-center justify-center text-ink-muted hover:text-brand-text hover:bg-mint rounded-full transition cursor-pointer"
                         >
                           {downloadingPaperId === paper.id ? (
                             <Loader2 className="w-4 h-4 animate-spin" />
@@ -1099,7 +1101,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                           type="button"
                           onClick={() => setPendingDeletePaper(paper)}
                           aria-label={`Xóa bài thi SBD ${paper.sbd}`}
-                          className="focus-ring min-h-[42px] min-w-[42px] flex items-center justify-center text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition"
+                          className="focus-ring w-10 h-10 flex items-center justify-center text-ink-muted hover:text-danger hover:bg-danger-soft rounded-full transition cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1116,17 +1118,17 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             /* VIEW 2: NEEDS REVIEW (DUPLICATE SBD, MISSING KEY, UNLISTED, OMR WARNINGS) */
             reviewSummary.totalFlagged === 0 ? (
               <div className="p-10 text-center space-y-2">
-                <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" aria-hidden="true" />
-                <p className="text-base font-semibold text-ink">
-                  Không còn bài nào cần rà soát
+                <CheckCircle2 className="w-8 h-8 text-success mx-auto" aria-hidden="true" />
+                <p className="text-base font-bold text-ink">
+                  Không có bài cần rà soát
                 </p>
                 <p className="text-sm text-ink-muted max-w-md mx-auto">
-                  Toàn bộ bài đã chấm không bị trùng SBD, khớp mã đề đáp án và không có cảnh báo tô mờ.
+                  Mọi bài chấm đều khớp mã đề, không trùng SBD và không có cảnh báo tô mờ.
                 </p>
               </div>
             ) : filteredReviewRecords.length === 0 ? (
               <div className="p-8 text-center text-sm text-ink-muted">
-                Không tìm thấy bài phù hợp với từ khóa hoặc bộ lọc đang chọn.
+                Không có bài phù hợp bộ lọc đang chọn.
               </div>
             ) : (
               <div className="divide-y divide-border-subtle">
@@ -1134,11 +1136,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                   <div
                     key={`dup-${canonicalSbd}`}
                     data-testid={`duplicate-sbd-group-${canonicalSbd}`}
-                    className="p-4 bg-rose-500/8 space-y-3"
+                    className="p-4 bg-danger-soft/60 space-y-3"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-800 dark:text-rose-300">
-                        <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-danger">
+                        <AlertTriangle className="w-4 h-4 text-danger shrink-0" aria-hidden="true" />
                         <span>
                           Trùng SBD <span className="font-mono">{group[0]?.paper.sbd || canonicalSbd}</span> ({group.length} bài) — chọn 1 bài giữ lại
                         </span>
@@ -1154,14 +1156,14 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         return (
                           <div
                             key={p.id}
-                            className="bg-surface border border-rose-300/70 dark:border-rose-800/70 rounded-xl p-3 flex flex-col justify-between gap-3"
+                            className="bg-surface border border-danger/30 rounded-card-sm p-3.5 flex flex-col justify-between gap-3"
                           >
                             <div className="flex items-start gap-3">
                               {p.thumbnailDataUrl && (
                                 <button
                                   type="button"
                                   onClick={() => setSelectedPaperId(p.id)}
-                                  className="focus-ring w-12 h-16 rounded-lg overflow-hidden border border-border-subtle bg-subtle shrink-0"
+                                  className="focus-ring w-12 h-16 rounded-lg overflow-hidden border border-border-subtle bg-subtle shrink-0 cursor-pointer"
                                 >
                                   <img
                                     src={p.thumbnailDataUrl}
@@ -1172,7 +1174,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                               )}
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-baseline justify-between gap-2">
-                                  <span className="font-mono text-lg font-bold text-ink tabular-nums">
+                                  <span className="font-mono text-lg font-extrabold text-ink tabular-nums">
                                     {p.breakdown.totalScore.toFixed(2)}đ
                                   </span>
                                   <span className="font-mono text-xs text-ink-muted">
@@ -1188,8 +1190,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                               </div>
                             </div>
                             <div className="flex items-center gap-2">
-                              <button
+                              <Button
                                 type="button"
+                                variant="forest"
+                                size="sm"
                                 data-testid={`keep-dup-paper-${p.id}`}
                                 onClick={() => {
                                   for (const other of group) {
@@ -1201,17 +1205,18 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                                     `Đã giữ lại bài SBD ${p.sbd} (${p.breakdown.totalScore.toFixed(2)}đ) và xóa ${group.length - 1} bản trùng.`
                                   );
                                 }}
-                                className="focus-ring flex-1 min-h-[40px] px-3 py-1.5 text-xs font-semibold text-white bg-brand hover:bg-brand-hover rounded-lg transition"
+                                className="flex-1"
                               >
-                                Giữ bài này & xóa bài kia
-                              </button>
-                              <button
+                                Giữ bài này
+                              </Button>
+                              <Button
                                 type="button"
+                                variant="secondary"
+                                size="sm"
                                 onClick={() => setSelectedPaperId(p.id)}
-                                className="focus-ring min-h-[40px] px-3 py-1.5 text-xs font-medium text-ink-secondary bg-subtle hover:bg-border-subtle/70 rounded-lg transition"
                               >
                                 Xem
-                              </button>
+                              </Button>
                             </div>
                           </div>
                         );
@@ -1235,14 +1240,14 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setSelectedPaperId(paper.id)}
-                        className="focus-ring rounded-xl flex-1 min-w-0 text-left space-y-1"
+                        className="focus-ring rounded-xl flex-1 min-w-0 text-left space-y-1 cursor-pointer"
                       >
-                        <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+                        <div className="flex items-center gap-2 text-sm font-bold text-ink">
                           <span className="font-mono tabular-nums">{paper.sbd}</span>
                           {paper.studentName && (
                             <>
                               <span aria-hidden="true" className="text-border-strong">·</span>
-                              <span className="truncate font-normal text-ink-secondary">
+                              <span className="truncate font-medium text-ink-secondary">
                                 {paper.studentName}
                               </span>
                             </>
@@ -1266,8 +1271,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                               <span
                                 className={
                                   issue.severity === 'error'
-                                    ? 'font-medium text-rose-700 dark:text-rose-300'
-                                    : 'font-medium text-amber-700 dark:text-amber-300'
+                                    ? 'font-semibold text-danger'
+                                    : 'font-semibold text-warning'
                                 }
                               >
                                 {issue.label}
@@ -1277,17 +1282,18 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         </div>
                       </button>
 
-                      <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
-                        <span className="font-mono tabular-nums text-base font-bold text-ink">
+                      <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                        <span className="font-mono tabular-nums text-base font-extrabold text-ink">
                           {paper.breakdown.totalScore.toFixed(2)}đ
                         </span>
-                        <button
+                        <Button
                           type="button"
+                          variant="mint"
+                          size="sm"
                           onClick={() => setSelectedPaperId(paper.id)}
-                          className="focus-ring min-h-[40px] px-3 py-1.5 text-xs font-semibold text-brand-text bg-brand-soft hover:opacity-90 rounded-xl transition whitespace-nowrap"
                         >
                           Sửa bài
-                        </button>
+                        </Button>
                         <button
                           type="button"
                           onClick={() => setPendingDeletePaper(paper)}
@@ -1296,10 +1302,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                               ? `Xóa bản trùng SBD ${paper.sbd}`
                               : `Xóa bài thi SBD ${paper.sbd}`
                           }
-                          className={`focus-ring min-h-[40px] px-2.5 py-1.5 text-xs font-medium rounded-xl transition whitespace-nowrap inline-flex items-center gap-1 ${
+                          className={`focus-ring min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-full transition whitespace-nowrap inline-flex items-center gap-1 cursor-pointer ${
                             duplicateGroupSize >= 2
-                              ? 'text-rose-700 dark:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20'
-                              : 'text-ink-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10'
+                              ? 'text-danger bg-danger-soft hover:brightness-95'
+                              : 'text-ink-muted hover:text-danger hover:bg-danger-soft'
                           }`}
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1319,31 +1325,33 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             <div>
               {rosterProgress.totalStudents === 0 ? (
                 <div className="p-10 text-center space-y-3">
-                  <Users className="w-8 h-8 text-ink-muted mx-auto" aria-hidden="true" />
-                  <p className="text-base font-semibold text-ink">
-                    Chưa nạp danh sách lớp cho kỳ thi này
+                  <div className="w-12 h-12 rounded-full bg-mint text-brand-text flex items-center justify-center mx-auto">
+                    <Users className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <p className="text-base font-bold text-ink">
+                    Chưa có danh sách lớp
                   </p>
                   <p className="text-sm text-ink-muted max-w-md mx-auto">
-                    Nạp danh sách SBD & Họ tên từ Excel hoặc dán nhanh để hệ thống tự báo học sinh nào chưa nộp bài và tự ghép tên khi quét.
+                    Nạp danh sách SBD & Họ tên để tự ghép tên và báo học sinh thiếu bài.
                   </p>
                   <Button
                     type="button"
-                    variant="primary"
+                    variant="lime"
                     size="md"
                     onClick={onOpenRoster}
                     icon={<Users className="w-4 h-4" aria-hidden="true" />}
                   >
-                    Nạp danh sách lớp ngay
+                    Nạp danh sách lớp
                   </Button>
                 </div>
               ) : rosterProgress.missingStudents.length === 0 ? (
                 <div className="p-10 text-center space-y-2">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" aria-hidden="true" />
-                  <p className="text-base font-semibold text-ink">
+                  <CheckCircle2 className="w-8 h-8 text-success mx-auto" aria-hidden="true" />
+                  <p className="text-base font-bold text-ink">
                     Đã chấm đủ {rosterProgress.totalStudents}/{rosterProgress.totalStudents} học sinh
                   </p>
                   <p className="text-sm text-ink-muted">
-                    Không còn học sinh nào trong danh sách lớp bị thiếu bài thi.
+                    Không còn học sinh thiếu bài trong danh sách lớp.
                   </p>
                 </div>
               ) : (
@@ -1355,7 +1363,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2.5 text-sm">
-                          <span className="font-mono tabular-nums font-semibold text-ink">
+                          <span className="font-mono tabular-nums font-bold text-ink">
                             {student.sbd}
                           </span>
                           <span aria-hidden="true" className="text-border-strong">·</span>
@@ -1370,12 +1378,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
               {rosterProgress.unlistedPapers.length > 0 && (
                 <div className="px-4 py-3 bg-subtle border-t border-border-subtle text-xs text-ink-secondary">
-                  Lưu ý: Có {rosterProgress.unlistedPapers.length} bài đã chấm mang SBD chưa nằm trong danh sách lớp (
+                  Có {rosterProgress.unlistedPapers.length} bài mang SBD ngoài danh sách lớp (
                   {rosterProgress.unlistedPapers
                     .slice(0, 4)
                     .map((p) => p.sbd)
                     .join(', ')}
-                  {rosterProgress.unlistedPapers.length > 4 ? '...' : ''}). Chạm vào bài ở tab Đã chấm để sửa SBD nếu tô nhầm.
+                  {rosterProgress.unlistedPapers.length > 4 ? '...' : ''}). Chạm bài ở tab Đã chấm để sửa SBD.
                 </div>
               )}
             </div>
@@ -1385,10 +1393,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         {/* Right: Compact Distribution + Hardest Questions */}
         <aside className="lg:col-span-4 space-y-5">
           {exam.papers.length > 0 && (
-            <div className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-4">
+            <div className="bg-surface border border-border-subtle rounded-card p-5 space-y-4 shadow-card">
               <div>
-                <h2 className="text-sm font-semibold text-ink">Phổ điểm (thang 10)</h2>
-                <p className="text-xs text-ink-muted mt-0.5">Phân bố số lượng bài theo 5 mức điểm.</p>
+                <h2 className="text-sm font-bold text-ink">Phổ điểm (thang 10)</h2>
+                <p className="text-xs text-ink-muted mt-0.5">Phân bố theo 5 mức điểm.</p>
               </div>
 
               <div className="space-y-2.5">
@@ -1398,7 +1406,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     <div key={BUCKET_LABELS[i]} className="space-y-1">
                       <div className="flex items-center justify-between text-xs font-mono tabular-nums">
                         <span className="text-ink-secondary">{BUCKET_LABELS[i]}</span>
-                        <span className="font-semibold text-ink">{count} bài</span>
+                        <span className="font-bold text-ink">{count} bài</span>
                       </div>
                       <div className="h-2 w-full rounded-full bg-subtle overflow-hidden">
                         <motion.div
@@ -1418,14 +1426,14 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           {hardestQuestions.length > 0 && (
             <div
               data-testid="item-analysis-card"
-              className="bg-surface border border-border-subtle rounded-2xl p-5 space-y-3.5"
+              className="bg-surface border border-border-subtle rounded-card p-5 space-y-3.5 shadow-card"
             >
               <div>
-                <h2 className="text-sm font-semibold text-ink">
+                <h2 className="text-sm font-bold text-ink">
                   Câu hay sai nhất
                 </h2>
                 <p className="text-xs text-ink-muted mt-0.5">
-                  Tỷ lệ làm đúng trên {exam.papers.length} bài để ôn tập lại trên lớp.
+                  Tỷ lệ đúng trên {exam.papers.length} bài.
                 </p>
               </div>
 
@@ -1433,7 +1441,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 {hardestQuestions.map((q) => (
                   <div key={q.id} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-ink">{q.label}</span>
+                      <span className="font-semibold text-ink">{q.label}</span>
                       <span className="font-mono tabular-nums text-ink-secondary">
                         {q.correctCount}/{q.totalCount} ({q.accuracyPercent}%)
                       </span>
@@ -1441,7 +1449,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     <div className="h-1.5 w-full rounded-full bg-subtle overflow-hidden">
                       <motion.div
                         className={`h-full rounded-full ${
-                          q.accuracyPercent < 50 ? 'bg-rose-500' : 'bg-amber-500'
+                          q.accuracyPercent < 50 ? 'bg-danger' : 'bg-warning'
                         }`}
                         initial={{ width: 0 }}
                         animate={{ width: `${Math.max(6, q.accuracyPercent)}%` }}
@@ -1460,23 +1468,23 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       {(hasClassComparison || hasExamComparison) && (
         <section
           data-testid="multi-class-comparison-card"
-          className="bg-surface border border-border-subtle rounded-2xl p-5 sm:p-6 space-y-4"
+          className="bg-surface border border-border-subtle rounded-card p-5 sm:p-6 space-y-4 shadow-card"
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-brand-soft text-brand-text flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-full bg-mint text-brand-text flex items-center justify-center shrink-0">
                 <BarChart3 className="w-4 h-4" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-base font-semibold text-ink">
+                <h2 className="text-base font-bold text-ink">
                   {activeComparisonMode === 'classes'
-                    ? 'So sánh điểm giữa các lớp (chung 1 đề)'
-                    : 'So sánh điểm giữa các kỳ thi đã chấm'}
+                    ? 'So sánh điểm giữa các lớp'
+                    : 'So sánh giữa các kỳ thi'}
                 </h2>
                 <p className="text-xs text-ink-muted mt-0.5">
                   {activeComparisonMode === 'classes'
-                    ? 'Đối chiếu điểm trung bình, tỷ lệ đạt ≥5.0 và phổ điểm 5 mức giữa các lớp gắn từ Kho Danh sách.'
-                    : 'Tổng hợp nhanh điểm trung bình và phổ điểm giữa các kỳ thi có bài chấm.'}
+                    ? 'Điểm TB, tỷ lệ đạt ≥5.0 và phổ điểm theo từng lớp.'
+                    : 'Tổng hợp điểm TB và phổ điểm các kỳ thi đã chấm.'}
                 </p>
               </div>
             </div>
@@ -1489,8 +1497,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 value={activeComparisonMode}
                 onChange={setComparisonMode}
                 tabs={[
-                  { id: 'classes', label: 'Theo lớp trong kỳ thi' },
-                  { id: 'exams', label: 'Giữa các kỳ thi' },
+                  { id: 'classes', label: 'Theo lớp' },
+                  { id: 'exams', label: 'Giữa kỳ thi' },
                 ]}
               />
             )}
@@ -1519,11 +1527,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     -1
                   );
                   const BUCKET_COLORS = [
-                    'bg-rose-500/80',
-                    'bg-orange-400/85',
-                    'bg-amber-400/90',
-                    'bg-sky-500/85',
-                    'bg-emerald-500/90',
+                    'bg-danger',
+                    'bg-warning/70',
+                    'bg-warning',
+                    'bg-info',
+                    'bg-success',
                   ];
                   return activeComparisonRows.map((row) => {
                     const isTop =
@@ -1540,8 +1548,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                             <span className="font-semibold text-ink truncate max-w-[200px]">
                               {row.className}
                             </span>
-                            {isTop && <StatusBadge tone="success">Cao nhất</StatusBadge>}
-                            {isCurrentExamRow && <StatusBadge tone="brand">Đang xem</StatusBadge>}
+                            {isTop && <StatusBadge tone="lime" size="sm">Cao nhất</StatusBadge>}
+                            {isCurrentExamRow && <StatusBadge tone="brand" size="sm">Đang xem</StatusBadge>}
                           </div>
                         </td>
                         <td className="py-3 px-2 text-right font-mono tabular-nums text-xs text-ink-secondary">
@@ -1594,19 +1602,19 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-muted pt-1">
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-rose-500/80" /> 0–2
+              <span className="w-2.5 h-2.5 rounded-full bg-danger" /> 0–2
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-orange-400/85" /> 2–4
+              <span className="w-2.5 h-2.5 rounded-full bg-warning/70" /> 2–4
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-400/90" /> 4–6
+              <span className="w-2.5 h-2.5 rounded-full bg-warning" /> 4–6
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-sky-500/85" /> 6–8
+              <span className="w-2.5 h-2.5 rounded-full bg-info" /> 6–8
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/90" /> 8–10
+              <span className="w-2.5 h-2.5 rounded-full bg-success" /> 8–10
             </span>
           </div>
         </section>
@@ -1618,14 +1626,15 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           open
           onClose={() => setSelectedPaperId(null)}
           size="lg"
-          title="Chi tiết & Phúc khảo bài chấm"
+          headerTone="mint"
+          title="Chi tiết & Phúc khảo"
           subtitle={`Chấm lúc ${new Date(selectedPaper.scannedAt).toLocaleString('vi-VN')}`}
           closeLabel="Đóng chi tiết bài chấm"
           footer={
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Button
                 type="button"
-                variant="secondary"
+                variant="mint"
                 size="md"
                 onClick={() => void handleDownloadSingleSlip(selectedPaper)}
                 icon={<ImageDown className="w-4 h-4" aria-hidden="true" />}
@@ -1649,7 +1658,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
                 <Button
                   type="submit"
-                  variant="primary"
+                  variant="lime"
                   size="md"
                   form="quick-edit-paper-form"
                   data-testid="quick-edit-save-btn"
@@ -1750,10 +1759,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                               setDraftExamCode(k.code);
                               setSaveFeedback('');
                             }}
-                            className={`focus-ring min-h-[38px] px-2.5 py-1 text-xs font-mono rounded-lg border transition ${
+                            className={`focus-ring min-h-[38px] px-3 py-1 text-xs font-mono rounded-full border transition cursor-pointer ${
                               draftExamCode === k.code
-                                ? 'border-brand bg-brand text-white font-semibold'
-                                : 'border-border-subtle bg-surface text-ink-secondary hover:border-border-strong'
+                                ? 'border-transparent bg-lime text-lime-ink font-bold'
+                                : 'border-border-subtle bg-subtle text-ink-secondary hover:bg-mint/70'
                             }`}
                           >
                             {k.code}
@@ -1790,40 +1799,38 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             {/* Live Score Preview Bar with Delta & Diff Summary */}
             <div className="space-y-2">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-                <div className="p-3 rounded-xl bg-brand-soft border border-brand/20">
-                  <div className="text-xs text-ink-secondary">Tổng điểm</div>
+                <div className="p-3 rounded-card-sm bg-mint border border-border-mint">
+                  <div className="text-xs font-semibold text-brand-text">Tổng điểm</div>
                   <div
                     data-testid="quick-edit-preview-total"
-                    className="mt-0.5 text-xl font-bold font-mono tabular-nums text-brand-text"
+                    className="mt-0.5 text-xl font-extrabold font-mono tabular-nums text-ink"
                   >
                     {previewPaper.breakdown.totalScore.toFixed(2)}
                   </div>
                   {Math.abs(scoreDelta) > 0.001 && (
                     <div
                       data-testid="quick-edit-score-delta"
-                      className={`text-[11px] font-mono tabular-nums font-semibold ${
-                        scoreDelta > 0
-                          ? 'text-emerald-700 dark:text-emerald-300'
-                          : 'text-rose-700 dark:text-rose-300'
+                      className={`text-[11px] font-mono tabular-nums font-bold ${
+                        scoreDelta > 0 ? 'text-success' : 'text-danger'
                       }`}
                     >
                       {scoreDelta > 0 ? `+${scoreDelta.toFixed(2)}đ` : `${scoreDelta.toFixed(2)}đ`}
                     </div>
                   )}
                 </div>
-                <div className="p-3 rounded-xl bg-subtle">
+                <div className="p-3 rounded-card-sm bg-subtle">
                   <div className="text-xs text-ink-muted">Phần I</div>
                   <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-ink">
                     {previewPaper.breakdown.part1Score.toFixed(2)}/{previewPaper.breakdown.part1Max.toFixed(2)}
                   </div>
                 </div>
-                <div className="p-3 rounded-xl bg-subtle">
+                <div className="p-3 rounded-card-sm bg-subtle">
                   <div className="text-xs text-ink-muted">Phần II</div>
                   <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-ink">
                     {previewPaper.breakdown.part2Score.toFixed(2)}/{previewPaper.breakdown.part2Max.toFixed(2)}
                   </div>
                 </div>
-                <div className="p-3 rounded-xl bg-subtle">
+                <div className="p-3 rounded-card-sm bg-subtle">
                   <div className="text-xs text-ink-muted">Phần III</div>
                   <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-ink">
                     {previewPaper.breakdown.part3Score.toFixed(2)}/{previewPaper.breakdown.part3Max.toFixed(2)}
@@ -1832,13 +1839,13 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               </div>
 
               {modifiedQuestionCount > 0 && (
-                <p className="text-xs text-brand-text font-medium">
-                  Đang sửa nháp {modifiedQuestionCount} câu bài làm · Điểm cũ{' '}
+                <p className="text-xs text-brand-text font-semibold">
+                  Sửa nháp {modifiedQuestionCount} câu ·{' '}
                   <span className="font-mono tabular-nums">
                     {selectedPaper.breakdown.totalScore.toFixed(2)}đ
                   </span>{' '}
-                  → mới{' '}
-                  <span className="font-mono tabular-nums font-semibold">
+                  →{' '}
+                  <span className="font-mono tabular-nums font-bold">
                     {previewPaper.breakdown.totalScore.toFixed(2)}đ
                   </span>
                 </p>
@@ -1847,11 +1854,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
             {/* OMR Scan Warnings with 1-Tap Clear Toggle */}
             {(selectedPaper.detected.warnings?.length ?? 0) > 0 && (
-              <div className="p-3.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 space-y-2 text-xs">
+              <div className="p-3.5 rounded-card-sm bg-warning-soft border border-warning/30 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-amber-950 dark:text-amber-200 inline-flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
-                    <span>Cảnh báo khi quét ({selectedPaper.detected.warnings.length})</span>
+                  <span className="font-bold text-ink inline-flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-warning shrink-0" aria-hidden="true" />
+                    <span>Cảnh báo quét ({selectedPaper.detected.warnings.length})</span>
                   </span>
                   <button
                     type="button"
@@ -1859,17 +1866,17 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                       setDraftClearWarnings((v) => !v);
                       setSaveFeedback('');
                     }}
-                    className={`focus-ring min-h-[32px] px-2.5 py-1 rounded-lg font-semibold transition whitespace-nowrap ${
+                    className={`focus-ring min-h-[32px] px-3 py-1 rounded-full font-semibold transition whitespace-nowrap cursor-pointer ${
                       draftClearWarnings
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-surface border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 dark:hover:bg-amber-900/40'
+                        ? 'bg-lime text-lime-ink'
+                        : 'bg-surface border border-warning/35 text-warning hover:bg-warning-soft'
                     }`}
                   >
-                    {draftClearWarnings ? 'Sẽ xóa cảnh báo khi lưu' : 'Đánh dấu đã kiểm tra'}
+                    {draftClearWarnings ? 'Sẽ xóa khi lưu' : 'Đã kiểm tra'}
                   </button>
                 </div>
                 {!draftClearWarnings && (
-                  <ul className="list-disc pl-4 space-y-0.5 text-amber-900/90 dark:text-amber-200/90">
+                  <ul className="list-disc pl-4 space-y-0.5 text-ink-secondary">
                     {selectedPaper.detected.warnings.slice(0, 4).map((w, i) => (
                       <li key={i}>{w}</li>
                     ))}
@@ -1882,7 +1889,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             )}
 
             {saveFeedback && (
-              <p role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+              <p role="status" className="text-xs font-semibold text-success">
                 {saveFeedback}
               </p>
             )}
@@ -2018,12 +2025,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                           onClick={() =>
                             setActiveP1Question((cur) => (cur === it.question ? null : it.question))
                           }
-                          className={`focus-ring min-h-[44px] px-2.5 py-2 rounded-xl border flex items-center justify-between transition text-left ${
+                          className={`focus-ring min-h-[44px] px-2.5 py-2 rounded-xl border flex items-center justify-between transition text-left cursor-pointer ${
                             isSelected
                               ? 'ring-2 ring-brand border-brand bg-surface text-ink'
                               : it.isCorrect
-                                ? 'bg-emerald-50/75 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-950 dark:text-emerald-200 hover:border-emerald-400'
-                                : 'bg-rose-50/75 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/70 text-rose-950 dark:text-rose-200 hover:border-rose-400'
+                                ? 'bg-success-soft border-success/25 text-ink hover:border-success'
+                                : 'bg-danger-soft border-danger/25 text-ink hover:border-danger'
                           }`}
                         >
                           <span className="truncate">
@@ -2031,9 +2038,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                             {isModified ? '*' : ''}
                           </span>
                           {it.isCorrect ? (
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                            <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" aria-hidden="true" />
                           ) : (
-                            <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+                            <XCircle className="w-3.5 h-3.5 text-danger shrink-0" aria-hidden="true" />
                           )}
                         </button>
                       );
@@ -2081,10 +2088,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                                   }));
                                   setSaveFeedback('');
                                 }}
-                                className={`focus-ring min-h-[42px] rounded-lg border text-xs font-semibold transition ${
+                                className={`focus-ring min-h-[42px] rounded-full border text-xs font-bold transition cursor-pointer ${
                                   subRes.isCorrect
-                                    ? 'bg-emerald-50/80 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200 hover:border-emerald-400'
-                                    : 'bg-rose-50/75 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/70 text-rose-900 dark:text-rose-200 hover:border-rose-400'
+                                    ? 'bg-success-soft border-success/25 text-success hover:border-success'
+                                    : 'bg-danger-soft border-danger/25 text-danger hover:border-danger'
                                 }`}
                               >
                                 {sub}:{displayVal}
@@ -2111,8 +2118,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         key={it.question}
                         className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
                           it.isCorrect
-                            ? 'bg-emerald-50/65 dark:bg-emerald-950/45 border-emerald-200/80 dark:border-emerald-800/70'
-                            : 'bg-rose-50/55 dark:bg-rose-950/45 border-rose-200/80 dark:border-rose-800/70'
+                            ? 'bg-success-soft border-success/25'
+                            : 'bg-danger-soft border-danger/25'
                         }`}
                       >
                         <label
@@ -2141,7 +2148,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         />
                         <span className="text-[11px] text-ink-secondary whitespace-nowrap">
                           {it.isCorrect ? (
-                            <span className="text-emerald-700 dark:text-emerald-300 font-semibold">+{it.points}đ</span>
+                            <span className="text-success font-bold">+{it.points}đ</span>
                           ) : (
                             <span>ĐA: {it.correct || '—'}</span>
                           )}
