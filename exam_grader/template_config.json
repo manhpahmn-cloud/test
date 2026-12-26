@@ -1,0 +1,901 @@
+{
+  "$schema": "./template_schema.json",
+  "template_id": "vn_gdpt2025_roc_phach_v1",
+  "version": "1.0.0",
+  "name": "Phiếu trả lời trắc nghiệm GDPT 2025 (Bản rọc phách)",
+  "description": "Phiếu trả lời trắc nghiệm chuẩn Bộ GD&ĐT 2025 dạng rọc phách (cắt SBD, thay bằng khung Điểm bài thi / Số phách / Số thứ tự): 4 chữ số Mã đề thi, 40 câu Phần I (A/B/C/D), 8 câu Phần II (Đúng/Sai), 6 câu Phần III (Trả lời ngắn 4 cột).",
+  "canonical_width": 1600,
+  "canonical_height": 2320,
+  "pad_x": 80,
+  "pad_y": 80,
+  "aspect_ratio_hw": 1.4615,
+  "outer_corners": {
+    "TL": {
+      "id": "TL",
+      "u": 0.0,
+      "v": 0.0,
+      "kind": "corner",
+      "size_u": 0.02625,
+      "size_v": 0.01897,
+      "group": "outer_corners"
+    },
+    "TR": {
+      "id": "TR",
+      "u": 1.0,
+      "v": 0.0,
+      "kind": "corner",
+      "size_u": 0.02625,
+      "size_v": 0.01897,
+      "group": "outer_corners"
+    },
+    "BR": {
+      "id": "BR",
+      "u": 1.0,
+      "v": 1.0,
+      "kind": "corner",
+      "size_u": 0.02625,
+      "size_v": 0.01897,
+      "group": "outer_corners"
+    },
+    "BL": {
+      "id": "BL",
+      "u": 0.0,
+      "v": 1.0,
+      "kind": "corner",
+      "size_u": 0.02625,
+      "size_v": 0.01897,
+      "group": "outer_corners"
+    }
+  },
+  "secondary_anchors": [
+    {
+      "id": "EC_TL",
+      "u": 0.89507,
+      "v": 0.0636,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "exam_code"
+    },
+    {
+      "id": "SBD_BL",
+      "u": 0.68409,
+      "v": 0.296,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "exam_code"
+    },
+    {
+      "id": "EC_BL",
+      "u": 0.89247,
+      "v": 0.29542,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "exam_code"
+    },
+    {
+      "id": "P1_T0",
+      "u": -0.00065,
+      "v": 0.31395,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part1_top"
+    },
+    {
+      "id": "P1_T1",
+      "u": 0.25098,
+      "v": 0.31443,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part1_top"
+    },
+    {
+      "id": "P1_T2",
+      "u": 0.49943,
+      "v": 0.31487,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part1_top"
+    },
+    {
+      "id": "P1_T4",
+      "u": 0.99692,
+      "v": 0.31395,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part1_top"
+    },
+    {
+      "id": "P12_M0",
+      "u": 0.0009,
+      "v": 0.5513,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part1_part2_mid"
+    },
+    {
+      "id": "P12_M1",
+      "u": 0.25266,
+      "v": 0.55067,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part1_part2_mid"
+    },
+    {
+      "id": "P12_M2",
+      "u": 0.50054,
+      "v": 0.54975,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part1_part2_mid"
+    },
+    {
+      "id": "P12_M3",
+      "u": 0.74783,
+      "v": 0.54932,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part1_part2_mid"
+    },
+    {
+      "id": "P12_M4",
+      "u": 0.99748,
+      "v": 0.54892,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part1_part2_mid"
+    },
+    {
+      "id": "P23_M0",
+      "u": 3e-05,
+      "v": 0.70006,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part2_part3_mid"
+    },
+    {
+      "id": "P23_M1",
+      "u": 0.16734,
+      "v": 0.69939,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part2_part3_mid"
+    },
+    {
+      "id": "P23_M2",
+      "u": 0.2512,
+      "v": 0.69919,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part2_part3_mid"
+    },
+    {
+      "id": "P23_M3",
+      "u": 0.33525,
+      "v": 0.69894,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part2_part3_mid"
+    },
+    {
+      "id": "P23_M4",
+      "u": 0.49974,
+      "v": 0.69805,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part2_part3_mid"
+    },
+    {
+      "id": "P23_M5",
+      "u": 0.66538,
+      "v": 0.6977,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part2_part3_mid"
+    },
+    {
+      "id": "P23_M6",
+      "u": 0.74884,
+      "v": 0.6978,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part2_part3_mid"
+    },
+    {
+      "id": "P23_M7",
+      "u": 0.8316,
+      "v": 0.6977,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part2_part3_mid"
+    },
+    {
+      "id": "P23_M8",
+      "u": 0.99866,
+      "v": 0.69727,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part2_part3_mid"
+    },
+    {
+      "id": "P3_B1",
+      "u": 0.16638,
+      "v": 1.00026,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part3_bottom"
+    },
+    {
+      "id": "P3_B2",
+      "u": 0.33286,
+      "v": 1.00277,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part3_bottom"
+    },
+    {
+      "id": "P3_B3",
+      "u": 0.49904,
+      "v": 1.00306,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part3_bottom"
+    },
+    {
+      "id": "P3_B4",
+      "u": 0.66655,
+      "v": 1.00409,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part3_bottom"
+    },
+    {
+      "id": "P3_B5",
+      "u": 0.83295,
+      "v": 1.00133,
+      "kind": "secondary",
+      "size_u": 0.01563,
+      "size_v": 0.01121,
+      "group": "part3_bottom"
+    }
+  ],
+  "exam_code": {
+    "num_digits": 4,
+    "rows": [
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9"
+    ],
+    "cols_u": [
+      0.92184,
+      0.94158,
+      0.96245,
+      0.98249
+    ],
+    "rows_v": [
+      0.08901,
+      0.10944,
+      0.12972,
+      0.14995,
+      0.17018,
+      0.1903,
+      0.21033,
+      0.23039,
+      0.25079,
+      0.27071
+    ],
+    "radius": {
+      "ru": 0.00731,
+      "rv": 0.00504
+    },
+    "anchor_ids": [
+      "EC_TL",
+      "TR",
+      "EC_BL"
+    ]
+  },
+  "part1": {
+    "total_questions": 40,
+    "options": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "radius": {
+      "ru": 0.00875,
+      "rv": 0.00603
+    },
+    "blocks": [
+      {
+        "block_index": 1,
+        "start_question": 1,
+        "end_question": 10,
+        "cols_u": [
+          0.05806,
+          0.1109,
+          0.16434,
+          0.21751
+        ],
+        "rows_v": [
+          0.3629,
+          0.38021,
+          0.39742,
+          0.41466,
+          0.43187,
+          0.44908,
+          0.46639,
+          0.48366,
+          0.50126,
+          0.5185
+        ],
+        "anchor_ids": [
+          "P1_T0",
+          "P1_T1",
+          "P12_M0",
+          "P12_M1"
+        ]
+      },
+      {
+        "block_index": 2,
+        "start_question": 11,
+        "end_question": 20,
+        "cols_u": [
+          0.31217,
+          0.36408,
+          0.41535,
+          0.4663
+        ],
+        "rows_v": [
+          0.36337,
+          0.38066,
+          0.39784,
+          0.41503,
+          0.43193,
+          0.44907,
+          0.46633,
+          0.48325,
+          0.50067,
+          0.51772
+        ],
+        "anchor_ids": [
+          "P1_T1",
+          "P1_T2",
+          "P12_M1",
+          "P12_M2"
+        ]
+      },
+      {
+        "block_index": 3,
+        "start_question": 21,
+        "end_question": 30,
+        "cols_u": [
+          0.55935,
+          0.61094,
+          0.66178,
+          0.71359
+        ],
+        "rows_v": [
+          0.36314,
+          0.38054,
+          0.39745,
+          0.41463,
+          0.43152,
+          0.44851,
+          0.46575,
+          0.48277,
+          0.50004,
+          0.51721
+        ],
+        "anchor_ids": [
+          "P1_T2",
+          "SBD_BL",
+          "P12_M2",
+          "P12_M3"
+        ]
+      },
+      {
+        "block_index": 4,
+        "start_question": 31,
+        "end_question": 40,
+        "cols_u": [
+          0.80624,
+          0.85816,
+          0.9101,
+          0.96245
+        ],
+        "rows_v": [
+          0.36227,
+          0.37952,
+          0.39655,
+          0.4136,
+          0.43064,
+          0.44765,
+          0.46491,
+          0.48211,
+          0.49955,
+          0.51664
+        ],
+        "anchor_ids": [
+          "EC_BL",
+          "P1_T4",
+          "P12_M3",
+          "P12_M4"
+        ]
+      }
+    ]
+  },
+  "part2": {
+    "total_questions": 8,
+    "sub_items": [
+      "a",
+      "b",
+      "c",
+      "d"
+    ],
+    "choices": [
+      "Đúng",
+      "Sai"
+    ],
+    "radius": {
+      "ru": 0.00875,
+      "rv": 0.00603
+    },
+    "questions": [
+      {
+        "question_number": 1,
+        "block_index": 1,
+        "true_u": 0.05883,
+        "false_u": 0.11178,
+        "rows_v": [
+          0.6211,
+          0.63816,
+          0.65543,
+          0.67263
+        ],
+        "anchor_ids": [
+          "P12_M0",
+          "P12_M1",
+          "P23_M0",
+          "P23_M2"
+        ]
+      },
+      {
+        "question_number": 2,
+        "block_index": 1,
+        "true_u": 0.16438,
+        "false_u": 0.21693,
+        "rows_v": [
+          0.6211,
+          0.63816,
+          0.65543,
+          0.67263
+        ],
+        "anchor_ids": [
+          "P12_M0",
+          "P12_M1",
+          "P23_M0",
+          "P23_M2"
+        ]
+      },
+      {
+        "question_number": 3,
+        "block_index": 2,
+        "true_u": 0.31125,
+        "false_u": 0.3632,
+        "rows_v": [
+          0.61983,
+          0.63706,
+          0.65434,
+          0.67156
+        ],
+        "anchor_ids": [
+          "P12_M1",
+          "P12_M2",
+          "P23_M2",
+          "P23_M4"
+        ]
+      },
+      {
+        "question_number": 4,
+        "block_index": 2,
+        "true_u": 0.41471,
+        "false_u": 0.46573,
+        "rows_v": [
+          0.61983,
+          0.63706,
+          0.65434,
+          0.67156
+        ],
+        "anchor_ids": [
+          "P12_M1",
+          "P12_M2",
+          "P23_M2",
+          "P23_M4"
+        ]
+      },
+      {
+        "question_number": 5,
+        "block_index": 3,
+        "true_u": 0.55935,
+        "false_u": 0.61122,
+        "rows_v": [
+          0.61898,
+          0.6362,
+          0.65351,
+          0.67072
+        ],
+        "anchor_ids": [
+          "P12_M2",
+          "P12_M3",
+          "P23_M4",
+          "P23_M6"
+        ]
+      },
+      {
+        "question_number": 6,
+        "block_index": 3,
+        "true_u": 0.66216,
+        "false_u": 0.71403,
+        "rows_v": [
+          0.61898,
+          0.6362,
+          0.65351,
+          0.67072
+        ],
+        "anchor_ids": [
+          "P12_M2",
+          "P12_M3",
+          "P23_M4",
+          "P23_M6"
+        ]
+      },
+      {
+        "question_number": 7,
+        "block_index": 4,
+        "true_u": 0.8072,
+        "false_u": 0.85936,
+        "rows_v": [
+          0.619,
+          0.63623,
+          0.65366,
+          0.67071
+        ],
+        "anchor_ids": [
+          "P12_M3",
+          "P12_M4",
+          "P23_M6",
+          "P23_M8"
+        ]
+      },
+      {
+        "question_number": 8,
+        "block_index": 4,
+        "true_u": 0.91132,
+        "false_u": 0.96373,
+        "rows_v": [
+          0.619,
+          0.63623,
+          0.65366,
+          0.67071
+        ],
+        "anchor_ids": [
+          "P12_M3",
+          "P12_M4",
+          "P23_M6",
+          "P23_M8"
+        ]
+      }
+    ]
+  },
+  "part3": {
+    "total_questions": 6,
+    "num_cols": 4,
+    "rows": [
+      "-",
+      ",",
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9"
+    ],
+    "valid_cols_by_row": {
+      "-": [
+        0
+      ],
+      ",": [
+        1,
+        2
+      ],
+      "0": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "1": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "2": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "3": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "4": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "5": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "6": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "7": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "8": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "9": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    "radius": {
+      "ru": 0.00875,
+      "rv": 0.00603
+    },
+    "questions": [
+      {
+        "question_number": 1,
+        "cols_u": [
+          0.05877,
+          0.0837,
+          0.10819,
+          0.13246
+        ],
+        "rows_v": [
+          0.77796,
+          0.79462,
+          0.81168,
+          0.82907,
+          0.84613,
+          0.86338,
+          0.88057,
+          0.89782,
+          0.91506,
+          0.93198,
+          0.94953,
+          0.96661
+        ],
+        "anchor_ids": [
+          "P23_M0",
+          "P23_M1",
+          "BL",
+          "P3_B1"
+        ]
+      },
+      {
+        "question_number": 2,
+        "cols_u": [
+          0.22691,
+          0.25132,
+          0.27575,
+          0.30007
+        ],
+        "rows_v": [
+          0.77719,
+          0.79438,
+          0.81157,
+          0.82884,
+          0.84576,
+          0.863,
+          0.88022,
+          0.89763,
+          0.91489,
+          0.93213,
+          0.94975,
+          0.96704
+        ],
+        "anchor_ids": [
+          "P23_M1",
+          "P23_M3",
+          "P3_B1",
+          "P3_B2"
+        ]
+      },
+      {
+        "question_number": 3,
+        "cols_u": [
+          0.39309,
+          0.41689,
+          0.44121,
+          0.46552
+        ],
+        "rows_v": [
+          0.77718,
+          0.79442,
+          0.81168,
+          0.82928,
+          0.84652,
+          0.86379,
+          0.88106,
+          0.89835,
+          0.9159,
+          0.93315,
+          0.9505,
+          0.96811
+        ],
+        "anchor_ids": [
+          "P23_M3",
+          "P23_M4",
+          "P3_B2",
+          "P3_B3"
+        ]
+      },
+      {
+        "question_number": 4,
+        "cols_u": [
+          0.55945,
+          0.58387,
+          0.60871,
+          0.63259
+        ],
+        "rows_v": [
+          0.77676,
+          0.79401,
+          0.81159,
+          0.82893,
+          0.84635,
+          0.86383,
+          0.88142,
+          0.89893,
+          0.91644,
+          0.93403,
+          0.95175,
+          0.96942
+        ],
+        "anchor_ids": [
+          "P23_M4",
+          "P23_M5",
+          "P3_B3",
+          "P3_B4"
+        ]
+      },
+      {
+        "question_number": 5,
+        "cols_u": [
+          0.72619,
+          0.75052,
+          0.77438,
+          0.79878
+        ],
+        "rows_v": [
+          0.77636,
+          0.79354,
+          0.81082,
+          0.82827,
+          0.84567,
+          0.86312,
+          0.88042,
+          0.89802,
+          0.91536,
+          0.93277,
+          0.95045,
+          0.96792
+        ],
+        "anchor_ids": [
+          "P23_M5",
+          "P23_M7",
+          "P3_B4",
+          "P3_B5"
+        ]
+      },
+      {
+        "question_number": 6,
+        "cols_u": [
+          0.89192,
+          0.91625,
+          0.94072,
+          0.96597
+        ],
+        "rows_v": [
+          0.77547,
+          0.79248,
+          0.80971,
+          0.82716,
+          0.84442,
+          0.86203,
+          0.87932,
+          0.89694,
+          0.91425,
+          0.93151,
+          0.94914,
+          0.9664
+        ],
+        "anchor_ids": [
+          "P23_M7",
+          "P23_M8",
+          "P3_B5",
+          "BR"
+        ]
+      }
+    ]
+  },
+  "omr_thresholds": {
+    "inner_radius_ratio": 0.58,
+    "bg_inner_ratio": 1.25,
+    "bg_outer_ratio": 1.65,
+    "fill_threshold": 0.22,
+    "ambiguous_low": 0.14,
+    "exam_code_fill_threshold": 0.11,
+    "exam_code_ambiguous_low": 0.08,
+    "min_margin": 0.08,
+    "exam_code_min_margin": 0.045,
+    "multiple_ratio": 0.72
+  }
+}

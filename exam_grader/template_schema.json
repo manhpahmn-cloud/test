@@ -1,0 +1,299 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://exam-grader.local/schemas/template_schema.json",
+  "title": "OMR Exam Sheet Template Configuration",
+  "description": "JSON Schema (Draft 2020-12) for normalized OMR bubble sheet template configurations in the Vietnamese GDPT 2025 automatic exam grading system.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "template_id",
+    "version",
+    "name",
+    "description",
+    "canonical_width",
+    "canonical_height",
+    "pad_x",
+    "pad_y",
+    "aspect_ratio_hw",
+    "outer_corners",
+    "secondary_anchors",
+    "exam_code",
+    "part1",
+    "part2",
+    "part3",
+    "omr_thresholds"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Reference to this JSON Schema file."
+    },
+    "template_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9_\\-]+$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "canonical_width": {
+      "type": "integer",
+      "minimum": 400
+    },
+    "canonical_height": {
+      "type": "integer",
+      "minimum": 400
+    },
+    "pad_x": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "pad_y": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "aspect_ratio_hw": {
+      "type": "number",
+      "exclusiveMinimum": 0.0
+    },
+    "outer_corners": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["TL", "TR", "BR", "BL"],
+      "properties": {
+        "TL": { "$ref": "#/$defs/anchorPoint" },
+        "TR": { "$ref": "#/$defs/anchorPoint" },
+        "BR": { "$ref": "#/$defs/anchorPoint" },
+        "BL": { "$ref": "#/$defs/anchorPoint" }
+      }
+    },
+    "secondary_anchors": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/anchorPoint" }
+    },
+    "exam_code": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["num_digits", "rows", "cols_u", "rows_v", "radius", "anchor_ids"],
+      "properties": {
+        "num_digits": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 10,
+          "maxItems": 10,
+          "items": { "type": "string", "minLength": 1, "maxLength": 1 }
+        },
+        "cols_u": { "$ref": "#/$defs/normalizedCoordList" },
+        "rows_v": { "$ref": "#/$defs/normalizedCoordList" },
+        "radius": { "$ref": "#/$defs/bubbleRadius" },
+        "anchor_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "part1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total_questions", "options", "radius", "blocks"],
+      "properties": {
+        "total_questions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "radius": { "$ref": "#/$defs/bubbleRadius" },
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["block_index", "start_question", "end_question", "cols_u", "rows_v", "anchor_ids"],
+            "properties": {
+              "block_index": { "type": "integer", "minimum": 1 },
+              "start_question": { "type": "integer", "minimum": 1 },
+              "end_question": { "type": "integer", "minimum": 1 },
+              "cols_u": { "$ref": "#/$defs/normalizedCoordList" },
+              "rows_v": { "$ref": "#/$defs/normalizedCoordList" },
+              "anchor_ids": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "part2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total_questions", "sub_items", "choices", "radius", "questions"],
+      "properties": {
+        "total_questions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sub_items": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "choices": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "radius": { "$ref": "#/$defs/bubbleRadius" },
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["question_number", "block_index", "true_u", "false_u", "rows_v", "anchor_ids"],
+            "properties": {
+              "question_number": { "type": "integer", "minimum": 1 },
+              "block_index": { "type": "integer", "minimum": 1 },
+              "true_u": { "$ref": "#/$defs/normalizedCoord" },
+              "false_u": { "$ref": "#/$defs/normalizedCoord" },
+              "rows_v": { "$ref": "#/$defs/normalizedCoordList" },
+              "anchor_ids": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "part3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total_questions", "num_cols", "rows", "valid_cols_by_row", "radius", "questions"],
+      "properties": {
+        "total_questions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "num_cols": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1, "maxLength": 2 }
+        },
+        "valid_cols_by_row": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "radius": { "$ref": "#/$defs/bubbleRadius" },
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["question_number", "cols_u", "rows_v", "anchor_ids"],
+            "properties": {
+              "question_number": { "type": "integer", "minimum": 1 },
+              "cols_u": { "$ref": "#/$defs/normalizedCoordList" },
+              "rows_v": { "$ref": "#/$defs/normalizedCoordList" },
+              "anchor_ids": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "omr_thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inner_radius_ratio",
+        "bg_inner_ratio",
+        "bg_outer_ratio",
+        "fill_threshold",
+        "ambiguous_low",
+        "exam_code_fill_threshold",
+        "exam_code_ambiguous_low",
+        "min_margin",
+        "exam_code_min_margin",
+        "multiple_ratio"
+      ],
+      "properties": {
+        "inner_radius_ratio": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+        "bg_inner_ratio": { "type": "number", "exclusiveMinimum": 1.0 },
+        "bg_outer_ratio": { "type": "number", "exclusiveMinimum": 1.0 },
+        "fill_threshold": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+        "ambiguous_low": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "exam_code_fill_threshold": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+        "exam_code_ambiguous_low": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "min_margin": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "exam_code_min_margin": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "multiple_ratio": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 }
+      }
+    }
+  },
+  "$defs": {
+    "normalizedCoord": {
+      "type": "number",
+      "minimum": -0.05,
+      "maximum": 1.05
+    },
+    "normalizedCoordList": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/normalizedCoord" }
+    },
+    "bubbleRadius": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ru", "rv"],
+      "properties": {
+        "ru": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 0.1 },
+        "rv": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 0.1 }
+      }
+    },
+    "anchorPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "u", "v", "kind", "size_u", "size_v", "group"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "u": { "$ref": "#/$defs/normalizedCoord" },
+        "v": { "$ref": "#/$defs/normalizedCoord" },
+        "kind": { "type": "string", "enum": ["corner", "secondary"] },
+        "size_u": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 0.2 },
+        "size_v": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 0.2 },
+        "group": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}
