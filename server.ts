@@ -235,6 +235,37 @@ interface OcrNameResultItem {
   confidence: number;
 }
 
+interface OcrPhachResultItem {
+  id: string;
+  soPhach: string;
+  soThuTu: string;
+  confidence: number;
+}
+
+function sanitizePhachCode(raw: string): string {
+  const cleaned = raw
+    .replace(/^(số\s*phách|so\s*phach|phách|phach)\s*[:\-–—.]*\s*/iu, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, '')
+    .replace(/[^a-zA-Z0-9\-_/.]/g, '')
+    .trim()
+    .toUpperCase()
+    .slice(0, 24);
+  return cleaned;
+}
+
+function sanitizeSttValue(raw: string): string {
+  const cleaned = raw
+    .replace(/^(số\s*thứ\s*tự|so\s*thu\s*tu|stt)\s*[:\-–—.#]*\s*/iu, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, '')
+    .replace(/[^a-zA-Z0-9\-_/]/g, '')
+    .trim()
+    .toUpperCase()
+    .slice(0, 12);
+  return cleaned;
+}
+
 function validateOcrItems(raw: unknown): { ok: true; items: OcrNameInputItem[] } | { ok: false; error: string } {
   if (!Array.isArray(raw) || raw.length === 0) {
     return { ok: false, error: 'Danh sách ảnh cần nhận diện trống.' };
@@ -462,6 +493,169 @@ async function startServer() {
           'Đã tạm chạm giới hạn lượt gọi AI đọc tên. Hệ thống vẫn giữ nguyên toàn bộ điểm OMR — bạn có thể thử đọc lại tên sau ít phút.',
         generic:
           'Không thể nhận diện chữ viết tay lúc này. Điểm trắc nghiệm OMR vẫn được chấm chính xác.',
+      });
+    }
+  });
+
+  /**
+   * Batch Vietnamese "Số phách" & "Số thứ tự" OCR endpoint using Gemini Vision (server-side only).
+   * Receives up to 10 tightly cropped header boxes from cut-off / detached-header (rọc phách) sheets.
+   */
+  app.post('/api/ocr/phach-info', aiRateLimiter, async (req, res) => {
+    const validated = validateOcrItems(req.body?.items);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    const ai = createGenAIClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Dịch vụ AI đọc Số phách chưa có khóa GEMINI_API_KEY. Hãy cấu hình trong Settings > Secrets để bật tự động đọc Số phách & STT.',
+      });
+      return;
+    }
+
+    try {
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+        {
+          text: [
+            'Bạn là hệ thống OCR chuyên đọc "Số phách" và "Số thứ tự" viết tay (bằng bút đỏ, bút xanh hoặc bút đen) trên phiếu trả lời trắc nghiệm bản rọc phách (GDPT 2025).',
+            'Mỗi ảnh dưới đây là vùng cắt 2 ô bảng: ô trên có tiêu đề in sẵn "Số phách" và ô dưới có tiêu đề in sẵn "Số thứ tự", tương ứng với một mã phiếu (id).',
+            'Quy tắc nghiêm ngặt:',
+            '1. soPhach: Đọc chính xác mã số phách viết tay trong ô "Số phách" (thường gồm chữ cái viết hoa và/hoặc chữ số, ví dụ: "X07", "A12", "105", "B04"). Giữ nguyên chữ số 0 ở đầu nếu có (ví dụ "X07" giữ "X07", KHÔNG rút thành "X7").',
+            '2. soThuTu: Đọc chính xác số thứ tự viết tay trong ô "Số thứ tự" (ví dụ: "01", "12", "05"). Giữ nguyên chữ số 0 ở đầu nếu người viết có ghi (ví dụ "01").',
+            '3. KHÔNG đưa tiêu đề in sẵn của bảng ("Số phách", "Số thứ tự", "Điểm bài thi", "Giám khảo") vào kết quả.',
+            '4. Nếu một ô để trống hoặc hoàn toàn không thể đọc được, trả về chuỗi rỗng "" cho ô đó (KHÔNG tự bịa). Nếu cả 2 ô trống thì confidence = 0.',
+            '5. Trả về đúng số lượng phần tử và đúng giá trị id như thứ tự đã gửi.',
+          ].join('\n'),
+        },
+      ];
+
+      for (const item of validated.items) {
+        parts.push({ text: `--- Mã phiếu id="${item.id}" ---` });
+        parts.push({
+          inlineData: {
+            mimeType: item.mimeType,
+            data: item.data,
+          },
+        });
+      }
+
+      const callGeminiPhachOcr = () =>
+        ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: { parts },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                results: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING, description: 'Exact sheet id provided in the prompt.' },
+                      soPhach: {
+                        type: Type.STRING,
+                        description:
+                          'Handwritten Số phách code in uppercase (e.g. "X07", "A12", "105"), or empty string if blank/unreadable.',
+                      },
+                      soThuTu: {
+                        type: Type.STRING,
+                        description:
+                          'Handwritten Số thứ tự value (e.g. "01", "12"), or empty string if blank/unreadable.',
+                      },
+                      confidence: {
+                        type: Type.NUMBER,
+                        description: 'Confidence score from 0 to 1.',
+                      },
+                    },
+                    required: ['id', 'soPhach', 'soThuTu', 'confidence'],
+                  },
+                },
+              },
+              required: ['results'],
+            },
+          },
+        });
+
+      let response;
+      const retryDelays = [600, 1400];
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        try {
+          response = await callGeminiPhachOcr();
+          break;
+        } catch (attemptErr: unknown) {
+          const attemptMsg = attemptErr instanceof Error ? attemptErr.message : String(attemptErr);
+          const isPermanent =
+            attemptMsg.includes('API_KEY_INVALID') ||
+            attemptMsg.includes('PERMISSION_DENIED') ||
+            attemptMsg.includes('403') ||
+            attemptMsg.includes('400');
+          if (isPermanent || attempt === retryDelays.length) {
+            throw attemptErr;
+          }
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        }
+      }
+      if (!response) {
+        throw new Error('Empty phach OCR response');
+      }
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Dịch vụ AI không trả về dữ liệu nhận diện Số phách.' });
+        return;
+      }
+
+      let parsed: { results?: OcrPhachResultItem[] };
+      try {
+        parsed = JSON.parse(rawText) as { results?: OcrPhachResultItem[] };
+      } catch {
+        res.status(502).json({ error: 'Không thể phân tích kết quả JSON từ dịch vụ OCR Số phách.' });
+        return;
+      }
+
+      const byId = new Map<string, OcrPhachResultItem>();
+      if (Array.isArray(parsed.results)) {
+        for (const r of parsed.results) {
+          if (r && typeof r.id === 'string') {
+            byId.set(r.id.trim(), {
+              id: r.id.trim(),
+              soPhach: sanitizePhachCode(typeof r.soPhach === 'string' ? r.soPhach : ''),
+              soThuTu: sanitizeSttValue(typeof r.soThuTu === 'string' ? r.soThuTu : ''),
+              confidence:
+                typeof r.confidence === 'number' && Number.isFinite(r.confidence)
+                  ? Math.max(0, Math.min(1, r.confidence))
+                  : 0,
+            });
+          }
+        }
+      }
+
+      const normalizedResults: OcrPhachResultItem[] = validated.items.map(
+        (item) =>
+          byId.get(item.id) ?? {
+            id: item.id,
+            soPhach: '',
+            soThuTu: '',
+            confidence: 0,
+          }
+      );
+
+      res.json({ results: normalizedResults });
+    } catch (err: unknown) {
+      handleGeminiRouteError(res, err, 'POST /api/ocr/phach-info', {
+        forbidden:
+          'Khóa GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại trong Settings > Secrets.',
+        rateLimit:
+          'Đã tạm chạm giới hạn lượt gọi AI đọc Số phách. Điểm OMR vẫn được giữ nguyên — bạn có thể thử đọc lại sau ít phút.',
+        generic:
+          'Không thể nhận diện Số phách & STT lúc này. Điểm trắc nghiệm OMR vẫn được chấm chính xác.',
       });
     }
   });

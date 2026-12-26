@@ -44,6 +44,9 @@ export interface DetectedSheetData {
   calibratedSensitivity?: number;
   autoCalibrated?: boolean;
   calibrationReason?: string;
+  /** Optional AI-detected handwritten "Số phách" & "Số thứ tự" for cut-off ("rọc phách") sheets */
+  soPhach?: string;
+  soThuTu?: string;
 }
 
 export interface Part1ItemResult {
@@ -205,6 +208,8 @@ export interface TemplateGeometry {
   part2Blocks?: TemplatePart2Block[];
   part3Blocks?: TemplatePart3Block[];
   nameStripRegion?: NormalizedRect;
+  /** Optional header box containing handwritten "Số phách" & "Số thứ tự" on cut-off ("rọc phách") sheets */
+  phachRegion?: NormalizedRect;
 }
 
 export interface SheetTemplate {

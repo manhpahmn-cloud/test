@@ -75,7 +75,10 @@ import {
 } from '../omr/sampleSheet';
 import { gradeSheet, splitPart3ToColumns } from '../omr/scoring';
 import type { BatchDuplicatePolicy } from '../omr/batch';
-import { recognizeStudentNamesBatch } from '../utils/nameOcrClient';
+import {
+  recognizePhachInfoBatch,
+  recognizeStudentNamesBatch,
+} from '../utils/nameOcrClient';
 import { playScanSuccessTone } from '../utils/feedback';
 import {
   acquireVerifiedCameraStream,
@@ -583,6 +586,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [studentNameSource, setStudentNameSource] = useState<StudentNameSource>('none');
   const [singleOcrLoading, setSingleOcrLoading] = useState(false);
   const [singleOcrNotice, setSingleOcrNotice] = useState('');
+  const phachOcrSeqRef = useRef(0);
   const [examCodeInput, setExamCodeInput] = useState('');
   const [part4Score, setPart4Score] = useState<number>(0);
   const [savedNotice, setSavedNotice] = useState('');
@@ -743,7 +747,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       if (!ctx) return;
       const imgData = ctx.getImageData(0, 0, src.width, src.height);
       const useAutoCalibrate = overrideAutoCalibrate ?? autoCalibrate;
-      const { warped, detected: det, effectiveQuad, wasFlipped180 } = await warpAndScanAsync({
+      const { warped, detected: det, templateUsed, effectiveQuad, wasFlipped180 } = await warpAndScanAsync({
         rgba: imgData.data,
         width: src.width,
         height: src.height,
@@ -776,8 +780,53 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       setPart4Score(0);
       setSavedNotice('');
       setSavedPaperId(null);
+
+      // Auto-run Gemini Vision OCR for Số phách & Số thứ tự on cut-off (rọc phách) sheets
+      if (templateUsed.geometry.phachRegion && scanMode === 'grade') {
+        const seq = ++phachOcrSeqRef.current;
+        setSingleOcrLoading(true);
+        try {
+          const strip = cropStudentNameStrip(warped, templateUsed.geometry.phachRegion);
+          const { results, error } = await recognizePhachInfoBatch([
+            { id: 'phach', mimeType: strip.mimeType, data: strip.data },
+          ]);
+          if (phachOcrSeqRef.current !== seq) return;
+          if (error) {
+            setSingleOcrNotice(error);
+          } else {
+            const hit = results.phach;
+            if (hit && (hit.soPhach || hit.soThuTu)) {
+              if (hit.soPhach) {
+                setSbdInput(hit.soPhach);
+              }
+              if (hit.soThuTu) {
+                setStudentName(`STT ${hit.soThuTu}`);
+                setStudentNameSource('ai');
+              }
+              setDetected((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      sbd: hit.soPhach || prev.sbd,
+                      soPhach: hit.soPhach || undefined,
+                      soThuTu: hit.soThuTu || undefined,
+                    }
+                  : prev
+              );
+            } else {
+              setSingleOcrNotice(
+                'AI chưa đọc rõ Số phách / STT viết tay. Bạn có thể nhập thủ công.'
+              );
+            }
+          }
+        } finally {
+          if (phachOcrSeqRef.current === seq) {
+            setSingleOcrLoading(false);
+          }
+        }
+      }
     },
-    [autoCalibrate, exam.config, exam.roster, selectedTemplateId, templates]
+    [autoCalibrate, exam.config, exam.roster, scanMode, selectedTemplateId, templates]
   );
 
   const processCapturedCanvas = useCallback(
@@ -949,20 +998,53 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         releaseCanvas(overlayCanvas);
         releaseCanvas(working);
 
-        const rosterHit = lookupRosterName(exam.roster, cleanSbd);
+        let resolvedSbd = cleanSbd || det.sbd;
+        let resolvedName = lookupRosterName(exam.roster, cleanSbd) ?? undefined;
+        let resolvedNameSource: StudentNameSource = resolvedName ? 'roster' : 'none';
+        let detectedSoPhach: string | undefined;
+        let detectedSoThuTu: string | undefined;
+
+        if (templateUsed.geometry.phachRegion) {
+          const ocrAbort = new AbortController();
+          const ocrTimer = window.setTimeout(() => ocrAbort.abort(), 3500);
+          try {
+            const phachStrip = cropStudentNameStrip(warped, templateUsed.geometry.phachRegion);
+            const { results } = await recognizePhachInfoBatch(
+              [{ id: 'cont', mimeType: phachStrip.mimeType, data: phachStrip.data }],
+              { signal: ocrAbort.signal }
+            );
+            const hit = results.cont;
+            if (hit?.soPhach) {
+              resolvedSbd = hit.soPhach;
+              detectedSoPhach = hit.soPhach;
+            }
+            if (hit?.soThuTu) {
+              resolvedName = `STT ${hit.soThuTu}`;
+              resolvedNameSource = 'ai';
+              detectedSoThuTu = hit.soThuTu;
+            }
+          } catch {
+            // Gracefully save OMR result if AI OCR times out or device is offline
+          } finally {
+            window.clearTimeout(ocrTimer);
+          }
+        }
+
         const paperId = `paper-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const paper: GradedPaper = {
           id: paperId,
           examId: exam.id,
-          sbd: cleanSbd || det.sbd,
-          studentName: rosterHit ?? undefined,
-          studentNameSource: rosterHit ? 'roster' : 'none',
+          sbd: resolvedSbd,
+          studentName: resolvedName,
+          studentNameSource: resolvedNameSource,
           examCode: cleanCode || det.examCode,
           scannedAt: new Date().toISOString(),
           detected: {
             ...det,
-            sbd: cleanSbd || det.sbd,
+            sbd: resolvedSbd,
             examCode: cleanCode || det.examCode,
+            ...(detectedSoPhach ? { soPhach: detectedSoPhach } : {}),
+            ...(detectedSoThuTu ? { soThuTu: detectedSoThuTu } : {}),
           },
           part4Score: 0,
           breakdown: bd,
@@ -1684,11 +1766,47 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     [detected?.templateIdUsed, selectedTemplateId, templates]
   );
 
+  const isPhachTemplate = Boolean(activeTemplateUsed?.geometry.phachRegion);
+
   const handleSingleAiOcrName = async () => {
     if (!warpedBuffer) return;
     setSingleOcrLoading(true);
     setSingleOcrNotice('');
     try {
+      if (activeTemplateUsed?.geometry.phachRegion) {
+        const strip = cropStudentNameStrip(warpedBuffer, activeTemplateUsed.geometry.phachRegion);
+        const { results, error } = await recognizePhachInfoBatch([
+          { id: 'single', mimeType: strip.mimeType, data: strip.data },
+        ]);
+        if (error) {
+          setSingleOcrNotice(error);
+        } else {
+          const hit = results.single;
+          if (hit && (hit.soPhach || hit.soThuTu)) {
+            if (hit.soPhach) setSbdInput(hit.soPhach);
+            if (hit.soThuTu) {
+              setStudentName(`STT ${hit.soThuTu}`);
+              setStudentNameSource('ai');
+            }
+            setDetected((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    sbd: hit.soPhach || prev.sbd,
+                    soPhach: hit.soPhach || prev.soPhach,
+                    soThuTu: hit.soThuTu || prev.soThuTu,
+                  }
+                : prev
+            );
+          } else {
+            setSingleOcrNotice(
+              'Chưa đọc rõ Số phách / STT viết tay trên phiếu. Bạn có thể nhập thủ công.'
+            );
+          }
+        }
+        return;
+      }
+
       const strip = cropStudentNameStrip(
         warpedBuffer,
         activeTemplateUsed?.geometry.nameStripRegion
@@ -1853,6 +1971,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     const finalCode = examCodeInput.trim() || detected.examCode;
     const effectiveReplaceId = options?.replaceId ?? savedPaperId ?? undefined;
     const paperId = effectiveReplaceId ?? `paper-${Date.now()}`;
+    const trimmedStt = studentName.trim().replace(/^STT\s*/i, '').trim();
 
     const paper: GradedPaper = {
       id: paperId,
@@ -1866,6 +1985,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         ...detected,
         sbd: finalSbd,
         examCode: finalCode,
+        ...(isPhachTemplate && finalSbd ? { soPhach: finalSbd } : {}),
+        ...(isPhachTemplate && trimmedStt ? { soThuTu: trimmedStt } : {}),
       },
       part4Score,
       breakdown,
@@ -1883,7 +2004,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
     setSavedPaperId(paperId);
     setSavedNotice(
-      `${effectiveReplaceId ? 'Đã cập nhật' : 'Đã lưu'} SBD ${finalSbd} · Đề ${finalCode} · ${breakdown.totalScore.toFixed(2)}/${breakdown.totalMax.toFixed(2)} điểm.`
+      `${effectiveReplaceId ? 'Đã cập nhật' : 'Đã lưu'} ${isPhachTemplate ? 'Số phách' : 'SBD'} ${finalSbd || '—'} · Đề ${finalCode} · ${breakdown.totalScore.toFixed(2)}/${breakdown.totalMax.toFixed(2)} điểm.`
     );
   };
 
@@ -3064,15 +3185,26 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 {scanMode === 'grade' && (
                   <div>
                     <label htmlFor="scan-sbd-input" className="block text-xs font-medium text-ink-secondary">
-                      Số báo danh (8 số)
+                      {isPhachTemplate
+                        ? `Số phách ${singleOcrLoading ? '(AI đang đọc...)' : detected?.soPhach ? '(AI đọc tay)' : ''}`
+                        : 'Số báo danh (8 số)'}
                     </label>
                     <input
                       id="scan-sbd-input"
                       type="text"
-                      inputMode="numeric"
-                      maxLength={8}
+                      inputMode={isPhachTemplate ? 'text' : 'numeric'}
+                      maxLength={isPhachTemplate ? 24 : 8}
+                      placeholder={isPhachTemplate ? 'VD: X07' : undefined}
                       value={sbdInput}
                       onChange={(e) => {
+                        if (isPhachTemplate) {
+                          const cleanPhach = e.target.value
+                            .toUpperCase()
+                            .replace(/[^A-Z0-9\-_/.]/g, '')
+                            .slice(0, 24);
+                          setSbdInput(cleanPhach);
+                          return;
+                        }
                         const clean = e.target.value.replace(/\D/g, '').slice(0, 8);
                         setSbdInput(clean);
                         const rosterHit = lookupRosterName(exam.roster, clean);
@@ -3126,7 +3258,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   <div>
                     <div className="flex items-center justify-between gap-2">
                       <label htmlFor="scan-student-name" className="block text-xs font-medium text-ink-secondary">
-                        Họ tên thí sinh {studentNameSource === 'roster' ? '(Danh sách lớp)' : studentNameSource === 'ai' ? '(AI đọc tay)' : '(tùy chọn)'}
+                        {isPhachTemplate
+                          ? `Số thứ tự (STT) ${studentNameSource === 'ai' ? '(AI đọc tay)' : '(tùy chọn)'}`
+                          : `Họ tên thí sinh ${studentNameSource === 'roster' ? '(Danh sách lớp)' : studentNameSource === 'ai' ? '(AI đọc tay)' : '(tùy chọn)'}`}
                       </label>
                       {warpedBuffer && (
                         <button
@@ -3136,7 +3270,13 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                           className="focus-ring inline-flex items-center gap-1 text-xs font-semibold text-brand-text hover:underline rounded px-1 disabled:opacity-50"
                         >
                           <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{singleOcrLoading ? 'Đang đọc...' : 'AI đọc tên'}</span>
+                          <span>
+                            {singleOcrLoading
+                              ? 'Đang đọc...'
+                              : isPhachTemplate
+                                ? 'AI đọc Phách & STT'
+                                : 'AI đọc tên'}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -3148,7 +3288,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                         setStudentName(e.target.value);
                         setStudentNameSource(e.target.value.trim() ? 'manual' : 'none');
                       }}
-                      placeholder="Nhập hoặc bấm AI đọc tên"
+                      placeholder={
+                        isPhachTemplate
+                          ? 'VD: STT 01 (bấm AI đọc Phách & STT)'
+                          : 'Nhập hoặc bấm AI đọc tên'
+                      }
                       className="focus-ring mt-1 w-full min-h-[44px] px-3 py-2 text-base sm:text-sm bg-subtle text-ink border border-border-strong rounded-xl focus:bg-surface focus:border-brand"
                     />
                     {singleOcrNotice && (

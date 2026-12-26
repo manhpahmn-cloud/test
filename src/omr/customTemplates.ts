@@ -102,6 +102,8 @@ export const CV1239_BUILT_IN_TEMPLATE: SheetTemplate = {
       rows: 10,
       radiusU: SBD_RADIUS_U,
       radiusV: SBD_RADIUS_V,
+      colCoordsU: [...SBD_COLS_U],
+      rowCoordsV: [...SBD_ROWS_V],
     },
     examCodeRegion: {
       u0: EXAM_CODE_COLS_U[0],
@@ -112,6 +114,8 @@ export const CV1239_BUILT_IN_TEMPLATE: SheetTemplate = {
       rows: 10,
       radiusU: EXAM_CODE_RADIUS_U,
       radiusV: EXAM_CODE_RADIUS_V,
+      colCoordsU: [...EXAM_CODE_COLS_U],
+      rowCoordsV: [...EXAM_CODE_ROWS_V],
     },
     part1Blocks: PART1_BLOCK_COLS_U.map((cols, idx) => ({
       u0: cols[0],
@@ -123,6 +127,8 @@ export const CV1239_BUILT_IN_TEMPLATE: SheetTemplate = {
       optionsCount: 4,
       radiusU: PART1_RADIUS_U,
       radiusV: PART1_RADIUS_V,
+      colCoordsU: [...cols],
+      rowCoordsV: [...PART1_ROWS_V],
     })),
     part2Blocks: [
       {
@@ -135,6 +141,8 @@ export const CV1239_BUILT_IN_TEMPLATE: SheetTemplate = {
         subItems: 4,
         radiusU: PART2_RADIUS_U,
         radiusV: PART2_RADIUS_V,
+        colCoordsU: PART2_QUESTION_COLS_U.flat(),
+        rowCoordsV: [...PART2_ROWS_V],
       },
     ],
     part3Blocks: [
@@ -148,6 +156,8 @@ export const CV1239_BUILT_IN_TEMPLATE: SheetTemplate = {
         columnsPerQuestion: 4,
         radiusU: PART3_RADIUS_U,
         radiusV: PART3_RADIUS_V,
+        colCoordsU: PART3_QUESTION_COLS_U.flat(),
+        rowCoordsV: [...PART3_ROWS_V],
       },
     ],
     nameStripRegion: { u0: 0.05, u1: 0.62, v0: 0.14, v1: 0.23 },
@@ -360,6 +370,7 @@ export function synthesizeTemplateBubbles(geometry: TemplateGeometry): Synthesiz
 interface CustomBubbleMetrics {
   fillScore: number;
   ringContrast: number;
+  innerMean: number;
 }
 
 function sampleCustomBubble(
@@ -419,7 +430,7 @@ function sampleCustomBubble(
   const outerMean = outerCount > 0 ? outerSum / outerCount : 255;
   const fillScore = Math.max(0, Math.min(1, (outerMean - innerMean) / Math.max(45, outerMean)));
   const ringContrast = Math.max(0, Math.min(1, (outerMean - borderMean) / Math.max(45, outerMean)));
-  return { fillScore, ringContrast };
+  return { fillScore, ringContrast, innerMean };
 }
 
 const RING_RAY_COUNT = 16;
@@ -2660,6 +2671,69 @@ function pickFromScores(
   };
 }
 
+function computeDigitColumnScores(
+  rawMetrics: CustomBubbleMetrics[]
+): number[] {
+  const rawScores = rawMetrics.map((m) => m.fillScore);
+  const sorted = [...rawScores].sort((a, b) => a - b);
+  const baseline = sorted[Math.floor(sorted.length * 0.4)] ?? 0;
+
+  // Compute illumination-aware interior paper white across the 10-row column so
+  // densely boxed digit grids (where black grid lines darken outerMean) still read faint marks accurately.
+  const n = rawMetrics.length;
+  const half = Math.max(1, Math.floor(n / 2));
+  const topMeans = rawMetrics
+    .slice(0, half)
+    .map((m) => m.innerMean)
+    .sort((a, b) => a - b);
+  const botMeans = rawMetrics
+    .slice(n - half)
+    .map((m) => m.innerMean)
+    .sort((a, b) => a - b);
+  // 60th percentile inside each half avoids the single filled bubble dragging down paper white
+  const topWhite = topMeans[Math.min(topMeans.length - 1, Math.floor(topMeans.length * 0.6))] ?? 255;
+  const botWhite = botMeans[Math.min(botMeans.length - 1, Math.floor(botMeans.length * 0.6))] ?? 255;
+
+  return rawMetrics.map((m, idx) => {
+    const outerAdj = Math.max(0, m.fillScore - baseline * 0.85);
+    const t = n > 1 ? idx / (n - 1) : 0.5;
+    const expectedWhite = topWhite + (botWhite - topWhite) * t;
+    const colAdj = Math.max(0, Math.min(1, (expectedWhite - m.innerMean) / Math.max(45, expectedWhite)));
+    return Math.max(outerAdj, colAdj);
+  });
+}
+
+function pickDigitFromScores(
+  scores: number[],
+  effectiveSens: number,
+  baseSensitivity: number
+): { index: number | null; multi: boolean; confidence: number } {
+  const digitSens = Math.min(effectiveSens, baseSensitivity);
+  const direct = pickFromScores(scores, digitSens);
+  if (direct.index !== null || scores.length < 10) {
+    return direct;
+  }
+  // Faint-mark recovery for 10-row digit columns (SBD / Mã đề) when 1 penciled bubble clearly
+  // stands out above 9 empty bubbles in the same column.
+  const ranked = scores.map((s, idx) => ({ s, idx })).sort((a, b) => b.s - a.s);
+  const best = ranked[0];
+  const second = ranked[1] ?? { s: 0, idx: -1 };
+  const faintFloor = Math.max(0.085, Math.min(0.095, baseSensitivity * 0.4));
+  if (
+    best.s >= faintFloor &&
+    second.s <= 0.055 &&
+    best.s - second.s >= 0.055 &&
+    best.s >= second.s * 2.4
+  ) {
+    return {
+      index: best.idx,
+      multi: false,
+      confidence: Math.min(0.85, Math.max(0.45, (best.s - second.s) / Math.max(0.14, best.s))),
+    };
+  }
+  return direct;
+}
+
 /**
  * Scans an already-warped grayscale buffer against ANY custom SheetTemplate geometry.
  */
@@ -2682,12 +2756,13 @@ export function scanWarpedCustomTemplate(
   let ringSignalSum = 0;
   let ringSignalCount = 0;
 
-  const sample = (u: number, v: number, ru: number, rv: number) => {
+  const sampleMetric = (u: number, v: number, ru: number, rv: number) => {
     const res = sampleCustomBubble(gray, width, height, offsetX, offsetY, innerW, innerH, u, v, ru, rv);
     ringSignalSum += Math.max(res.ringContrast, res.fillScore);
     ringSignalCount++;
-    return res.fillScore;
+    return res;
   };
+  const sample = (u: number, v: number, ru: number, rv: number) => sampleMetric(u, v, ru, rv).fillScore;
 
   // Pass 1: Sample all regions so optional auto-threshold calibration inspects the full sheet distribution
   const sbdGroups: number[][] = [];
@@ -2696,10 +2771,8 @@ export function scanWarpedCustomTemplate(
     const cols = getGridColsU(r.u0, r.u1, r.columns, r.colCoordsU);
     const rows = getGridRowsV(r.v0, r.v1, r.rows, r.rowCoordsV);
     for (let c = 0; c < cols.length; c++) {
-      const rawScores = rows.map((rv) => sample(cols[c], rv, r.radiusU, r.radiusV));
-      const sorted = [...rawScores].sort((a, b) => a - b);
-      const baseline = sorted[Math.floor(sorted.length * 0.4)] ?? 0;
-      sbdGroups.push(rawScores.map((s) => Math.max(0, s - baseline * 0.85)));
+      const rawMetrics = rows.map((rv) => sampleMetric(cols[c], rv, r.radiusU, r.radiusV));
+      sbdGroups.push(computeDigitColumnScores(rawMetrics));
     }
   }
 
@@ -2709,10 +2782,8 @@ export function scanWarpedCustomTemplate(
     const cols = getGridColsU(r.u0, r.u1, r.columns, r.colCoordsU);
     const rows = getGridRowsV(r.v0, r.v1, r.rows, r.rowCoordsV);
     for (let c = 0; c < cols.length; c++) {
-      const rawScores = rows.map((rv) => sample(cols[c], rv, r.radiusU, r.radiusV));
-      const sorted = [...rawScores].sort((a, b) => a - b);
-      const baseline = sorted[Math.floor(sorted.length * 0.4)] ?? 0;
-      examCodeGroups.push(rawScores.map((s) => Math.max(0, s - baseline * 0.85)));
+      const rawMetrics = rows.map((rv) => sampleMetric(cols[c], rv, r.radiusU, r.radiusV));
+      examCodeGroups.push(computeDigitColumnScores(rawMetrics));
     }
   }
 
@@ -2785,7 +2856,7 @@ export function scanWarpedCustomTemplate(
   // 1. SBD
   const sbdDigits: (string | null)[] = [];
   for (const adjusted of sbdGroups) {
-    const picked = pickFromScores(adjusted, effectiveSens);
+    const picked = pickDigitFromScores(adjusted, effectiveSens, sensitivity);
     confidences.push(picked.confidence);
     if (picked.multi || picked.index === null) {
       sbdDigits.push(null);
@@ -2801,7 +2872,7 @@ export function scanWarpedCustomTemplate(
   // 2. Exam Code
   const examCodeDigits: (string | null)[] = [];
   for (const adjusted of examCodeGroups) {
-    const picked = pickFromScores(adjusted, effectiveSens);
+    const picked = pickDigitFromScores(adjusted, effectiveSens, sensitivity);
     confidences.push(picked.confidence);
     if (picked.multi || picked.index === null) {
       examCodeDigits.push(null);
@@ -2965,6 +3036,28 @@ function measureTemplateGridFitOnWarpedGray(
     }
   }
 
+  for (const blk of geom.part2Blocks ?? []) {
+    const cols = getGridColsU(blk.u0, blk.u1, blk.questionCount * 2, blk.colCoordsU);
+    const subCount = Math.min(4, Math.max(1, blk.subItems));
+    const rows = getGridRowsV(blk.v0, blk.v1, subCount, blk.rowCoordsV);
+    for (const ri of pickIdx(rows.length, 2)) {
+      for (const ci of pickIdx(cols.length, 4)) {
+        points.push({ u: cols[ci], v: rows[ri], ru: blk.radiusU, rv: blk.radiusV });
+      }
+    }
+  }
+
+  for (const blk of geom.part3Blocks ?? []) {
+    const cols = getGridColsU(blk.u0, blk.u1, blk.questionCount * blk.columnsPerQuestion, blk.colCoordsU);
+    const rows = getGridRowsV(blk.v0, blk.v1, 12, blk.rowCoordsV);
+    const validRowIndices = [2, 6, 11].filter((ri) => ri < rows.length);
+    for (const ri of validRowIndices) {
+      for (const ci of pickIdx(cols.length, 2)) {
+        points.push({ u: cols[ci], v: rows[ri], ru: blk.radiusU, rv: blk.radiusV });
+      }
+    }
+  }
+
   if (points.length === 0) return 0;
 
   let hits = 0;
@@ -3061,18 +3154,33 @@ export function warpAndScanWithTemplateAutoDetect(
 
     if (tpl.id === BUILT_IN_CV1239_TEMPLATE_ID) {
       const res = warpAndScanSheetRgba(rgba, srcW, srcH, useQuad, config, sensitivity, autoCalibrate);
+      const cvGray = rgbaToGrayscale(res.warped.data, res.warped.width, res.warped.height);
+      const gridHitRate = measureTemplateGridFitOnWarpedGray(
+        cvGray,
+        res.warped.width,
+        res.warped.height,
+        res.warped.offsetX,
+        res.warped.offsetY,
+        res.warped.innerW,
+        res.warped.innerH,
+        tpl,
+        sensitivity
+      );
       const answeredP1 = Object.values(res.detected.part1).filter((v) => v && v !== 'MULTI').length;
-      const cleanSbd = !res.detected.sbd.includes('?') ? 0.12 : 0;
-      const cleanCode = !res.detected.examCode.includes('?') ? 0.12 : 0;
+      const cleanSbd = !res.detected.sbd.includes('?') ? 0.1 : 0;
+      const cleanCode = !res.detected.examCode.includes('?') ? 0.1 : 0;
       const markerBonus =
-        verifiedCv1239InnerMarkers >= 2 ? Math.min(0.4, verifiedCv1239InnerMarkers * 0.07) : -0.18;
+        verifiedCv1239InnerMarkers >= 2
+          ? Math.min(0.24, verifiedCv1239InnerMarkers * 0.04) * gridHitRate
+          : -0.18;
       const answerRatio = config.part1Count > 0 ? answeredP1 / Math.max(1, Math.min(config.part1Count, 40)) : 0.4;
       const matchScore = Math.max(
         0,
         Math.min(
           1,
-          res.detected.averageConfidence * 0.4 +
-            answerRatio * 0.22 +
+          gridHitRate * 0.48 +
+            res.detected.averageConfidence * 0.22 +
+            answerRatio * 0.18 +
             cleanSbd +
             cleanCode +
             markerBonus -
@@ -3090,7 +3198,7 @@ export function warpAndScanWithTemplateAutoDetect(
         matchScore,
         effectiveQuad: useQuad,
         wasFlipped180: flipped180,
-        gridHitRate: verifiedCv1239InnerMarkers >= 2 ? 0.88 : 0.45,
+        gridHitRate,
       };
     }
 
@@ -3134,13 +3242,17 @@ export function warpAndScanWithTemplateAutoDetect(
     const cleanCode = detected.examCode && !detected.examCode.includes('?') ? 0.1 : 0;
     const configTieBreak = config.part1Count > 0 && totalTplP1 === config.part1Count ? 0.03 : 0;
     const fourCornerBonus =
-      verifiedCv1239InnerMarkers === 0 && gridHitRate >= 0.5 ? 0.12 : 0;
+      verifiedCv1239InnerMarkers === 0 && gridHitRate >= 0.5
+        ? 0.12
+        : verifiedCv1239InnerMarkers >= 2 && Boolean(tpl.geometry.phachRegion)
+          ? Math.min(0.24, verifiedCv1239InnerMarkers * 0.04) * gridHitRate
+          : 0;
     const matchScore = Math.max(
       0,
       Math.min(
         1,
-        gridHitRate * 0.42 +
-          alignmentSignal * 0.25 +
+        gridHitRate * 0.48 +
+          alignmentSignal * 0.2 +
           detected.averageConfidence * 0.18 +
           answerRatio * 0.16 +
           cleanSbd +
@@ -3172,11 +3284,29 @@ export function warpAndScanWithTemplateAutoDetect(
     if (templates.length === 1) {
       return runSingleTemplate(templates[0], useQuad, flipped180);
     }
-    // Fast short-circuit when >=4 CV 1239 intermediate fiducial markers are verified
+    // Fast short-circuit when >=4 intermediate edge markers are verified:
+    // compare CV 1239 against any multi-section GDPT 2025 sibling (e.g. Rọc phách)
     if (verifiedCv1239InnerMarkers >= 4) {
-      const cvTpl = templates.find((t) => t.id === BUILT_IN_CV1239_TEMPLATE_ID);
-      if (cvTpl) {
-        return runSingleTemplate(cvTpl, useQuad, flipped180);
+      const multiMarkerTemplates = templates.filter(
+        (t) =>
+          t.id === BUILT_IN_CV1239_TEMPLATE_ID ||
+          t.fiducialStyle === 'cv1239_ten_squares' ||
+          Boolean(t.geometry.phachRegion) ||
+          ((t.geometry.part2Blocks?.length ?? 0) > 0 &&
+            Math.abs(t.aspectRatio - SHEET_ASPECT_RATIO) <= 0.18)
+      );
+      if (multiMarkerTemplates.length === 1) {
+        return runSingleTemplate(multiMarkerTemplates[0], useQuad, flipped180);
+      }
+      if (multiMarkerTemplates.length > 1) {
+        let bestMulti: (WarpAndScanTemplateResult & { gridHitRate: number }) | null = null;
+        for (const tpl of multiMarkerTemplates) {
+          const candidate = runSingleTemplate(tpl, useQuad, flipped180);
+          if (!bestMulti || candidate.matchScore > bestMulti.matchScore) {
+            bestMulti = candidate;
+          }
+        }
+        return bestMulti!;
       }
     }
     // Filter candidates by physical orientation / aspect ratio so landscape sheets skip portrait templates and vice-versa

@@ -406,7 +406,7 @@ export function buildBatchCsv(exam: Exam, items: BatchItem[]): string {
   const rows = items.map((item, idx) => [
     idx + 1,
     neutralize(item.fileName),
-    `="${item.sbd.replace(/[^0-9?]/g, '')}"`,
+    `="${item.sbd.replace(/[^a-zA-Z0-9?\-_/.]/g, '')}"`,
     neutralize(item.studentName || ''),
     `="${item.examCode.replace(/[^0-9?]/g, '')}"`,
     item.breakdown ? item.breakdown.part1Score.toFixed(2) : '',

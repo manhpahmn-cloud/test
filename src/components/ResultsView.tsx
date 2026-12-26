@@ -31,6 +31,7 @@ import type {
   Part2SubKey,
   SavedClassRoster,
 } from '../types/exam';
+import { BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID } from '../omr/standardTemplates';
 import {
   buildGradesCsv,
   computeExamStats,
@@ -1010,6 +1011,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                   const audit = reviewSummary.recordsByPaperId[paper.id];
                   const missingKey = audit?.issues.some((i) => i.code === 'missing_key');
                   const isDuplicate = (audit?.duplicateGroupSize ?? 0) >= 2;
+                  const isPhachPaper =
+                    paper.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+                    Boolean(paper.detected?.soPhach);
                   return (
                     <div
                       key={paper.id}
@@ -1023,7 +1027,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 text-sm font-bold text-ink">
-                            <span className="font-mono tabular-nums">{paper.sbd}</span>
+                            {isPhachPaper && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-brand-soft text-brand-text text-[10px] font-semibold">
+                                Phách
+                              </span>
+                            )}
+                            <span className="font-mono tabular-nums">{paper.sbd || '—'}</span>
                             {paper.studentName && (
                               <>
                                 <span aria-hidden="true" className="text-border-strong">·</span>
@@ -1681,13 +1690,27 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="quick-edit-sbd" className="block text-xs font-medium text-ink-secondary">
-                    Số báo danh (SBD)
+                    {selectedPaper.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+                    Boolean(selectedPaper.detected?.soPhach)
+                      ? 'Số phách'
+                      : 'Số báo danh (SBD)'}
                   </label>
                   <input
                     id="quick-edit-sbd"
                     data-testid="quick-edit-sbd-input"
                     type="text"
-                    inputMode="numeric"
+                    inputMode={
+                      selectedPaper.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+                      Boolean(selectedPaper.detected?.soPhach)
+                        ? 'text'
+                        : 'numeric'
+                    }
+                    placeholder={
+                      selectedPaper.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+                      Boolean(selectedPaper.detected?.soPhach)
+                        ? 'VD: X07'
+                        : undefined
+                    }
                     value={draftSbd}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -1713,7 +1736,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
                 <div>
                   <label htmlFor="detail-student-name" className="block text-xs font-medium text-ink-secondary">
-                    Họ và tên học sinh
+                    {selectedPaper.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+                    Boolean(selectedPaper.detected?.soPhach)
+                      ? 'Số thứ tự (STT) / Ghi chú'
+                      : 'Họ và tên học sinh'}
                   </label>
                   <input
                     id="detail-student-name"
@@ -1724,7 +1750,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                       setDraftName(e.target.value);
                       setSaveFeedback('');
                     }}
-                    placeholder="Nhập họ tên..."
+                    placeholder={
+                      selectedPaper.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+                      Boolean(selectedPaper.detected?.soPhach)
+                        ? 'VD: STT 01'
+                        : 'Nhập họ tên...'
+                    }
                     className="focus-ring mt-1 w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
                   />
                 </div>

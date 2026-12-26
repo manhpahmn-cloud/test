@@ -521,6 +521,31 @@ export function drawGradingOverlay(
       });
     }
 
+    if (geom.phachRegion) {
+      const pr = geom.phachRegion;
+      const rx = px(pr.u0);
+      const ry = py(pr.v0);
+      const rw = px(pr.u1) - rx;
+      const rh = py(pr.v1) - ry;
+      ctx.save();
+      ctx.strokeStyle = '#155326';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
+      const badgeText =
+        detected.soPhach || detected.soThuTu
+          ? `AI: ${detected.soPhach ? `Phách ${detected.soPhach}` : ''}${detected.soPhach && detected.soThuTu ? ' · ' : ''}${detected.soThuTu ? `STT ${detected.soThuTu}` : ''}`
+          : 'AI đọc Số phách & STT';
+      ctx.font = 'bold 13px sans-serif';
+      const tw = ctx.measureText(badgeText).width + 14;
+      ctx.fillStyle = 'rgba(21, 83, 38, 0.9)';
+      ctx.fillRect(rx, Math.max(4, ry - 22), tw, 20);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(badgeText, rx + 7, Math.max(18, ry - 8));
+      ctx.restore();
+    }
+
     const p1Opts: Part1Choice[] = ['A', 'B', 'C', 'D'];
     for (const item of breakdown.part1Items) {
       const blk = geom.part1Blocks.find(

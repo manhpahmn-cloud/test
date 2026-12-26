@@ -9,6 +9,7 @@ import type {
   SavedClassRoster,
   StudentNameSource,
 } from '../types/exam';
+import { BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID } from '../omr/standardTemplates';
 import { computeExamStats, gradeSheet, splitPart3ToColumns } from '../omr/scoring';
 
 /**
@@ -263,16 +264,22 @@ export function auditExamPapers(exam: Exam): ExamReviewSummary {
       countsByType.missing_key += 1;
     }
 
-    const rawDigits = normalizeSbd(paper.sbd ?? '');
-    const isInvalidSbd = !paper.sbd || paper.sbd.includes('?') || rawDigits.length < 2;
+    const isPhachPaper =
+      paper.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+      Boolean(paper.detected?.soPhach);
+    const trimmedSbd = (paper.sbd ?? '').trim();
+    const rawDigits = normalizeSbd(trimmedSbd);
+    const isInvalidSbd = isPhachPaper
+      ? !trimmedSbd || trimmedSbd.includes('?')
+      : !trimmedSbd || trimmedSbd.includes('?') || rawDigits.length < 2;
     if (isInvalidSbd) {
       issues.push({
         code: 'invalid_sbd',
-        label: 'SBD chưa rõ',
+        label: isPhachPaper ? 'Chưa có Số phách' : 'SBD chưa rõ',
         severity: 'warning',
       });
       countsByType.invalid_sbd += 1;
-    } else if (hasRoster && (!canonicalSbd || !rosterKeys.has(canonicalSbd))) {
+    } else if (!isPhachPaper && hasRoster && (!canonicalSbd || !rosterKeys.has(canonicalSbd))) {
       issues.push({
         code: 'unlisted_sbd',
         label: 'Ngoài danh sách lớp',

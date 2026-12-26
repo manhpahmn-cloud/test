@@ -2958,7 +2958,7 @@ test('Saved Class Rosters merge, multi-class comparison, cross-exam comparison, 
   }
 });
 
-test('All 7 built-in Vietnamese templates (CV 1239 + 40/50/60/100/120/Horizontal) auto-detect and grade 100%', async () => {
+test('All 8 built-in Vietnamese templates (CV 1239 + 40/50/60/100/120/Horizontal/Rọc Phách) auto-detect and grade 100%', async () => {
   const {
     ALL_BUILT_IN_TEMPLATES,
     STANDARD_BUILT_IN_TEMPLATES,
@@ -2966,14 +2966,17 @@ test('All 7 built-in Vietnamese templates (CV 1239 + 40/50/60/100/120/Horizontal
     warpAndScanWithTemplateAutoDetect,
   } = await import('./customTemplates');
 
-  assert.equal(ALL_BUILT_IN_TEMPLATES.length, 7);
-  assert.equal(STANDARD_BUILT_IN_TEMPLATES.length, 6);
+  assert.equal(ALL_BUILT_IN_TEMPLATES.length, 8);
+  assert.equal(STANDARD_BUILT_IN_TEMPLATES.length, 7);
 
   const letters: Part1Choice[] = ['A', 'B', 'C', 'D'];
   for (const tpl of STANDARD_BUILT_IN_TEMPLATES) {
     const totalQ = tpl.geometry.part1Blocks.reduce((sum, b) => sum + b.questionCount, 0);
-    const targetSbd = '240589';
-    const targetCode = '307';
+    const hasSbd = Boolean(tpl.geometry.sbdRegion);
+    const codeCols = tpl.geometry.examCodeRegion?.columns ?? 3;
+    const targetSbd = hasSbd ? '240589' : '';
+    const targetCode = codeCols === 4 ? '1201' : '307';
+    const expectedCode = codeCols === 4 ? '1201' : `0${targetCode}`;
     const targetP1: Record<number, Part1Choice> = {};
     for (let q = 1; q <= totalQ; q++) {
       targetP1[q] = letters[(q * 5 + totalQ) % 4];
@@ -2981,7 +2984,7 @@ test('All 7 built-in Vietnamese templates (CV 1239 + 40/50/60/100/120/Horizontal
 
     const rendered = renderCustomTemplateSampleRgba(tpl, {
       width: tpl.aspectRatio < 1 ? 1200 : 1000,
-      sbd: targetSbd,
+      sbd: targetSbd || undefined,
       examCode: targetCode,
       part1Answers: targetP1,
     });
@@ -3019,7 +3022,7 @@ test('All 7 built-in Vietnamese templates (CV 1239 + 40/50/60/100/120/Horizontal
 
     assert.equal(res.templateUsed.id, tpl.id, `${tpl.id}: auto-detect picked wrong template ${res.templateUsed.id}`);
     assert.equal(res.detected.sbd, targetSbd, `${tpl.id}: SBD mismatch`);
-    assert.equal(res.detected.examCode, `0${targetCode}`, `${tpl.id}: examCode mismatch`);
+    assert.equal(res.detected.examCode, expectedCode, `${tpl.id}: examCode mismatch`);
     for (let q = 1; q <= totalQ; q++) {
       assert.equal(res.detected.part1[q], targetP1[q], `${tpl.id}: Q${q} mismatch`);
     }
@@ -3502,6 +3505,241 @@ test('Real PDFs in phieu_test/ (Form40, Form50, Form60, Form100, Form120, FormHo
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Built-in Rọc Phách GDPT 2025 template: real photo 100% OMR accuracy, audit safety, and CSV phách preservation', async () => {
+  const fs = await import('node:fs');
+  const {
+    ALL_BUILT_IN_TEMPLATES,
+    buildDetectFiducialOptions,
+    warpAndScanWithTemplateAutoDetect,
+  } = await import('./customTemplates');
+  const { BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID } = await import('./standardTemplates');
+  const { auditExamPapers } = await import('../utils/rosterUtils');
+  const { buildBatchCsv } = await import('./batch');
+
+  const phachTpl = ALL_BUILT_IN_TEMPLATES.find((t) => t.id === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID);
+  assert.ok(phachTpl, 'builtin_roc_phach_2025 must exist in ALL_BUILT_IN_TEMPLATES');
+  assert.equal(phachTpl.geometry.sbdRegion, undefined, 'Rọc phách template has no SBD region');
+  assert.ok(phachTpl.geometry.phachRegion, 'Rọc phách template defines phachRegion for AI OCR');
+
+  // 1. Audit safety & CSV preservation for alphanumeric Số phách (e.g. "X07")
+  const phachConfig: ExamConfig = {
+    part1Count: 40,
+    part1PointsPerQ: 0.25,
+    part2Count: 8,
+    part2MaxPointsPerQ: 1,
+    part3Count: 6,
+    part3PointsPerQ: 0.5,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const dummyKey = createEmptyAnswerKey('1201', phachConfig);
+  const dummyExam: Exam = {
+    id: 'exam-phach-test',
+    name: 'Thi thử Toán Rọc Phách',
+    subject: 'Toán',
+    date: '2025-05-01',
+    presetId: 'toan_2025',
+    config: phachConfig,
+    answerKeys: [dummyKey],
+    roster: { '24010001': 'Nguyễn Văn A' },
+    papers: [
+      {
+        id: 'p-valid-phach',
+        examId: 'exam-phach-test',
+        sbd: 'X07',
+        studentName: 'STT 01',
+        studentNameSource: 'ai',
+        examCode: '1201',
+        scannedAt: new Date().toISOString(),
+        detected: {
+          sbd: 'X07',
+          sbdDigits: [],
+          examCode: '1201',
+          examCodeDigits: ['1', '2', '0', '1'],
+          soPhach: 'X07',
+          soThuTu: '01',
+          part1: {},
+          part2: {},
+          part3: {},
+          part3Columns: {},
+          warnings: [],
+          averageConfidence: 0.95,
+          templateIdUsed: BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID,
+        },
+        part4Score: 0,
+        breakdown: gradeSheet(
+          {
+            sbd: 'X07',
+            sbdDigits: [],
+            examCode: '1201',
+            examCodeDigits: ['1', '2', '0', '1'],
+            part1: {},
+            part2: {},
+            part3: {},
+            part3Columns: {},
+            warnings: [],
+            averageConfidence: 0.95,
+          },
+          dummyKey,
+          phachConfig,
+          0
+        ),
+        templateIdUsed: BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID,
+      },
+      {
+        id: 'p-empty-phach',
+        examId: 'exam-phach-test',
+        sbd: '',
+        examCode: '1201',
+        scannedAt: new Date().toISOString(),
+        detected: {
+          sbd: '',
+          sbdDigits: [],
+          examCode: '1201',
+          examCodeDigits: ['1', '2', '0', '1'],
+          part1: {},
+          part2: {},
+          part3: {},
+          part3Columns: {},
+          warnings: [],
+          averageConfidence: 0.95,
+          templateIdUsed: BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID,
+        },
+        part4Score: 0,
+        breakdown: gradeSheet(
+          {
+            sbd: '',
+            sbdDigits: [],
+            examCode: '1201',
+            examCodeDigits: ['1', '2', '0', '1'],
+            part1: {},
+            part2: {},
+            part3: {},
+            part3Columns: {},
+            warnings: [],
+            averageConfidence: 0.95,
+          },
+          dummyKey,
+          phachConfig,
+          0
+        ),
+        templateIdUsed: BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID,
+      },
+    ],
+  };
+
+  const audit = auditExamPapers(dummyExam);
+  assert.equal(
+    audit.recordsByPaperId['p-valid-phach'].issues.length,
+    0,
+    'Valid alphanumeric Số phách X07 must not trigger invalid_sbd or unlisted_sbd'
+  );
+  assert.equal(
+    audit.recordsByPaperId['p-empty-phach'].issues[0]?.label,
+    'Chưa có Số phách',
+    'Missing Số phách should display friendly rọc phách warning label'
+  );
+
+  const csv = buildBatchCsv(dummyExam, [
+    {
+      id: 'b1',
+      order: 1,
+      fileName: 'phach_X07.jpg',
+      sbd: 'X07',
+      studentName: 'STT 01',
+      examCode: '1201',
+      status: 'ok',
+      detected: dummyExam.papers[0].detected,
+      breakdown: dummyExam.papers[0].breakdown,
+      cornerInfo: null,
+      scannedAt: dummyExam.papers[0].scannedAt,
+    },
+  ]);
+  assert.ok(csv.includes('=""X07""'), 'Batch CSV export must preserve alphanumeric Số phách');
+
+  // 2. Real photographed rọc phách sheet end-to-end verification (when sample image is present)
+  const realPhotoPath =
+    '/Users/manh/.gemini/antigravity/brain/02d65945-c00f-4d49-96f0-2c229549e5b5/.user_uploaded/media_1798280406788_ff89cf01.jpg';
+  if (fs.existsSync(realPhotoPath)) {
+    const { loadImage, createCanvas } = await import('@napi-rs/canvas');
+    const img = await loadImage(realPhotoPath);
+    const canvas = createCanvas(img.width, img.height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const idata = ctx.getImageData(0, 0, img.width, img.height);
+
+    const expectedP1: Record<number, Part1Choice> = {
+      1: 'D',
+      2: 'C',
+      3: 'D',
+      4: 'D',
+      5: 'C',
+      6: 'C',
+      7: 'D',
+      8: 'C',
+      9: 'A',
+      10: 'A',
+      11: 'D',
+      12: 'B',
+    };
+    const expectedP2: Record<number, Record<'a' | 'b' | 'c' | 'd', Part2Choice>> = {
+      1: { a: 'S', b: 'D', c: 'D', d: 'S' },
+      2: { a: 'D', b: 'S', c: 'D', d: 'D' },
+      3: { a: 'D', b: 'S', c: 'S', d: 'D' },
+      4: { a: 'D', b: 'D', c: 'S', d: 'S' },
+    };
+    const expectedP3: Record<number, string> = {
+      1: '2',
+      2: '17',
+      3: '',
+      4: '3',
+      5: '',
+      6: '',
+    };
+
+    for (const pref of ['auto', BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID]) {
+      const det = detectFiducialCorners(
+        idata.data,
+        img.width,
+        img.height,
+        buildDetectFiducialOptions(pref, ALL_BUILT_IN_TEMPLATES)
+      );
+      assert.equal(det.autoDetected, true, `Real rọc phách photo (${pref}): corner detection failed`);
+      for (const autoCal of [false, true]) {
+        const res = warpAndScanWithTemplateAutoDetect(
+          idata.data,
+          img.width,
+          img.height,
+          det.quad,
+          phachConfig,
+          0.24,
+          ALL_BUILT_IN_TEMPLATES,
+          pref,
+          det.verifiedInnerMarkers,
+          autoCal
+        );
+        assert.equal(res.templateUsed.id, BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID);
+        assert.equal(res.detected.sbd, '');
+        assert.equal(res.detected.examCode, '1201');
+        assert.equal(res.detected.warnings.length, 0);
+        for (let q = 1; q <= 40; q++) {
+          assert.equal(res.detected.part1[q] ?? null, expectedP1[q] ?? null, `P1 Q${q} mismatch`);
+        }
+        for (let q = 1; q <= 8; q++) {
+          const row = res.detected.part2[q];
+          const exp = expectedP2[q];
+          for (const sk of ['a', 'b', 'c', 'd'] as const) {
+            assert.equal(row?.[sk] ?? null, exp?.[sk] ?? null, `P2 Q${q}${sk} mismatch`);
+          }
+        }
+        for (let q = 1; q <= 6; q++) {
+          assert.equal(res.detected.part3[q] ?? '', expectedP3[q], `P3 Q${q} mismatch`);
+        }
+      }
+    }
   }
 });
 

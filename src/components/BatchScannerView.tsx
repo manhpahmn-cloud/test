@@ -69,7 +69,12 @@ import {
   saveBatchSourceBlob,
 } from '../utils/batchDraftVault';
 import { releaseCanvas } from '../utils/mediaVault';
-import { type OcrNameRequestItem, recognizeStudentNamesBatch } from '../utils/nameOcrClient';
+import {
+  type OcrNameRequestItem,
+  recognizePhachInfoBatch,
+  recognizeStudentNamesBatch,
+} from '../utils/nameOcrClient';
+import { BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID } from '../omr/standardTemplates';
 import { expandUploadedBatchFiles } from '../utils/pdfRasterizer';
 import { playScanSuccessTone } from '../utils/feedback';
 import { CornerAlignCanvas } from './CornerAlignCanvas';
@@ -625,6 +630,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
       });
 
       const ocrQueue: OcrNameRequestItem[] = [];
+      const phachOcrQueue: OcrNameRequestItem[] = [];
       const pendingFlushBuffer: BatchRecord[] = [];
       let lastFlushAt = Date.now();
       let completedCount = 0;
@@ -731,14 +737,26 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
             const thumbnailDataUrl = createCompactThumbnail(tempOverlay, 380);
             releaseCanvas(tempOverlay);
 
-            // Priority 1: Exact roster match by SBD
-            const rosterName = lookupRosterName(exam.roster, cleanSbd);
+            // Priority 1: Exact roster match by SBD (skipped on cut-off rọc phách sheets)
+            const isPhachSheet = Boolean(templateUsed.geometry.phachRegion);
+            const rosterName = isPhachSheet ? null : lookupRosterName(exam.roster, cleanSbd);
             const studentName = rosterName ?? '';
             const studentNameSource: StudentNameSource = rosterName ? 'roster' : 'none';
 
-            // Crop student name strip for AI OCR fallback / single-item re-run
-            const nameStrip = cropStudentNameStrip(warped, templateUsed.geometry.nameStripRegion);
-            if (!rosterName && aiOcrEnabled) {
+            // Crop header box for AI OCR (Số phách & STT on rọc phách sheets; Họ tên on normal sheets)
+            const nameStrip = cropStudentNameStrip(
+              warped,
+              isPhachSheet
+                ? templateUsed.geometry.phachRegion
+                : templateUsed.geometry.nameStripRegion
+            );
+            if (isPhachSheet && aiOcrEnabled) {
+              phachOcrQueue.push({
+                id: recordId,
+                mimeType: nameStrip.mimeType,
+                data: nameStrip.data,
+              });
+            } else if (!rosterName && aiOcrEnabled) {
               ocrQueue.push({
                 id: recordId,
                 mimeType: nameStrip.mimeType,
@@ -806,7 +824,81 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
         await Promise.allSettled(jobs.map((j) => j.cleanup?.()));
       }
 
-      // Phase 2: Batch AI Handwriting OCR for papers without roster match
+      // Phase 2A: Batch AI Handwriting OCR for Số phách & Số thứ tự on cut-off (rọc phách) sheets
+      if (!controller.signal.aborted && aiOcrEnabled && phachOcrQueue.length > 0) {
+        let phachDone = 0;
+        setProcessing({
+          active: true,
+          phase: 'ocr',
+          done: 0,
+          total: phachOcrQueue.length,
+          label: `Đang đọc Số phách & STT bằng AI (${phachOcrQueue.length} phiếu)...`,
+        });
+
+        const { error } = await recognizePhachInfoBatch(phachOcrQueue, {
+          signal: controller.signal,
+          onChunkComplete: (chunkResults) => {
+            phachDone += chunkResults.length;
+            setProcessing({
+              active: true,
+              phase: 'ocr',
+              done: Math.min(phachDone, phachOcrQueue.length),
+              total: phachOcrQueue.length,
+              label: `Đang nhận diện Số phách & STT (${Math.min(phachDone, phachOcrQueue.length)}/${phachOcrQueue.length})...`,
+            });
+
+            const byId = new Map(chunkResults.map((r) => [r.id, r]));
+            setItems((prev) =>
+              prev.map((item) => {
+                const hit = byId.get(item.id);
+                if (!hit || (!hit.soPhach && !hit.soThuTu)) return item;
+                const nextSbd = hit.soPhach || item.sbd;
+                const nextName =
+                  item.studentNameSource === 'manual'
+                    ? item.studentName
+                    : hit.soThuTu
+                      ? `STT ${hit.soThuTu}`
+                      : item.studentName;
+                const nextSource: StudentNameSource =
+                  item.studentNameSource === 'manual'
+                    ? 'manual'
+                    : hit.soThuTu
+                      ? 'ai'
+                      : item.studentNameSource;
+                const nextDetected = item.detected
+                  ? {
+                      ...item.detected,
+                      sbd: nextSbd,
+                      soPhach: hit.soPhach || item.detected.soPhach,
+                      soThuTu: hit.soThuTu || item.detected.soThuTu,
+                    }
+                  : null;
+                const matchedKey = exam.answerKeys.find((k) => k.code === item.examCode) ?? null;
+                const nextStatus = classifyBatchItemStatus(
+                  nextDetected,
+                  matchedKey,
+                  item.cornerInfo,
+                  item.errorMessage
+                );
+                return {
+                  ...item,
+                  sbd: nextSbd,
+                  studentName: nextName,
+                  studentNameSource: nextSource,
+                  detected: nextDetected,
+                  status: nextStatus,
+                };
+              })
+            );
+          },
+        });
+
+        if (error) {
+          setOcrNotice(error);
+        }
+      }
+
+      // Phase 2B: Batch AI Handwriting OCR for papers without roster match
       if (!controller.signal.aborted && aiOcrEnabled && ocrQueue.length > 0) {
         let ocrDone = 0;
         setProcessing({
@@ -907,60 +999,147 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
     await processSheetJobs(jobs, false);
   };
 
-  const handleRetryMissingNamesOcr = async () => {
-    const missingQueue: OcrNameRequestItem[] = items
-      .filter((it) => !it.studentName.trim() && Boolean(it.nameStripBase64))
-      .map((it) => ({
-        id: it.id,
-        mimeType: 'image/jpeg' as const,
-        data: it.nameStripBase64!,
-      }));
+  const isRecordPhachSheet = useCallback(
+    (item: BatchRecord) => {
+      const tplId = item.detected?.templateIdUsed;
+      if (tplId === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID || item.detected?.soPhach) return true;
+      const tpl = templates.find((t) => t.id === tplId);
+      return Boolean(tpl?.geometry.phachRegion);
+    },
+    [templates]
+  );
 
-    if (missingQueue.length === 0) return;
+  const handleRetryMissingNamesOcr = async () => {
+    const missingPhachQueue: OcrNameRequestItem[] = [];
+    const missingNameQueue: OcrNameRequestItem[] = [];
+    for (const it of items) {
+      if (!it.nameStripBase64) continue;
+      if (isRecordPhachSheet(it)) {
+        if (!it.sbd.trim() || !it.studentName.trim()) {
+          missingPhachQueue.push({
+            id: it.id,
+            mimeType: 'image/jpeg',
+            data: it.nameStripBase64,
+          });
+        }
+      } else if (!it.studentName.trim()) {
+        missingNameQueue.push({
+          id: it.id,
+          mimeType: 'image/jpeg',
+          data: it.nameStripBase64,
+        });
+      }
+    }
+
+    const totalCount = missingPhachQueue.length + missingNameQueue.length;
+    if (totalCount === 0) return;
 
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
     setOcrNotice('');
-    setProcessing({
-      active: true,
-      phase: 'ocr',
-      done: 0,
-      total: missingQueue.length,
-      label: `Đang thử đọc lại Họ và tên (${missingQueue.length} phiếu)...`,
-    });
-
     let done = 0;
-    const { error } = await recognizeStudentNamesBatch(missingQueue, {
-      signal: controller.signal,
-      onChunkComplete: (chunkResults) => {
-        done += chunkResults.length;
-        setProcessing({
-          active: true,
-          phase: 'ocr',
-          done: Math.min(done, missingQueue.length),
-          total: missingQueue.length,
-          label: `Đang nhận diện Họ và tên (${Math.min(done, missingQueue.length)}/${missingQueue.length})...`,
-        });
-        const byId = new Map(chunkResults.map((r) => [r.id, r]));
-        setItems((prev) =>
-          prev.map((item) => {
-            const hit = byId.get(item.id);
-            if (!hit || !hit.studentName) return item;
-            if (item.studentNameSource === 'manual' || item.studentNameSource === 'roster') {
-              return item;
-            }
-            return { ...item, studentName: hit.studentName, studentNameSource: 'ai' };
-          })
-        );
-      },
-    });
+
+    if (missingPhachQueue.length > 0) {
+      setProcessing({
+        active: true,
+        phase: 'ocr',
+        done: 0,
+        total: totalCount,
+        label: `Đang thử đọc lại Số phách & STT (${missingPhachQueue.length} phiếu)...`,
+      });
+      const { error } = await recognizePhachInfoBatch(missingPhachQueue, {
+        signal: controller.signal,
+        onChunkComplete: (chunkResults) => {
+          done += chunkResults.length;
+          setProcessing({
+            active: true,
+            phase: 'ocr',
+            done: Math.min(done, totalCount),
+            total: totalCount,
+            label: `Đang nhận diện Số phách & STT (${Math.min(done, totalCount)}/${totalCount})...`,
+          });
+          const byId = new Map(chunkResults.map((r) => [r.id, r]));
+          setItems((prev) =>
+            prev.map((item) => {
+              const hit = byId.get(item.id);
+              if (!hit || (!hit.soPhach && !hit.soThuTu)) return item;
+              const nextSbd = hit.soPhach || item.sbd;
+              const nextName =
+                item.studentNameSource === 'manual'
+                  ? item.studentName
+                  : hit.soThuTu
+                    ? `STT ${hit.soThuTu}`
+                    : item.studentName;
+              const nextDetected = item.detected
+                ? {
+                    ...item.detected,
+                    sbd: nextSbd,
+                    soPhach: hit.soPhach || item.detected.soPhach,
+                    soThuTu: hit.soThuTu || item.detected.soThuTu,
+                  }
+                : null;
+              return {
+                ...item,
+                sbd: nextSbd,
+                studentName: nextName,
+                studentNameSource:
+                  item.studentNameSource === 'manual'
+                    ? 'manual'
+                    : hit.soThuTu
+                      ? 'ai'
+                      : item.studentNameSource,
+                detected: nextDetected,
+              };
+            })
+          );
+        },
+      });
+      if (error) {
+        setOcrNotice(error);
+      }
+    }
+
+    if (!controller.signal.aborted && missingNameQueue.length > 0) {
+      setProcessing({
+        active: true,
+        phase: 'ocr',
+        done,
+        total: totalCount,
+        label: `Đang thử đọc lại Họ và tên (${missingNameQueue.length} phiếu)...`,
+      });
+
+      const { error } = await recognizeStudentNamesBatch(missingNameQueue, {
+        signal: controller.signal,
+        onChunkComplete: (chunkResults) => {
+          done += chunkResults.length;
+          setProcessing({
+            active: true,
+            phase: 'ocr',
+            done: Math.min(done, totalCount),
+            total: totalCount,
+            label: `Đang nhận diện Họ và tên (${Math.min(done, totalCount)}/${totalCount})...`,
+          });
+          const byId = new Map(chunkResults.map((r) => [r.id, r]));
+          setItems((prev) =>
+            prev.map((item) => {
+              const hit = byId.get(item.id);
+              if (!hit || !hit.studentName) return item;
+              if (item.studentNameSource === 'manual' || item.studentNameSource === 'roster') {
+                return item;
+              }
+              return { ...item, studentName: hit.studentName, studentNameSource: 'ai' };
+            })
+          );
+        },
+      });
+      if (error) {
+        setOcrNotice(error);
+      }
+    }
 
     setProcessing({ active: false, phase: 'omr', done: 0, total: 0, label: '' });
-    if (error) {
-      setOcrNotice(error);
-    }
   };
 
   const handleRosterFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1004,13 +1183,18 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
 
   const updateItemSbd = (id: string, nextRaw: string) => {
     setHasSavedLatestBatch(false);
-    const clean = nextRaw.replace(/\D/g, '').slice(0, 8);
     setItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
+        const isPhach = isRecordPhachSheet(item);
+        const clean = isPhach
+          ? nextRaw.toUpperCase().replace(/[^A-Z0-9\-_/.]/g, '').slice(0, 24)
+          : nextRaw.replace(/\D/g, '').slice(0, 8);
         const matchedKey = exam.answerKeys.find((k) => k.code === item.examCode) ?? null;
-        const nextDetected = item.detected ? { ...item.detected, sbd: clean } : null;
-        const rosterHit = lookupRosterName(exam.roster, clean);
+        const nextDetected = item.detected
+          ? { ...item.detected, sbd: clean, ...(isPhach ? { soPhach: clean || undefined } : {}) }
+          : null;
+        const rosterHit = isPhach ? null : lookupRosterName(exam.roster, clean);
         const shouldUseRoster = Boolean(rosterHit && item.studentNameSource !== 'manual');
         const nextStatus = classifyBatchItemStatus(
           nextDetected,
@@ -1137,7 +1321,10 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
     drawGradingOverlay(tempOverlay, warped, detected, matchedKey, exam.config, breakdown, templateUsed);
     const thumbnailDataUrl = createCompactThumbnail(tempOverlay, 380);
     releaseCanvas(tempOverlay);
-    const strip = cropStudentNameStrip(warped, templateUsed.geometry.nameStripRegion);
+    const strip = cropStudentNameStrip(
+      warped,
+      templateUsed.geometry.phachRegion ?? templateUsed.geometry.nameStripRegion
+    );
     const manualCornerInfo: CornerDetectionResult = {
       quad: effectiveQuad,
       autoDetected: true,
@@ -1230,6 +1417,47 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
     setReRunningSingleOcr(true);
     setOcrNotice('');
     try {
+      if (isRecordPhachSheet(inspectedItem)) {
+        const { results, error } = await recognizePhachInfoBatch([
+          {
+            id: inspectedItem.id,
+            mimeType: 'image/jpeg',
+            data: inspectedItem.nameStripBase64,
+          },
+        ]);
+        if (error) {
+          setOcrNotice(error);
+        } else {
+          const hit = results[inspectedItem.id];
+          if (hit && (hit.soPhach || hit.soThuTu)) {
+            setItems((prev) =>
+              prev.map((it) => {
+                if (it.id !== inspectedItem.id) return it;
+                const nextSbd = hit.soPhach || it.sbd;
+                const nextName = hit.soThuTu ? `STT ${hit.soThuTu}` : it.studentName;
+                return {
+                  ...it,
+                  sbd: nextSbd,
+                  studentName: nextName,
+                  studentNameSource: hit.soThuTu ? 'ai' : it.studentNameSource,
+                  detected: it.detected
+                    ? {
+                        ...it.detected,
+                        sbd: nextSbd,
+                        soPhach: hit.soPhach || it.detected.soPhach,
+                        soThuTu: hit.soThuTu || it.detected.soThuTu,
+                      }
+                    : null,
+                };
+              })
+            );
+          } else {
+            setOcrNotice('AI chưa đọc rõ Số phách / STT viết tay trên phiếu này.');
+          }
+        }
+        return;
+      }
+
       const { results, error } = await recognizeStudentNamesBatch([
         {
           id: inspectedItem.id,
@@ -1899,9 +2127,10 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                           <td className="py-2.5 px-2">
                             <input
                               type="text"
-                              inputMode="numeric"
-                              maxLength={8}
-                              aria-label={`Số báo danh dòng ${item.order}`}
+                              inputMode={isRecordPhachSheet(item) ? 'text' : 'numeric'}
+                              maxLength={isRecordPhachSheet(item) ? 24 : 8}
+                              placeholder={isRecordPhachSheet(item) ? 'Số phách' : undefined}
+                              aria-label={`${isRecordPhachSheet(item) ? 'Số phách' : 'Số báo danh'} dòng ${item.order}`}
                               value={item.sbd}
                               onChange={(e) => updateItemSbd(item.id, e.target.value)}
                               className={`focus-ring w-28 min-h-[38px] px-2.5 py-1 text-sm font-mono tabular-nums font-semibold rounded-lg border focus:border-brand ${
@@ -2155,13 +2384,14 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                       <div className="grid grid-cols-2 gap-2.5">
                         <div>
                           <label htmlFor={`batch-m-sbd-${item.id}`} className="block text-xs font-medium text-ink-secondary mb-1">
-                            Số báo danh
+                            {isRecordPhachSheet(item) ? 'Số phách' : 'Số báo danh'}
                           </label>
                           <input
                             id={`batch-m-sbd-${item.id}`}
                             type="text"
-                            inputMode="numeric"
-                            maxLength={8}
+                            inputMode={isRecordPhachSheet(item) ? 'text' : 'numeric'}
+                            maxLength={isRecordPhachSheet(item) ? 24 : 8}
+                            placeholder={isRecordPhachSheet(item) ? 'VD: X07' : undefined}
                             value={item.sbd}
                             onChange={(e) => updateItemSbd(item.id, e.target.value)}
                             className="focus-ring w-full min-h-[44px] px-3 py-2 text-base sm:text-sm font-mono font-semibold bg-subtle text-ink border border-border-subtle rounded-xl focus:bg-surface focus:border-brand"
@@ -2471,13 +2701,14 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="batch-inspect-sbd" className="block text-xs font-medium text-ink-secondary mb-1">
-                    Số báo danh
+                    {isRecordPhachSheet(inspectedItem) ? 'Số phách' : 'Số báo danh'}
                   </label>
                   <input
                     id="batch-inspect-sbd"
                     type="text"
-                    inputMode="numeric"
-                    maxLength={8}
+                    inputMode={isRecordPhachSheet(inspectedItem) ? 'text' : 'numeric'}
+                    maxLength={isRecordPhachSheet(inspectedItem) ? 24 : 8}
+                    placeholder={isRecordPhachSheet(inspectedItem) ? 'VD: X07' : undefined}
                     value={inspectedItem.sbd}
                     onChange={(e) => updateItemSbd(inspectedItem.id, e.target.value)}
                     className="focus-ring w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm font-mono font-semibold bg-subtle text-ink border border-border-strong rounded-xl focus:bg-surface focus:border-brand"
@@ -2514,7 +2745,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label htmlFor="batch-inspect-name" className="text-xs font-medium text-ink-secondary">
-                    Họ và tên thí sinh
+                    {isRecordPhachSheet(inspectedItem) ? 'Số thứ tự (STT)' : 'Họ và tên thí sinh'}
                   </label>
                   {inspectedItem.nameStripBase64 && (
                     <button
@@ -2524,7 +2755,13 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                       className="focus-ring inline-flex items-center gap-1 text-xs font-semibold text-brand-text hover:underline rounded px-1 disabled:opacity-50"
                     >
                       <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{reRunningSingleOcr ? 'Đang đọc...' : 'AI đọc lại tên'}</span>
+                      <span>
+                        {reRunningSingleOcr
+                          ? 'Đang đọc...'
+                          : isRecordPhachSheet(inspectedItem)
+                            ? 'AI đọc Phách & STT'
+                            : 'AI đọc lại tên'}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -2533,7 +2770,11 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                   type="text"
                   value={inspectedItem.studentName}
                   onChange={(e) => updateItemName(inspectedItem.id, e.target.value)}
-                  placeholder="Nhập họ tên thí sinh..."
+                  placeholder={
+                    isRecordPhachSheet(inspectedItem)
+                      ? 'VD: STT 01'
+                      : 'Nhập họ tên thí sinh...'
+                  }
                   className="focus-ring w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm bg-subtle text-ink border border-border-strong rounded-xl focus:bg-surface focus:border-brand"
                 />
               </div>
