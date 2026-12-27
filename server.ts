@@ -266,6 +266,284 @@ function sanitizeSttValue(raw: string): string {
   return cleaned;
 }
 
+interface OcrSpaceOverlayLine {
+  LineText?: string;
+  MinTop?: number;
+  MaxHeight?: number;
+}
+
+interface OcrSpaceApiResponse {
+  IsErroredOnProcessing?: boolean;
+  ErrorMessage?: string | string[];
+  ParsedResults?: Array<{
+    ParsedText?: string;
+    TextOverlay?: {
+      Lines?: OcrSpaceOverlayLine[];
+    };
+  }>;
+}
+
+function normalizeAsciiFold(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .trim();
+}
+
+function classifyPhachHeaderLine(line: string): 'phach_header' | 'stt_header' | 'other_header' | null {
+  const folded = normalizeAsciiFold(line).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!folded) return 'other_header';
+  if (/(so|s0|s6)?\s*ph[a0o]ch/.test(folded) || /^phach$/.test(folded)) return 'phach_header';
+  if (/(so|s0|s6)?\s*th[u0]\s*t[u0]/.test(folded) || /^stt$/.test(folded)) return 'stt_header';
+  if (/(diem|bai thi|viet bang|giam khao|ma de)/.test(folded)) return 'other_header';
+  return null;
+}
+
+export function parseOcrSpacePhachResult(
+  id: string,
+  payload: OcrSpaceApiResponse
+): OcrPhachResultItem {
+  const first = payload.ParsedResults?.[0];
+  if (!first) {
+    return { id, soPhach: '', soThuTu: '', confidence: 0 };
+  }
+
+  const overlayLines = Array.isArray(first.TextOverlay?.Lines)
+    ? first.TextOverlay!.Lines!
+        .map((l) => ({
+          text: String(l.LineText ?? '').trim(),
+          top: typeof l.MinTop === 'number' && Number.isFinite(l.MinTop) ? l.MinTop : -1,
+          height: typeof l.MaxHeight === 'number' && Number.isFinite(l.MaxHeight) ? l.MaxHeight : 0,
+        }))
+        .filter((l) => l.text.length > 0)
+        .sort((a, b) => a.top - b.top)
+    : [];
+
+  if (overlayLines.length > 0 && overlayLines.every((l) => l.top >= 0)) {
+    let sttHeaderTop: number | null = null;
+    let phachHeaderTop: number | null = null;
+    let maxBottom = 0;
+
+    for (const l of overlayLines) {
+      maxBottom = Math.max(maxBottom, l.top + l.height);
+      const kind = classifyPhachHeaderLine(l.text);
+      if (kind === 'stt_header' && sttHeaderTop === null) {
+        sttHeaderTop = l.top;
+      } else if (kind === 'phach_header' && phachHeaderTop === null) {
+        phachHeaderTop = l.top;
+      }
+    }
+
+    // Divider between upper "Số phách" box and lower "Số thứ tự" box
+    const splitY =
+      sttHeaderTop !== null
+        ? sttHeaderTop
+        : Math.max(1, maxBottom) * 0.62;
+
+    const topCandidates: string[] = [];
+    const botCandidates: string[] = [];
+
+    for (const l of overlayLines) {
+      const kind = classifyPhachHeaderLine(l.text);
+      if (kind !== null) continue;
+      // Ignore stray text above the "Số phách" label
+      if (phachHeaderTop !== null && l.top + l.height < phachHeaderTop) continue;
+      if (l.top < splitY) {
+        topCandidates.push(l.text);
+      } else {
+        botCandidates.push(l.text);
+      }
+    }
+
+    const soPhach = sanitizePhachCode(topCandidates.join(''));
+    const soThuTu = sanitizeSttValue(botCandidates.join(''));
+    return {
+      id,
+      soPhach,
+      soThuTu,
+      confidence: soPhach && soThuTu ? 0.88 : soPhach || soThuTu ? 0.65 : 0,
+    };
+  }
+
+  // Fallback: line-order parsing from ParsedText when overlay coordinates are absent
+  const rawLines = String(first.ParsedText ?? '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  let section: 'phach' | 'stt' = 'phach';
+  const topTokens: string[] = [];
+  const botTokens: string[] = [];
+
+  for (const line of rawLines) {
+    const kind = classifyPhachHeaderLine(line);
+    if (kind === 'phach_header') {
+      section = 'phach';
+      continue;
+    }
+    if (kind === 'stt_header') {
+      section = 'stt';
+      continue;
+    }
+    if (kind === 'other_header') continue;
+
+    if (section === 'phach') {
+      topTokens.push(line);
+    } else {
+      botTokens.push(line);
+    }
+  }
+
+  // If no header was detected at all and 2 standalone lines appeared, map line 1 -> phach, line 2 -> stt
+  if (topTokens.length >= 2 && botTokens.length === 0) {
+    botTokens.push(topTokens.pop()!);
+  }
+
+  const soPhach = sanitizePhachCode(topTokens.join(''));
+  const soThuTu = sanitizeSttValue(botTokens.join(''));
+  return {
+    id,
+    soPhach,
+    soThuTu,
+    confidence: soPhach && soThuTu ? 0.82 : soPhach || soThuTu ? 0.6 : 0,
+  };
+}
+
+async function callOcrSpacePhachSingle(
+  apiKey: string,
+  item: OcrNameInputItem,
+  engine: '2' | '3'
+): Promise<{ ok: true; result: OcrPhachResultItem } | { ok: false; error: string; status?: number }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 9000);
+  try {
+    const body = new URLSearchParams();
+    body.set('base64Image', `data:${item.mimeType};base64,${item.data}`);
+    body.set('OCREngine', engine);
+    body.set('scale', 'true');
+    body.set('isOverlayRequired', 'true');
+    if (engine === '2') {
+      body.set('language', 'eng');
+    }
+
+    const resp = await fetch('https://api.ocr.space/parse/image', {
+      method: 'POST',
+      headers: {
+        apikey: apiKey,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: body.toString(),
+      signal: controller.signal,
+    });
+
+    if (resp.status === 401 || resp.status === 403) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Khóa OCR_SPACE_API_KEY không hợp lệ. Vui lòng kiểm tra lại trong Settings > Secrets.',
+      };
+    }
+    if (resp.status === 429) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'OCR.space đã chạm giới hạn lượt gọi miễn phí (500 lượt/ngày).',
+      };
+    }
+    if (!resp.ok) {
+      return {
+        ok: false,
+        status: resp.status,
+        error: `OCR.space phản hồi mã lỗi ${resp.status}.`,
+      };
+    }
+
+    const payload = (await resp.json()) as OcrSpaceApiResponse;
+    if (payload.IsErroredOnProcessing) {
+      const msg = Array.isArray(payload.ErrorMessage)
+        ? payload.ErrorMessage.join('; ')
+        : String(payload.ErrorMessage ?? 'OCR.space lỗi xử lý ảnh');
+      return { ok: false, error: msg };
+    }
+
+    return { ok: true, result: parseOcrSpacePhachResult(item.id, payload) };
+  } catch (err: unknown) {
+    const msg =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'OCR.space phản hồi chậm (quá thời gian chờ).'
+        : err instanceof Error
+          ? err.message
+          : 'Không thể kết nối OCR.space.';
+    return { ok: false, error: msg };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function runOcrSpacePhachBatch(
+  apiKey: string,
+  items: OcrNameInputItem[]
+): Promise<{
+  results: Map<string, OcrPhachResultItem>;
+  fallbackIds: Set<string>;
+  fatalError?: { status: number; message: string };
+}> {
+  const results = new Map<string, OcrPhachResultItem>();
+  const fallbackIds = new Set<string>();
+  let fatalError: { status: number; message: string } | undefined;
+
+  const CONCURRENCY = 3;
+  for (let i = 0; i < items.length; i += CONCURRENCY) {
+    if (fatalError) break;
+    const chunk = items.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      chunk.map(async (item) => {
+        // Step 1: Fast OCR.space Engine 2 (25,000/month free quota)
+        const e2 = await callOcrSpacePhachSingle(apiKey, item, '2');
+        if (!e2.ok) {
+          if (e2.status === 403 || e2.status === 429) {
+            fatalError = { status: e2.status, message: e2.error };
+          }
+          fallbackIds.add(item.id);
+          return;
+        }
+
+        // If Engine 2 read Số phách cleanly (and STT if present), accept immediately
+        if (e2.result.soPhach && e2.result.soThuTu) {
+          results.set(item.id, e2.result);
+          return;
+        }
+
+        // Step 2: Escalate only missed handwriting items to OCR.space Engine 3 (handwriting AI)
+        const e3 = await callOcrSpacePhachSingle(apiKey, item, '3');
+        if (e3.ok) {
+          const merged: OcrPhachResultItem = {
+            id: item.id,
+            soPhach: e3.result.soPhach || e2.result.soPhach,
+            soThuTu: e3.result.soThuTu || e2.result.soThuTu,
+            confidence: Math.max(e2.result.confidence, e3.result.confidence),
+          };
+          results.set(item.id, merged);
+          if (!merged.soPhach && !merged.soThuTu) {
+            fallbackIds.add(item.id);
+          }
+          return;
+        }
+
+        // Keep partial Engine 2 result if Engine 3 errored (e.g. Engine 3 monthly cap reached)
+        results.set(item.id, e2.result);
+        if (!e2.result.soPhach && !e2.result.soThuTu) {
+          fallbackIds.add(item.id);
+        }
+      })
+    );
+  }
+
+  return { results, fallbackIds, fatalError };
+}
+
 function validateOcrItems(raw: unknown): { ok: true; items: OcrNameInputItem[] } | { ok: false; error: string } {
   if (!Array.isArray(raw) || raw.length === 0) {
     return { ok: false, error: 'Danh sách ảnh cần nhận diện trống.' };
@@ -336,9 +614,13 @@ async function startServer() {
   const aiRateLimiter = createApiRateLimiter(60, 60_000);
 
   app.get('/api/health', (_req, res) => {
+    const geminiAvailable = Boolean(process.env.GEMINI_API_KEY?.trim());
+    const ocrSpaceAvailable = Boolean(process.env.OCR_SPACE_API_KEY?.trim());
     res.json({
       ok: true,
-      ocrAvailable: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      ocrAvailable: geminiAvailable || ocrSpaceAvailable,
+      ocrSpaceAvailable,
+      geminiAvailable,
     });
   });
 
@@ -498,8 +780,10 @@ async function startServer() {
   });
 
   /**
-   * Batch Vietnamese "Số phách" & "Số thứ tự" OCR endpoint using Gemini Vision (server-side only).
-   * Receives up to 10 tightly cropped header boxes from cut-off / detached-header (rọc phách) sheets.
+   * Batch Vietnamese "Số phách" & "Số thứ tự" OCR endpoint (server-side only).
+   * Priority:
+   * 1. OCR.space API (`OCR_SPACE_API_KEY`): fast OCREngine=2 -> OCREngine=3 handwriting fallback.
+   * 2. Gemini Vision (`GEMINI_API_KEY`): fallback when OCR.space is unavailable or returns blank.
    */
   app.post('/api/ocr/phach-info', aiRateLimiter, async (req, res) => {
     const validated = validateOcrItems(req.body?.items);
@@ -508,12 +792,59 @@ async function startServer() {
       return;
     }
 
+    const ocrSpaceKey = process.env.OCR_SPACE_API_KEY?.trim();
     const ai = createGenAIClient();
-    if (!ai) {
+    if (!ocrSpaceKey && !ai) {
       res.status(503).json({
         error:
-          'Dịch vụ AI đọc Số phách chưa có khóa GEMINI_API_KEY. Hãy cấu hình trong Settings > Secrets để bật tự động đọc Số phách & STT.',
+          'Chưa có khóa OCR_SPACE_API_KEY hoặc GEMINI_API_KEY. Hãy cấu hình trong Settings > Secrets để bật tự động đọc Số phách & STT.',
       });
+      return;
+    }
+
+    const combinedById = new Map<string, OcrPhachResultItem>();
+    let itemsForGemini = validated.items;
+    let usedProvider: 'ocr.space' | 'gemini' | 'hybrid' = 'gemini';
+
+    if (ocrSpaceKey) {
+      const ocrSpaceRes = await runOcrSpacePhachBatch(ocrSpaceKey, validated.items);
+      for (const [id, val] of ocrSpaceRes.results.entries()) {
+        combinedById.set(id, val);
+      }
+
+      if (ocrSpaceRes.fatalError && !ai) {
+        res.status(ocrSpaceRes.fatalError.status).json({ error: ocrSpaceRes.fatalError.message });
+        return;
+      }
+
+      itemsForGemini = validated.items.filter((it) => ocrSpaceRes.fallbackIds.has(it.id));
+      if (itemsForGemini.length === 0 || !ai) {
+        const normalizedResults: OcrPhachResultItem[] = validated.items.map(
+          (item) =>
+            combinedById.get(item.id) ?? {
+              id: item.id,
+              soPhach: '',
+              soThuTu: '',
+              confidence: 0,
+            }
+        );
+        res.json({ results: normalizedResults, provider: 'ocr.space' });
+        return;
+      }
+      usedProvider = combinedById.size > 0 ? 'hybrid' : 'gemini';
+    }
+
+    if (!ai) {
+      const normalizedResults: OcrPhachResultItem[] = validated.items.map(
+        (item) =>
+          combinedById.get(item.id) ?? {
+            id: item.id,
+            soPhach: '',
+            soThuTu: '',
+            confidence: 0,
+          }
+      );
+      res.json({ results: normalizedResults, provider: 'ocr.space' });
       return;
     }
 
@@ -533,7 +864,7 @@ async function startServer() {
         },
       ];
 
-      for (const item of validated.items) {
+      for (const item of itemsForGemini) {
         parts.push({ text: `--- Mã phiếu id="${item.id}" ---` });
         parts.push({
           inlineData: {
@@ -637,18 +968,44 @@ async function startServer() {
         }
       }
 
-      const normalizedResults: OcrPhachResultItem[] = validated.items.map(
-        (item) =>
-          byId.get(item.id) ?? {
+      const normalizedResults: OcrPhachResultItem[] = validated.items.map((item) => {
+        const gem = byId.get(item.id);
+        const prev = combinedById.get(item.id);
+        if (gem && (gem.soPhach || gem.soThuTu)) {
+          return {
+            id: item.id,
+            soPhach: gem.soPhach || prev?.soPhach || '',
+            soThuTu: gem.soThuTu || prev?.soThuTu || '',
+            confidence: Math.max(gem.confidence, prev?.confidence ?? 0),
+          };
+        }
+        return (
+          prev ?? {
             id: item.id,
             soPhach: '',
             soThuTu: '',
             confidence: 0,
           }
-      );
+        );
+      });
 
-      res.json({ results: normalizedResults });
+      res.json({ results: normalizedResults, provider: usedProvider });
     } catch (err: unknown) {
+      // If OCR.space already produced partial results before Gemini fallback hit high-demand/429,
+      // return the OCR.space results cleanly instead of failing the whole batch!
+      if (combinedById.size > 0) {
+        const partialResults: OcrPhachResultItem[] = validated.items.map(
+          (item) =>
+            combinedById.get(item.id) ?? {
+              id: item.id,
+              soPhach: '',
+              soThuTu: '',
+              confidence: 0,
+            }
+        );
+        res.json({ results: partialResults, provider: 'ocr.space' });
+        return;
+      }
       handleGeminiRouteError(res, err, 'POST /api/ocr/phach-info', {
         forbidden:
           'Khóa GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại trong Settings > Secrets.',
