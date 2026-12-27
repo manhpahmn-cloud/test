@@ -63,61 +63,61 @@
 }
 
 [data-theme="dark"] {
-  /* Surfaces — Botanical Oil & Canvas (Tranh Sơn dầu Rừng Sâu) */
-  --bg-canvas: #161D17;
-  --bg-surface: #1D261E;
-  --bg-subtle: #242F25;
-  --bg-mint: #212D23;
-  --bg-mint-strong: #2A392C;
-  --bg-forest: #1A2B1D;
-  --bg-forest-deep: #111A13;
+  /* Surfaces — Deep Moss & Frosted Forest Glass ("Tranh & Kỹ thuật") */
+  --bg-canvas: #0E1510;
+  --bg-surface: rgba(24, 35, 27, 0.72);
+  --bg-subtle: rgba(31, 45, 34, 0.76);
+  --bg-mint: rgba(29, 44, 33, 0.78);
+  --bg-mint-strong: rgba(39, 58, 43, 0.84);
+  --bg-forest: #17271B;
+  --bg-forest-deep: #0C150F;
 
-  /* Hairline Borders */
-  --border-subtle: #324034;
-  --border-strong: #445646;
-  --border-mint: #3C523E;
+  /* Hairline Borders — Subtle lime-tinted glass edges */
+  --border-subtle: rgba(132, 225, 90, 0.15);
+  --border-strong: rgba(132, 225, 90, 0.28);
+  --border-mint: rgba(136, 229, 94, 0.24);
 
-  /* Ink — Unbleached canvas warm whites (zero #FFFFFF or cold slate) */
+  /* Ink — Warm Paper Cream (zero #FFFFFF or cold slate) */
   --text-primary: #F2EFE9;
   --text-secondary: #C6C1B5;
   --text-muted: #8F9588;
 
-  /* Brand — Forest Primary + Botanical Lime CTA + Honey Ochre Accent */
+  /* Brand — Lime Glow CTA + Warm Amber Oil Accent */
   --brand-primary: #26422A;
   --brand-primary-hover: #305335;
-  --brand-primary-text: #88D466;
-  --brand-primary-soft: rgba(136, 212, 102, 0.14);
+  --brand-primary-text: #88E55E;
+  --brand-primary-soft: rgba(136, 229, 94, 0.14);
 
-  --brand-lime: #88D466;
-  --brand-lime-hover: #9BE07A;
-  --brand-lime-ink: #111A12;
-  --brand-lime-soft: rgba(136, 212, 102, 0.16);
+  --brand-lime: #88E55E;
+  --brand-lime-hover: #9AED74;
+  --brand-lime-ink: #0E1710;
+  --brand-lime-soft: rgba(136, 229, 94, 0.16);
 
-  --brand-ochre: #D4A359;
-  --brand-ochre-soft: rgba(212, 163, 89, 0.14);
-  --border-ochre: rgba(212, 163, 89, 0.35);
+  --brand-ochre: #E2B15B;
+  --brand-ochre-soft: rgba(226, 177, 91, 0.15);
+  --border-ochre: rgba(226, 177, 91, 0.38);
 
-  /* Floating Bottom Nav Pill */
-  --nav-pill-bg: #1A2B1D;
-  --nav-pill-active: #88D466;
+  /* Floating Bottom Nav — Frosted Forest Glass */
+  --nav-pill-bg: rgba(20, 31, 23, 0.88);
+  --nav-pill-active: #88E55E;
   --nav-pill-ink: #F2EFE9;
-  --nav-pill-active-ink: #111A12;
+  --nav-pill-active-ink: #0E1710;
 
   /* Semantic Status */
-  --semantic-success: #88D466;
-  --semantic-success-soft: rgba(136, 212, 102, 0.14);
-  --semantic-warning: #D4A359;
-  --semantic-warning-soft: rgba(212, 163, 89, 0.14);
+  --semantic-success: #88E55E;
+  --semantic-success-soft: rgba(136, 229, 94, 0.14);
+  --semantic-warning: #E2B15B;
+  --semantic-warning-soft: rgba(226, 177, 91, 0.16);
   --semantic-danger: #E67A7A;
   --semantic-danger-soft: rgba(230, 122, 122, 0.14);
   --semantic-info: #6BC4A6;
   --semantic-info-soft: rgba(107, 196, 166, 0.14);
 
-  /* Oil & Canvas Elevation */
-  --shadow-card: 0 1px 2px rgba(10, 15, 11, 0.32);
-  --shadow-soft: 0 8px 20px -6px rgba(10, 15, 11, 0.48);
-  --shadow-nav: 0 12px 30px -8px rgba(8, 12, 9, 0.72);
-  --shadow-modal: 0 22px 44px -12px rgba(8, 12, 9, 0.72);
+  /* Oil & Glass Elevation */
+  --shadow-card: 0 2px 10px rgba(4, 9, 6, 0.34);
+  --shadow-soft: 0 12px 30px -10px rgba(4, 9, 6, 0.56);
+  --shadow-nav: 0 14px 34px -8px rgba(4, 9, 6, 0.72);
+  --shadow-modal: 0 24px 48px -12px rgba(4, 9, 6, 0.76);
 
   color-scheme: dark;
 }
@@ -310,7 +310,54 @@
   transform: scale(0.97);
 }
 
-/* Laser Scanline on primary Scan CTA hover */
+/* Frosted Glass Card helper */
+.glass-surface {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* Atmospheric Frosted Forest Backdrop */
+.frosted-forest-img {
+  filter: blur(28px) saturate(0.84) brightness(0.76);
+  transform: scale(1.12);
+  will-change: transform;
+}
+
+:root:not([data-theme="dark"]) .frosted-forest-img {
+  filter: blur(32px) saturate(0.65) brightness(1.08);
+  opacity: 0.22;
+}
+
+.frosted-forest-veil {
+  background:
+    radial-gradient(100% 70% at 80% 10%, rgba(226, 177, 91, 0.08) 0%, transparent 55%),
+    radial-gradient(90% 70% at 15% 85%, rgba(136, 229, 94, 0.06) 0%, transparent 58%),
+    rgba(15, 22, 17, 0.85);
+}
+
+:root:not([data-theme="dark"]) .frosted-forest-veil {
+  background: rgba(243, 239, 228, 0.86);
+}
+
+/* Periodic 4s Laser Scanline + Fast Hover Laser on primary Scan CTA */
+@keyframes laser-scan-periodic {
+  0%,
+  72% {
+    top: -3px;
+    opacity: 0;
+  }
+  76% {
+    opacity: 0.95;
+  }
+  94% {
+    opacity: 0.95;
+  }
+  100% {
+    top: calc(100% + 2px);
+    opacity: 0;
+  }
+}
+
 @keyframes laser-scan-y {
   0% {
     top: -2px;
@@ -348,10 +395,11 @@
   border-radius: 9999px;
   background: linear-gradient(90deg, transparent, #F2EFE9 35%, #F2EFE9 65%, transparent);
   box-shadow:
-    0 0 6px 1px rgba(242, 239, 233, 0.9),
-    0 0 10px 2px rgba(17, 26, 18, 0.45);
+    0 0 6px 1px rgba(242, 239, 233, 0.92),
+    0 0 10px 2px rgba(136, 229, 94, 0.65);
   opacity: 0;
   pointer-events: none;
+  animation: laser-scan-periodic 4s ease-in-out infinite;
 }
 
 .btn-laser-scan:hover .laser-icon-box::after,
@@ -409,13 +457,120 @@
 }
 
 .spotlight-lime {
-  --spot-color: rgba(136, 212, 102, 0.78);
-  --spot-wash: rgba(136, 212, 102, 0.075);
+  --spot-color: rgba(136, 229, 94, 0.82);
+  --spot-wash: rgba(136, 229, 94, 0.08);
 }
 
 .spotlight-ochre {
-  --spot-color: rgba(212, 163, 89, 0.85);
-  --spot-wash: rgba(212, 163, 89, 0.09);
+  --spot-color: rgba(226, 177, 91, 0.88);
+  --spot-wash: rgba(226, 177, 91, 0.095);
+}
+
+/* Monochrome Mascot Micro-animations */
+@keyframes mascot-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes mascot-blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes mascot-steam {
+  0% {
+    transform: translateY(2px);
+    opacity: 0;
+  }
+  40% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateY(-7px);
+    opacity: 0;
+  }
+}
+
+@keyframes mascot-zzz {
+  0% {
+    transform: translate(0, 4px) scale(0.7);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate(7px, -11px) scale(1.08);
+    opacity: 0;
+  }
+}
+
+@keyframes mascot-celebrate-jump {
+  0%,
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  35% {
+    transform: translateY(-8px) scale(0.96, 1.06);
+  }
+  60% {
+    transform: translateY(0) scale(1.05, 0.94);
+  }
+}
+
+@keyframes mascot-confetti-pop {
+  0% {
+    transform: translate(0, 0) scale(0.4) rotate(0deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--cx, 12px), var(--cy, -18px)) scale(1) rotate(140deg);
+    opacity: 0;
+  }
+}
+
+.mascot-bob {
+  animation: mascot-bob 3.4s ease-in-out infinite;
+}
+
+.mascot-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mascot-blink 4.6s ease-in-out infinite;
+}
+
+.mascot-steam {
+  animation: mascot-steam 2.4s ease-out infinite;
+}
+
+.mascot-zzz-1 {
+  animation: mascot-zzz 2.6s ease-out infinite;
+}
+
+.mascot-zzz-2 {
+  animation: mascot-zzz 2.6s ease-out 0.9s infinite;
+}
+
+.mascot-jump {
+  animation: mascot-celebrate-jump 0.65s ease-in-out infinite;
+}
+
+.mascot-confetti {
+  animation: mascot-confetti-pop 1.2s ease-out infinite;
 }
 
 /* Click Ripple Wave on Exam Selection */

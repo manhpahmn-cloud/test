@@ -12,7 +12,7 @@ export interface UseThemeModeResult {
 }
 
 const LIGHT_THEME_COLOR = '#F3EFE4';
-const DARK_THEME_COLOR = '#161D17';
+const DARK_THEME_COLOR = '#0E1510';
 
 function readInitialTheme(): ThemeMode {
   if (typeof window === 'undefined') {

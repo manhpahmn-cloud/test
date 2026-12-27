@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BarChart3,
@@ -29,6 +29,7 @@ import { ModalSheet } from './ui/ModalSheet';
 import { Button } from './ui/Button';
 import { Card } from './ui/Card';
 import { EmptyState } from './ui/EmptyState';
+import { ForestMascot, type MascotMood } from './ui/ForestMascot';
 import { NumberTicker } from './ui/NumberTicker';
 import { StatusBadge } from './ui/StatusBadge';
 
@@ -83,6 +84,22 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
     y: number;
     key: number;
   } | null>(null);
+  const [scanHovered, setScanHovered] = useState(false);
+  const [celebrating, setCelebrating] = useState(false);
+  const prevPaperSnapshotRef = useRef<{ examId: string; count: number } | null>(null);
+
+  useEffect(() => {
+    if (!activeExam) return;
+    const prev = prevPaperSnapshotRef.current;
+    const currCount = activeExam.papers.length;
+    if (prev && prev.examId === activeExam.id && currCount > prev.count) {
+      setCelebrating(true);
+      const timer = window.setTimeout(() => setCelebrating(false), 2200);
+      prevPaperSnapshotRef.current = { examId: activeExam.id, count: currCount };
+      return () => window.clearTimeout(timer);
+    }
+    prevPaperSnapshotRef.current = { examId: activeExam.id, count: currCount };
+  }, [activeExam?.id, activeExam?.papers.length]);
 
   const [name, setName] = useState('');
   const [subject, setSubject] = useState('Toán học');
@@ -243,6 +260,10 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                     variant="lime"
                     size="lg"
                     laserScan
+                    onMouseEnter={() => setScanHovered(true)}
+                    onMouseLeave={() => setScanHovered(false)}
+                    onFocus={() => setScanHovered(true)}
+                    onBlur={() => setScanHovered(false)}
                     onClick={() => onNavigate('scan')}
                     icon={<Camera className="w-4 h-4" aria-hidden="true" />}
                   >
@@ -321,8 +342,23 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
               </div>
             </div>
 
-            {/* Key Stats Banner with Number Ticker */}
-            <Card tone="surface" padding="md" radius="sm" spotlight="ochre" className="border-border-ochre/60 space-y-3">
+            {/* Key Stats Banner with Number Ticker + Perched Monochrome Companion */}
+            <div className="relative pt-2">
+              <div className="pointer-events-none absolute -top-[34px] right-4 sm:right-6 z-20">
+                <ForestMascot
+                  mood={
+                    (celebrating
+                      ? 'celebrating'
+                      : scanHovered
+                        ? 'scanning'
+                        : activeStats.count === 0
+                          ? 'sleeping'
+                          : 'idle') as MascotMood
+                  }
+                  size="md"
+                />
+              </div>
+              <Card tone="surface" padding="md" radius="sm" spotlight="ochre" className="border-border-ochre/60 space-y-3">
               <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
@@ -414,7 +450,8 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                   />
                 </div>
               )}
-            </Card>
+              </Card>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -499,22 +536,27 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                         <span className="font-semibold text-ink-secondary truncate">{exam.subject}</span>
                         <span className="font-mono tabular-nums shrink-0">{exam.date}</span>
                       </div>
-                      <AnimatePresence>
-                        {isSelected && (
-                          <motion.span
-                            key={`selected-${exam.id}`}
-                            initial={{ scale: 0.72, opacity: 0 }}
-                            animate={{ scale: 1, opacity: 1 }}
-                            exit={{ scale: 0.8, opacity: 0 }}
-                            transition={{ type: 'spring', stiffness: 520, damping: 24 }}
-                            className="inline-flex shrink-0"
-                          >
-                            <StatusBadge tone="ochre" size="sm">
-                              Đang chọn
-                            </StatusBadge>
-                          </motion.span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {stats.count === 0 && (
+                          <ForestMascot mood="sleeping" size="sm" className="-my-2" />
                         )}
-                      </AnimatePresence>
+                        <AnimatePresence>
+                          {isSelected && (
+                            <motion.span
+                              key={`selected-${exam.id}`}
+                              initial={{ scale: 0.72, opacity: 0 }}
+                              animate={{ scale: 1, opacity: 1 }}
+                              exit={{ scale: 0.8, opacity: 0 }}
+                              transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                              className="inline-flex shrink-0"
+                            >
+                              <StatusBadge tone="ochre" size="sm">
+                                Đang chọn
+                              </StatusBadge>
+                            </motion.span>
+                          )}
+                        </AnimatePresence>
+                      </div>
                     </div>
 
                     <h3 className="font-display text-base sm:text-lg font-semibold text-ink tracking-tight line-clamp-2">

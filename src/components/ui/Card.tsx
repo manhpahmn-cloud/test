@@ -13,11 +13,11 @@ export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 const TONE_CLASSES: Record<CardTone, string> = {
-  surface: 'bg-surface text-ink border border-border-subtle shadow-card',
-  mint: 'bg-mint text-ink border border-border-mint/80',
-  subtle: 'bg-subtle text-ink border border-border-subtle/80',
+  surface: 'bg-surface glass-surface text-ink border border-border-subtle shadow-card',
+  mint: 'bg-mint glass-surface text-ink border border-border-mint/80',
+  subtle: 'bg-subtle glass-surface text-ink border border-border-subtle/80',
   forest: 'bg-forest-banner text-[#F2EFE9] border border-border-mint/40 shadow-soft',
-  ochre: 'bg-ochre-soft text-ink border border-border-ochre shadow-card',
+  ochre: 'bg-ochre-soft glass-surface text-ink border border-border-ochre shadow-card',
 };
 
 const PADDING_CLASSES: Record<CardPadding, string> = {

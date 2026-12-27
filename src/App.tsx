@@ -21,6 +21,7 @@ import { ConfirmDialog } from './components/ui/ConfirmDialog';
 import { ToastProvider } from './components/ui/ToastProvider';
 import { SkeletonBlock } from './components/ui/SkeletonBlock';
 import { AmbientFireflies } from './components/ui/AmbientFireflies';
+import { ForestBackdrop } from './components/ui/ForestBackdrop';
 
 const loadAnswerKeysView = () =>
   import('./components/AnswerKeysView').then((m) => ({ default: m.AnswerKeysView }));
@@ -156,7 +157,8 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <ToastProvider>
         <div className="relative min-h-screen bg-canvas text-ink flex flex-col">
-          {/* Subtle painterly canvas-grain texture + twilight ambient fireflies */}
+          {/* Atmospheric Frosted Forest backdrop + twilight ambient fireflies + canvas grain */}
+          <ForestBackdrop />
           <AmbientFireflies />
           <div aria-hidden="true" className="fixed inset-0 z-50 canvas-grain" />
 
@@ -320,7 +322,7 @@ export default function App() {
           </header>
 
       {/* Main Content Stage */}
-      <main id="top" className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-5 lg:py-8 pb-28 lg:pb-12">
+      <main id="top" className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-5 lg:py-8 pb-28 lg:pb-12">
         {activeTab === 'exams' && (
           <ExamsView
             exams={store.exams}
