@@ -173,7 +173,7 @@ export default function App() {
                 }}
                 className="focus-ring inline-flex items-center gap-2.5 rounded-xl pr-2 text-lg font-display font-semibold tracking-tight text-ink whitespace-nowrap shrink-0"
               >
-                <span className="w-9 h-9 rounded-xl bg-forest text-lime border border-border-mint/60 flex items-center justify-center shadow-card shrink-0">
+                <span className="w-9 h-9 rounded-xl bg-forest text-[#88E55E] border border-border-mint/60 flex items-center justify-center shadow-card shrink-0">
                   <ClipboardList className="w-4 h-4" aria-hidden="true" />
                 </span>
                 <span>Chấm Thi 2025</span>
@@ -273,7 +273,7 @@ export default function App() {
               onClick={() => navigateTab('exams')}
               className="focus-ring inline-flex items-center gap-2 rounded-xl min-h-[44px] text-left min-w-0 cursor-pointer"
             >
-              <span className="w-8 h-8 rounded-lg bg-forest text-lime border border-border-mint/60 flex items-center justify-center shrink-0">
+              <span className="w-8 h-8 rounded-lg bg-forest text-[#88E55E] border border-border-mint/60 flex items-center justify-center shrink-0">
                 <ClipboardList className="w-4 h-4" aria-hidden="true" />
               </span>
               <span className="min-w-0">

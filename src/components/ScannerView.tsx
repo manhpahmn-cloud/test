@@ -2225,7 +2225,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               ) : (
                 <div className="relative z-10 w-full h-full min-h-[260px] sm:min-h-[320px] flex items-center justify-center p-6 bg-twilight-canvas">
                   <div className="text-center max-w-sm space-y-4">
-                    <div className="w-14 h-14 rounded-2xl bg-[#F2EFE9]/12 text-lime mx-auto flex items-center justify-center border border-[#F2EFE9]/15">
+                    <div className="w-14 h-14 rounded-2xl bg-[#F2EFE9]/12 text-[#88E55E] mx-auto flex items-center justify-center border border-[#F2EFE9]/15">
                       {cameraStarting ? (
                         <Loader2 className="w-7 h-7 animate-spin" aria-hidden="true" />
                       ) : (

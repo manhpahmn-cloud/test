@@ -230,9 +230,10 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
                 <div className="space-y-2 max-w-2xl">
                   <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                    <StatusBadge tone="ochre" size="sm" dot>
-                      Kỳ thi đang chấm
-                    </StatusBadge>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-[#E2B15B]/18 text-[#F0C878] border border-[#E2B15B]/45 text-[11px] font-medium whitespace-nowrap">
+                      <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#E2B15B]" />
+                      <span>Kỳ thi đang chấm</span>
+                    </span>
                     <span className="font-semibold text-[#F2EFE9]/90">{activeExam.subject}</span>
                     <span className="font-mono tabular-nums text-[#C6C1B5]">{activeExam.date}</span>
                   </div>
@@ -291,7 +292,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                     onClick={onOpenRoster}
                     className="focus-ring btn-spring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#F2EFE9]/10 hover:bg-[#F2EFE9]/18 border border-[#F2EFE9]/20 text-xs font-semibold text-[#F2EFE9] whitespace-nowrap cursor-pointer"
                   >
-                    <Users className="w-3.5 h-3.5 shrink-0 text-lime" aria-hidden="true" />
+                    <Users className="w-3.5 h-3.5 shrink-0 text-[#88E55E]" aria-hidden="true" />
                     <span>
                       {rosterProgress && rosterProgress.totalStudents > 0
                         ? `Danh sách lớp (${rosterProgress.totalStudents})`

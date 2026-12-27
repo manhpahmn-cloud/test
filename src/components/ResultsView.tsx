@@ -781,7 +781,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         </div>
         <div className="bg-forest-banner border border-border-mint/40 rounded-card p-4 sm:p-5 shadow-soft">
           <p className="text-xs font-medium text-[#C6C1B5]">Đạt từ trung bình</p>
-          <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-lime">
+          <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#88E55E]">
             {stats.count > 0 ? `${stats.passRate}%` : '—'}
           </p>
         </div>

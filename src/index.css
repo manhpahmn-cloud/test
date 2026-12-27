@@ -5,59 +5,59 @@
 :root {
   /* Surfaces — Giấy dó & Sơn mài sáng */
   --bg-canvas: #F3EFE4;
-  --bg-surface: #FAF7EE;
-  --bg-subtle: #EAE3D2;
-  --bg-mint: #E2EAD9;
-  --bg-mint-strong: #D3E0C6;
+  --bg-surface: rgba(250, 247, 238, 0.92);
+  --bg-subtle: #E9E2D0;
+  --bg-mint: #DFEAD5;
+  --bg-mint-strong: #CEDEC0;
   --bg-forest: #1F3524;
   --bg-forest-deep: #152418;
 
   /* Hairline Borders — 1px warm paper & moss tints */
-  --border-subtle: #D8D1C0;
-  --border-strong: #BFB6A0;
-  --border-mint: #C3D4B3;
+  --border-subtle: #D0C7B4;
+  --border-strong: #B5AA93;
+  --border-mint: #B6CBA5;
 
   /* Ink — Deep organic charcoal-forest (zero pure black or cold slate) */
-  --text-primary: #1E241E;
-  --text-secondary: #4B5246;
-  --text-muted: #72776B;
+  --text-primary: #1B231C;
+  --text-secondary: #434C40;
+  --text-muted: #676F62;
 
-  /* Brand — Deep Forest Primary + Botanical Lime CTA + Honey Ochre Accent */
+  /* Brand — Deep Forest Primary + Rich Botanical CTA + Burnished Amber Accent */
   --brand-primary: #1F3524;
   --brand-primary-hover: #152418;
-  --brand-primary-text: #1F4E29;
-  --brand-primary-soft: #E2EAD9;
+  --brand-primary-text: #1B4E26;
+  --brand-primary-soft: #DFEAD5;
 
-  --brand-lime: #5DA844;
-  --brand-lime-hover: #4F9438;
-  --brand-lime-ink: #111E13;
-  --brand-lime-soft: rgba(93, 168, 68, 0.14);
+  --brand-lime: #2D7A36;
+  --brand-lime-hover: #24642C;
+  --brand-lime-ink: #FAF7EE;
+  --brand-lime-soft: rgba(45, 122, 54, 0.14);
 
-  --brand-ochre: #B58428;
-  --brand-ochre-soft: rgba(181, 132, 40, 0.12);
-  --border-ochre: rgba(181, 132, 40, 0.35);
+  --brand-ochre: #8C5A0E;
+  --brand-ochre-soft: rgba(181, 132, 40, 0.16);
+  --border-ochre: rgba(140, 90, 14, 0.36);
 
-  /* Floating Bottom Nav Pill */
+  /* Floating Bottom Nav Pill (always dark forest surface, so active stays bright lime) */
   --nav-pill-bg: #1F3524;
-  --nav-pill-active: #5DA844;
+  --nav-pill-active: #88E55E;
   --nav-pill-ink: #FAF7EE;
-  --nav-pill-active-ink: #111E13;
+  --nav-pill-active-ink: #0E1710;
 
-  /* Semantic Status — Harmonious archival tones */
-  --semantic-success: #256D34;
-  --semantic-success-soft: #E2EAD9;
-  --semantic-warning: #A66A14;
-  --semantic-warning-soft: #F7ECD6;
-  --semantic-danger: #B3343E;
-  --semantic-danger-soft: #F6E2E3;
-  --semantic-info: #225E4A;
-  --semantic-info-soft: #DFECE6;
+  /* Semantic Status — Harmonious archival tones with WCAG AA contrast */
+  --semantic-success: #1E642C;
+  --semantic-success-soft: #DFEAD5;
+  --semantic-warning: #8C5A0E;
+  --semantic-warning-soft: #F7EBD0;
+  --semantic-danger: #A62B35;
+  --semantic-danger-soft: #F6DFE1;
+  --semantic-info: #1C5A46;
+  --semantic-info-soft: #DBECE5;
 
   /* Gallery-Frame Elevation */
-  --shadow-card: 0 1px 2px rgba(30, 36, 30, 0.05);
-  --shadow-soft: 0 6px 16px -4px rgba(30, 36, 30, 0.10);
-  --shadow-nav: 0 10px 28px -8px rgba(21, 36, 24, 0.32);
-  --shadow-modal: 0 20px 40px -12px rgba(21, 36, 24, 0.22);
+  --shadow-card: 0 1px 3px rgba(27, 35, 28, 0.07);
+  --shadow-soft: 0 8px 20px -6px rgba(27, 35, 28, 0.13);
+  --shadow-nav: 0 10px 28px -8px rgba(21, 36, 24, 0.34);
+  --shadow-modal: 0 20px 40px -12px rgba(21, 36, 24, 0.24);
 
   color-scheme: light;
 }
@@ -464,6 +464,16 @@
 .spotlight-ochre {
   --spot-color: rgba(226, 177, 91, 0.88);
   --spot-wash: rgba(226, 177, 91, 0.095);
+}
+
+:root:not([data-theme="dark"]) .spotlight-lime {
+  --spot-color: rgba(45, 122, 54, 0.65);
+  --spot-wash: rgba(45, 122, 54, 0.06);
+}
+
+:root:not([data-theme="dark"]) .spotlight-ochre {
+  --spot-color: rgba(140, 90, 14, 0.65);
+  --spot-wash: rgba(181, 132, 40, 0.08);
 }
 
 /* Monochrome Mascot Micro-animations */

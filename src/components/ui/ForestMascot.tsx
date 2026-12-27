@@ -43,7 +43,7 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
         viewBox="0 0 88 68"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
-        className="w-full h-full overflow-visible"
+        className="w-full h-full overflow-visible drop-shadow-[0_2px_4px_rgba(14,21,16,0.18)]"
       >
         {/* Confetti burst when celebrating */}
         {mood === 'celebrating' && (
@@ -54,7 +54,7 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
               width="4.5"
               height="4.5"
               rx="1"
-              fill="#88E55E"
+              fill="var(--brand-lime)"
               className="mascot-confetti"
               style={{ '--cx': '-16px', '--cy': '-18px' } as React.CSSProperties}
             />
@@ -64,7 +64,7 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
               width="4.5"
               height="4.5"
               rx="1"
-              fill="#88E55E"
+              fill="var(--brand-lime)"
               className="mascot-confetti"
               style={{ '--cx': '18px', '--cy': '-20px', animationDelay: '0.15s' } as React.CSSProperties}
             />
@@ -72,7 +72,7 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
               cx="44"
               cy="12"
               r="2.6"
-              fill="#E2B15B"
+              fill="var(--brand-ochre)"
               className="mascot-confetti"
               style={{ '--cx': '4px', '--cy': '-22px', animationDelay: '0.28s' } as React.CSSProperties}
             />
@@ -82,7 +82,7 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
               width="3.5"
               height="6"
               rx="1"
-              fill="#F2EFE9"
+              fill="var(--text-primary)"
               className="mascot-confetti"
               style={{ '--cx': '-10px', '--cy': '-22px', animationDelay: '0.4s' } as React.CSSProperties}
             />
@@ -91,7 +91,7 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
 
         {/* Floating Zzz when sleeping */}
         {mood === 'sleeping' && (
-          <g fill="#88E55E" fontFamily="var(--font-mono)" fontWeight="700">
+          <g fill="var(--brand-lime)" fontFamily="var(--font-mono)" fontWeight="700">
             <text x="61" y="24" fontSize="9.5" className="mascot-zzz-1">
               z
             </text>
@@ -106,24 +106,24 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
           {/* Two little sprout leaves on top */}
           <path
             d="M44 21 C43 13, 35 9, 28 11 C31 17, 37 21, 44 21 Z"
-            stroke="#88E55E"
+            stroke="var(--brand-lime)"
             strokeWidth="2"
             strokeLinejoin="round"
-            fill="rgba(136, 229, 94, 0.16)"
+            fill="var(--brand-lime-soft)"
           />
           <path
             d="M44 21 C46 12, 54 8, 61 11 C57 17, 51 21, 44 21 Z"
-            stroke="#88E55E"
+            stroke="var(--brand-lime)"
             strokeWidth="2"
             strokeLinejoin="round"
-            fill="rgba(136, 229, 94, 0.16)"
+            fill="var(--brand-lime-soft)"
           />
-          <path d="M44 21 L44 27" stroke="#88E55E" strokeWidth="2" strokeLinecap="round" />
+          <path d="M44 21 L44 27" stroke="var(--brand-lime)" strokeWidth="2" strokeLinecap="round" />
 
           {/* Round cute seed/sprout body sitting on card ledge */}
           <path
             d="M24 46 C24 33, 32 26, 44 26 C56 26, 64 33, 64 46 C64 56, 56 62, 44 62 C32 62, 24 56, 24 46 Z"
-            fill="var(--bg-forest-deep)"
+            fill="var(--bg-surface)"
             stroke="var(--text-primary)"
             strokeWidth="2"
           />
@@ -141,21 +141,21 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
             cx="37"
             cy="43"
             r="6.2"
-            stroke={mood === 'scanning' ? '#88E55E' : 'var(--text-primary)'}
+            stroke={mood === 'scanning' ? 'var(--brand-lime)' : 'var(--text-primary)'}
             strokeWidth="1.9"
-            fill={mood === 'scanning' ? 'rgba(136, 229, 94, 0.18)' : 'none'}
+            fill={mood === 'scanning' ? 'var(--brand-lime-soft)' : 'none'}
           />
           <circle
             cx="51"
             cy="43"
             r="6.2"
-            stroke={mood === 'scanning' ? '#88E55E' : 'var(--text-primary)'}
+            stroke={mood === 'scanning' ? 'var(--brand-lime)' : 'var(--text-primary)'}
             strokeWidth="1.9"
-            fill={mood === 'scanning' ? 'rgba(136, 229, 94, 0.18)' : 'none'}
+            fill={mood === 'scanning' ? 'var(--brand-lime-soft)' : 'none'}
           />
           <path
             d="M43.2 43 L44.8 43"
-            stroke={mood === 'scanning' ? '#88E55E' : 'var(--text-primary)'}
+            stroke={mood === 'scanning' ? 'var(--brand-lime)' : 'var(--text-primary)'}
             strokeWidth="1.8"
             strokeLinecap="round"
           />
@@ -167,20 +167,20 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
               <path d="M48.2 43.5 Q51 46 53.8 43.5" />
             </g>
           ) : mood === 'celebrating' ? (
-            <g stroke="#88E55E" strokeWidth="2" strokeLinecap="round">
+            <g stroke="var(--brand-lime)" strokeWidth="2" strokeLinecap="round">
               <path d="M34.5 44 Q37 40.5 39.5 44" />
               <path d="M48.5 44 Q51 40.5 53.5 44" />
             </g>
           ) : mood === 'scanning' ? (
             <g>
-              <circle cx="37" cy="43" r="2.4" fill="#88E55E" />
-              <circle cx="51" cy="43" r="2.4" fill="#88E55E" />
-              <path d="M31 43 L43 43 M45 43 L57 43" stroke="#88E55E" strokeWidth="1.2" opacity="0.7" />
+              <circle cx="37" cy="43" r="2.4" fill="var(--brand-lime)" />
+              <circle cx="51" cy="43" r="2.4" fill="var(--brand-lime)" />
+              <path d="M31 43 L43 43 M45 43 L57 43" stroke="var(--brand-lime)" strokeWidth="1.2" opacity="0.7" />
             </g>
           ) : (
             <g className="mascot-blink">
-              <circle cx="37" cy="43" r="2" fill="#88E55E" />
-              <circle cx="51" cy="43" r="2" fill="#88E55E" />
+              <circle cx="37" cy="43" r="2" fill="var(--brand-lime)" />
+              <circle cx="51" cy="43" r="2" fill="var(--brand-lime)" />
             </g>
           )}
 
@@ -188,7 +188,7 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
           {mood === 'sleeping' ? (
             <circle cx="44" cy="51.5" r="1.4" stroke="var(--text-primary)" strokeWidth="1.5" />
           ) : mood === 'celebrating' ? (
-            <path d="M40.5 50.5 Q44 55 47.5 50.5" stroke="#88E55E" strokeWidth="1.9" strokeLinecap="round" />
+            <path d="M40.5 50.5 Q44 55 47.5 50.5" stroke="var(--brand-lime)" strokeWidth="1.9" strokeLinecap="round" />
           ) : (
             <path d="M41.5 51.5 Q44 53.6 46.5 51.5" stroke="var(--text-primary)" strokeWidth="1.7" strokeLinecap="round" />
           )}
@@ -202,7 +202,7 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
                 width="10"
                 height="9"
                 rx="2.5"
-                fill="var(--bg-forest-deep)"
+                fill="var(--bg-surface)"
                 stroke="var(--text-primary)"
                 strokeWidth="1.7"
               />
@@ -214,14 +214,14 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
               />
               <path
                 d="M66.5 46.5 Q67.5 44 66.5 41.5"
-                stroke="#88E55E"
+                stroke="var(--brand-lime)"
                 strokeWidth="1.4"
                 strokeLinecap="round"
                 className="mascot-steam"
               />
               <path
                 d="M70 46.5 Q71 44 70 41.5"
-                stroke="#88E55E"
+                stroke="var(--brand-lime)"
                 strokeWidth="1.4"
                 strokeLinecap="round"
                 className="mascot-steam"
@@ -236,12 +236,12 @@ export const ForestMascot: React.FC<ForestMascotProps> = ({
                 cx="71"
                 cy="38"
                 r="6.5"
-                stroke="#88E55E"
+                stroke="var(--brand-lime)"
                 strokeWidth="2"
-                fill="rgba(136, 229, 94, 0.2)"
+                fill="var(--brand-lime-soft)"
               />
               <path d="M66.5 43 L62 49" stroke="var(--text-primary)" strokeWidth="2.2" strokeLinecap="round" />
-              <path d="M68.5 35.5 L71 33.5" stroke="#F2EFE9" strokeWidth="1.5" strokeLinecap="round" />
+              <path d="M68.5 35.5 L71 33.5" stroke="var(--text-primary)" strokeWidth="1.5" strokeLinecap="round" />
             </g>
           )}
         </g>
