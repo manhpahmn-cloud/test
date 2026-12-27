@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   BarChart3,
   Camera,
@@ -29,6 +29,7 @@ import { ModalSheet } from './ui/ModalSheet';
 import { Button } from './ui/Button';
 import { Card } from './ui/Card';
 import { EmptyState } from './ui/EmptyState';
+import { NumberTicker } from './ui/NumberTicker';
 import { StatusBadge } from './ui/StatusBadge';
 
 interface ExamsViewProps {
@@ -76,6 +77,12 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
   const [showCreateAdvanced, setShowCreateAdvanced] = useState(false);
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [pendingDeleteExam, setPendingDeleteExam] = useState<Exam | null>(null);
+  const [cardRipple, setCardRipple] = useState<{
+    examId: string;
+    x: number;
+    y: number;
+    key: number;
+  } | null>(null);
 
   const [name, setName] = useState('');
   const [subject, setSubject] = useState('Toán học');
@@ -191,195 +198,226 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Warm Twilight Hero Card + Key Stats Strip */}
-      {activeExam && activeStats && (
-        <div className="space-y-3.5">
-          <div className="bg-twilight-canvas border border-border-mint/50 rounded-card p-5 sm:p-7 shadow-soft text-[#F2EFE9] space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-              <div className="space-y-2 max-w-2xl">
-                <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                  <StatusBadge tone="ochre" size="sm" dot>
-                    Kỳ thi đang chấm
-                  </StatusBadge>
-                  <span className="font-semibold text-[#F2EFE9]/90">{activeExam.subject}</span>
-                  <span className="font-mono tabular-nums text-[#C6C1B5]">{activeExam.date}</span>
-                </div>
+      {/* Warm Twilight Hero Card + Key Stats Strip (Fade-up on exam change) */}
+      <AnimatePresence mode="wait">
+        {activeExam && activeStats && (
+          <motion.div
+            key={activeExam.id}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-3.5"
+          >
+            <div className="bg-twilight-canvas border border-border-mint/50 rounded-card p-5 sm:p-7 shadow-soft text-[#F2EFE9] space-y-5">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                <div className="space-y-2 max-w-2xl">
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    <StatusBadge tone="ochre" size="sm" dot>
+                      Kỳ thi đang chấm
+                    </StatusBadge>
+                    <span className="font-semibold text-[#F2EFE9]/90">{activeExam.subject}</span>
+                    <span className="font-mono tabular-nums text-[#C6C1B5]">{activeExam.date}</span>
+                  </div>
 
-                <h1
-                  className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#F2EFE9] leading-tight"
-                  style={{ textWrap: 'balance' }}
-                >
-                  {activeExam.name}
-                </h1>
-
-                <p className="text-xs sm:text-sm text-[#C6C1B5] font-mono tabular-nums">
-                  {activeExam.answerKeys.length} mã đề — P.I {activeExam.config.part1Count}, P.II{' '}
-                  {activeExam.config.part2Count}, P.III {activeExam.config.part3Count}
-                  {activeExam.config.includePart4Essay
-                    ? `, Tự luận ${activeExam.config.part4MaxPoints}đ`
-                    : ''}{' '}
-                  (Thang {computeTotalMax(activeExam.config).toFixed(2)}đ)
-                </p>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-                <Button
-                  type="button"
-                  variant="lime"
-                  size="lg"
-                  onClick={() => onNavigate('scan')}
-                  icon={<Camera className="w-4 h-4" aria-hidden="true" />}
-                >
-                  Quét phiếu ngay
-                </Button>
-                <Button
-                  type="button"
-                  variant="surface"
-                  size="lg"
-                  data-testid="hero-open-batch-btn"
-                  onClick={onOpenBatch}
-                  icon={<Layers className="w-4 h-4 text-brand-text" aria-hidden="true" />}
-                >
-                  Chấm hàng loạt
-                </Button>
-              </div>
-            </div>
-
-            {/* Quiet contextual quick actions */}
-            <div className="pt-4 border-t border-[#F2EFE9]/15 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  data-testid="exams-open-roster-btn"
-                  onClick={onOpenRoster}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#F2EFE9]/10 hover:bg-[#F2EFE9]/18 border border-[#F2EFE9]/20 text-xs font-semibold text-[#F2EFE9] transition whitespace-nowrap cursor-pointer"
-                >
-                  <Users className="w-3.5 h-3.5 shrink-0 text-lime" aria-hidden="true" />
-                  <span>
-                    {rosterProgress && rosterProgress.totalStudents > 0
-                      ? `Danh sách lớp (${rosterProgress.totalStudents})`
-                      : 'Nạp danh sách lớp'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={openConfigModal}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#F2EFE9]/8 hover:bg-[#F2EFE9]/16 border border-[#F2EFE9]/15 text-xs font-medium text-[#C6C1B5] hover:text-[#F2EFE9] transition whitespace-nowrap cursor-pointer"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Cấu trúc điểm</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#F2EFE9]/8 hover:bg-[#F2EFE9]/16 border border-[#F2EFE9]/15 text-xs font-medium text-[#C6C1B5] hover:text-[#F2EFE9] transition whitespace-nowrap cursor-pointer"
-                >
-                  <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Đồng bộ & Mẫu phiếu</span>
-                </button>
-              </div>
-
-              {templates.length > 0 && onUpdateTemplate && (
-                <div className="inline-flex items-center gap-2">
-                  <label htmlFor="active-exam-template-select" className="text-xs font-medium text-[#C6C1B5] whitespace-nowrap">
-                    Mẫu phiếu:
-                  </label>
-                  <select
-                    id="active-exam-template-select"
-                    data-testid="active-exam-template-select"
-                    value={activeExam.templateId || 'auto'}
-                    onChange={(e) => onUpdateTemplate(activeExam.id, e.target.value)}
-                    className="focus-ring min-h-[38px] max-w-[200px] px-3 py-1 text-base sm:text-xs font-semibold text-ink bg-surface border border-border-subtle rounded-lg cursor-pointer"
+                  <h1
+                    className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#F2EFE9] leading-tight"
+                    style={{ textWrap: 'balance' }}
                   >
-                    <option value="auto">Tự nhận diện ({templates.length})</option>
-                    {templates.map((tpl) => (
-                      <option key={tpl.id} value={tpl.id}>
-                        {tpl.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
-          </div>
+                    {activeExam.name}
+                  </h1>
 
-          {/* Key Stats Banner */}
-          <Card tone="surface" padding="md" radius="sm" className="border-border-ochre/60 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
-              <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
-                  <span className="w-2 h-2 rounded-full bg-ochre shrink-0" aria-hidden="true" />
-                  <span>
-                    {rosterProgress && rosterProgress.totalStudents > 0
-                      ? `Tiến độ lớp (${completionPct}%)`
-                      : 'Thống kê kỳ thi đang chấm'}
-                  </span>
+                  <p className="text-xs sm:text-sm text-[#C6C1B5] font-mono tabular-nums">
+                    {activeExam.answerKeys.length} mã đề — P.I {activeExam.config.part1Count}, P.II{' '}
+                    {activeExam.config.part2Count}, P.III {activeExam.config.part3Count}
+                    {activeExam.config.includePart4Essay
+                      ? `, Tự luận ${activeExam.config.part4MaxPoints}đ`
+                      : ''}{' '}
+                    (Thang {computeTotalMax(activeExam.config).toFixed(2)}đ)
+                  </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono tabular-nums">
-                  <span className="text-xl sm:text-2xl font-extrabold text-ink tracking-tight">
-                    {rosterProgress && rosterProgress.totalStudents > 0
-                      ? `${rosterProgress.gradedFromRosterCount}/${rosterProgress.totalStudents} HS`
-                      : `${activeStats.count} bài đã chấm`}
-                  </span>
-                  {activeStats.count > 0 ? (
-                    <span className="px-2.5 py-0.5 rounded-lg bg-ochre-soft text-ochre border border-border-ochre text-sm sm:text-base font-bold">
-                      TB {activeStats.average.toFixed(2)}đ
-                    </span>
-                  ) : (
-                    <span className="text-xs sm:text-sm text-ink-muted font-sans">
-                      {activeExam.answerKeys.length} mã đề sẵn sàng
-                    </span>
-                  )}
-                  {rosterProgress && rosterProgress.totalStudents > 0 && (
-                    <span className="text-xs text-ink-muted font-sans">
-                      {rosterProgress.missingStudents.length > 0
-                        ? `Còn ${rosterProgress.missingStudents.length} em`
-                        : 'Đủ sĩ số'}
-                    </span>
-                  )}
-                </div>
-              </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {activeStats.count > 0 ? (
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
                   <Button
                     type="button"
-                    variant="ochre"
-                    size="sm"
-                    onClick={() => onNavigate('results')}
-                    icon={<BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />}
+                    variant="lime"
+                    size="lg"
+                    laserScan
+                    onClick={() => onNavigate('scan')}
+                    icon={<Camera className="w-4 h-4" aria-hidden="true" />}
                   >
-                    Xem bảng điểm
+                    Quét phiếu ngay
                   </Button>
-                ) : (
                   <Button
                     type="button"
-                    variant="ochre"
-                    size="sm"
-                    onClick={() => onNavigate('keys')}
-                    icon={<KeyRound className="w-3.5 h-3.5" aria-hidden="true" />}
+                    variant="surface"
+                    size="lg"
+                    data-testid="hero-open-batch-btn"
+                    onClick={onOpenBatch}
+                    icon={<Layers className="w-4 h-4 text-brand-text" aria-hidden="true" />}
                   >
-                    Nhập đáp án
+                    Chấm hàng loạt
                   </Button>
+                </div>
+              </div>
+
+              {/* Quiet contextual quick actions */}
+              <div className="pt-4 border-t border-[#F2EFE9]/15 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    data-testid="exams-open-roster-btn"
+                    onClick={onOpenRoster}
+                    className="focus-ring btn-spring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#F2EFE9]/10 hover:bg-[#F2EFE9]/18 border border-[#F2EFE9]/20 text-xs font-semibold text-[#F2EFE9] whitespace-nowrap cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0 text-lime" aria-hidden="true" />
+                    <span>
+                      {rosterProgress && rosterProgress.totalStudents > 0
+                        ? `Danh sách lớp (${rosterProgress.totalStudents})`
+                        : 'Nạp danh sách lớp'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={openConfigModal}
+                    className="focus-ring btn-spring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#F2EFE9]/8 hover:bg-[#F2EFE9]/16 border border-[#F2EFE9]/15 text-xs font-medium text-[#C6C1B5] hover:text-[#F2EFE9] whitespace-nowrap cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Cấu trúc điểm</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="focus-ring btn-spring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#F2EFE9]/8 hover:bg-[#F2EFE9]/16 border border-[#F2EFE9]/15 text-xs font-medium text-[#C6C1B5] hover:text-[#F2EFE9] whitespace-nowrap cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Đồng bộ & Mẫu phiếu</span>
+                  </button>
+                </div>
+
+                {templates.length > 0 && onUpdateTemplate && (
+                  <div className="inline-flex items-center gap-2">
+                    <label htmlFor="active-exam-template-select" className="text-xs font-medium text-[#C6C1B5] whitespace-nowrap">
+                      Mẫu phiếu:
+                    </label>
+                    <select
+                      id="active-exam-template-select"
+                      data-testid="active-exam-template-select"
+                      value={activeExam.templateId || 'auto'}
+                      onChange={(e) => onUpdateTemplate(activeExam.id, e.target.value)}
+                      className="focus-ring min-h-[38px] max-w-[200px] px-3 py-1 text-base sm:text-xs font-semibold text-ink bg-surface border border-border-subtle rounded-lg cursor-pointer"
+                    >
+                      <option value="auto">Tự nhận diện ({templates.length})</option>
+                      {templates.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 )}
               </div>
             </div>
 
-            {rosterProgress && rosterProgress.totalStudents > 0 && (
-              <div className="h-1.5 w-full rounded-full bg-subtle overflow-hidden">
-                <motion.div
-                  className="h-full rounded-full bg-lime"
-                  initial={{ width: 0 }}
-                  animate={{ width: `${Math.min(100, completionPct)}%` }}
-                  transition={{ duration: 0.45, ease: 'easeOut' }}
-                />
+            {/* Key Stats Banner with Number Ticker */}
+            <Card tone="surface" padding="md" radius="sm" spotlight="ochre" className="border-border-ochre/60 space-y-3">
+              <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
+                    <span className="w-2 h-2 rounded-full bg-ochre shrink-0" aria-hidden="true" />
+                    <span>
+                      {rosterProgress && rosterProgress.totalStudents > 0
+                        ? `Tiến độ lớp (${completionPct}%)`
+                        : 'Thống kê kỳ thi đang chấm'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono tabular-nums">
+                    <span className="text-xl sm:text-2xl font-extrabold text-ink tracking-tight">
+                      {rosterProgress && rosterProgress.totalStudents > 0 ? (
+                        <>
+                          <NumberTicker
+                            value={rosterProgress.gradedFromRosterCount}
+                            durationMs={600}
+                            triggerKey={activeExam.id}
+                          />
+                          /{rosterProgress.totalStudents} HS
+                        </>
+                      ) : (
+                        <NumberTicker
+                          value={activeStats.count}
+                          durationMs={600}
+                          suffix=" bài đã chấm"
+                          triggerKey={activeExam.id}
+                        />
+                      )}
+                    </span>
+                    {activeStats.count > 0 ? (
+                      <span className="px-2.5 py-0.5 rounded-lg bg-ochre-soft text-ochre border border-border-ochre text-sm sm:text-base font-bold">
+                        <NumberTicker
+                          value={activeStats.average}
+                          decimals={2}
+                          durationMs={600}
+                          prefix="TB "
+                          suffix="đ"
+                          triggerKey={activeExam.id}
+                        />
+                      </span>
+                    ) : (
+                      <span className="text-xs sm:text-sm text-ink-muted font-sans">
+                        {activeExam.answerKeys.length} mã đề sẵn sàng
+                      </span>
+                    )}
+                    {rosterProgress && rosterProgress.totalStudents > 0 && (
+                      <span className="text-xs text-ink-muted font-sans">
+                        {rosterProgress.missingStudents.length > 0
+                          ? `Còn ${rosterProgress.missingStudents.length} em`
+                          : 'Đủ sĩ số'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {activeStats.count > 0 ? (
+                    <Button
+                      type="button"
+                      variant="ochre"
+                      size="sm"
+                      onClick={() => onNavigate('results')}
+                      icon={<BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />}
+                    >
+                      Xem bảng điểm
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="ochre"
+                      size="sm"
+                      onClick={() => onNavigate('keys')}
+                      icon={<KeyRound className="w-3.5 h-3.5" aria-hidden="true" />}
+                    >
+                      Nhập đáp án
+                    </Button>
+                  )}
+                </div>
               </div>
-            )}
-          </Card>
-        </div>
-      )}
+
+              {rosterProgress && rosterProgress.totalStudents > 0 && (
+                <div className="relative z-10 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
+                  <motion.div
+                    className="h-full rounded-full bg-lime"
+                    initial={{ width: 0 }}
+                    animate={{ width: `${Math.min(100, completionPct)}%` }}
+                    transition={{ duration: 0.45, ease: 'easeOut' }}
+                  />
+                </div>
+              )}
+            </Card>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Exam List Section */}
       <section className="space-y-3.5">
@@ -428,23 +466,55 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                   padding="md"
                   radius="card"
                   interactive
-                  className="flex flex-col justify-between gap-4"
+                  spotlight={isSelected ? 'ochre' : 'lime'}
+                  className="overflow-hidden flex flex-col justify-between gap-4"
                 >
+                  {cardRipple?.examId === exam.id && (
+                    <span
+                      key={cardRipple.key}
+                      aria-hidden="true"
+                      className="card-ripple-wave"
+                      style={{ left: cardRipple.x, top: cardRipple.y }}
+                    />
+                  )}
                   <button
                     type="button"
-                    onClick={() => onSelectExam(exam.id)}
-                    className="focus-ring rounded-card-sm flex-1 min-w-0 text-left space-y-2 cursor-pointer"
+                    onClick={(e) => {
+                      const cardEl = e.currentTarget.parentElement;
+                      if (cardEl) {
+                        const rect = cardEl.getBoundingClientRect();
+                        setCardRipple({
+                          examId: exam.id,
+                          x: e.clientX - rect.left,
+                          y: e.clientY - rect.top,
+                          key: Date.now(),
+                        });
+                      }
+                      onSelectExam(exam.id);
+                    }}
+                    className="focus-ring relative z-10 rounded-card-sm flex-1 min-w-0 text-left space-y-2 cursor-pointer"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 text-xs text-ink-muted min-w-0">
                         <span className="font-semibold text-ink-secondary truncate">{exam.subject}</span>
                         <span className="font-mono tabular-nums shrink-0">{exam.date}</span>
                       </div>
-                      {isSelected && (
-                        <StatusBadge tone="ochre" size="sm">
-                          Đang chọn
-                        </StatusBadge>
-                      )}
+                      <AnimatePresence>
+                        {isSelected && (
+                          <motion.span
+                            key={`selected-${exam.id}`}
+                            initial={{ scale: 0.72, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            exit={{ scale: 0.8, opacity: 0 }}
+                            transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                            className="inline-flex shrink-0"
+                          >
+                            <StatusBadge tone="ochre" size="sm">
+                              Đang chọn
+                            </StatusBadge>
+                          </motion.span>
+                        )}
+                      </AnimatePresence>
                     </div>
 
                     <h3 className="font-display text-base sm:text-lg font-semibold text-ink tracking-tight line-clamp-2">
@@ -468,7 +538,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                     </div>
                   </button>
 
-                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-border-subtle/70">
+                  <div className="relative z-10 flex items-center justify-between gap-2 pt-3 border-t border-border-subtle/70">
                     <span className="text-xs text-ink-muted font-mono tabular-nums">
                       Thang {computeTotalMax(exam.config).toFixed(2)}đ
                     </span>

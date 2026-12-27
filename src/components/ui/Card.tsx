@@ -9,6 +9,7 @@ export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   padding?: CardPadding;
   radius?: CardRadius;
   interactive?: boolean;
+  spotlight?: 'lime' | 'ochre' | false;
 }
 
 const TONE_CLASSES: Record<CardTone, string> = {
@@ -38,8 +39,10 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(
       padding = 'md',
       radius = 'card',
       interactive = false,
+      spotlight = false,
       className = '',
       children,
+      onPointerMove,
       ...rest
     },
     ref
@@ -54,10 +57,24 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(
             : 'transition-all duration-150 hover:border-border-strong hover:shadow-soft'
       : '';
 
+    const spotlightClass = spotlight
+      ? `spotlight-card ${spotlight === 'ochre' ? 'spotlight-ochre' : 'spotlight-lime'}`
+      : '';
+
+    const handlePointerMove: React.PointerEventHandler<HTMLDivElement> = (e) => {
+      if (spotlight) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        e.currentTarget.style.setProperty('--spot-x', `${e.clientX - rect.left}px`);
+        e.currentTarget.style.setProperty('--spot-y', `${e.clientY - rect.top}px`);
+      }
+      onPointerMove?.(e);
+    };
+
     return (
       <div
         ref={ref}
-        className={`${RADIUS_CLASSES[radius]} ${TONE_CLASSES[tone]} ${PADDING_CLASSES[padding]} ${interactiveClass} ${className}`}
+        onPointerMove={spotlight || onPointerMove ? handlePointerMove : undefined}
+        className={`${RADIUS_CLASSES[radius]} ${TONE_CLASSES[tone]} ${PADDING_CLASSES[padding]} ${interactiveClass} ${spotlightClass} ${className}`}
         {...rest}
       >
         {children}

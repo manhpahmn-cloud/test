@@ -21,6 +21,7 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   loading?: boolean;
   icon?: React.ReactNode;
   fullWidth?: boolean;
+  laserScan?: boolean;
 }
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
@@ -60,6 +61,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       loading = false,
       icon,
       fullWidth = false,
+      laserScan = false,
       children,
       disabled,
       className = '',
@@ -73,13 +75,17 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         type={type}
         disabled={disabled || loading}
-        className={`focus-ring inline-flex items-center justify-center font-semibold transition-all duration-150 ease-out active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap shrink-0 cursor-pointer ${
+        className={`focus-ring btn-spring inline-flex items-center justify-center font-semibold disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap shrink-0 cursor-pointer ${
           fullWidth ? 'w-full' : ''
-        } ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+        } ${laserScan ? 'btn-laser-scan' : ''} ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
         {...rest}
       >
         {loading ? (
           <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+        ) : laserScan && icon ? (
+          <span className="laser-icon-box" aria-hidden="true">
+            {icon}
+          </span>
         ) : (
           icon
         )}

@@ -9,7 +9,7 @@ import {
   Loader2,
   Settings,
 } from 'lucide-react';
-import { MotionConfig, motion } from 'motion/react';
+import { LayoutGroup, MotionConfig, motion } from 'motion/react';
 import type { AppTab, ScanMode } from './types/exam';
 import { useExamStore } from './hooks/useExamStore';
 import { useThemeMode } from './hooks/useThemeMode';
@@ -20,6 +20,7 @@ import { EmptyState } from './components/ui/EmptyState';
 import { ConfirmDialog } from './components/ui/ConfirmDialog';
 import { ToastProvider } from './components/ui/ToastProvider';
 import { SkeletonBlock } from './components/ui/SkeletonBlock';
+import { AmbientFireflies } from './components/ui/AmbientFireflies';
 
 const loadAnswerKeysView = () =>
   import('./components/AnswerKeysView').then((m) => ({ default: m.AnswerKeysView }));
@@ -42,10 +43,19 @@ const SettingsDrawer = lazy(loadSettingsDrawer);
 const RosterDrawerModal = lazy(loadRosterDrawerModal);
 
 const ViewLoadingFallback: React.FC = () => (
-  <div className="bg-surface border border-border-subtle rounded-card p-6 space-y-4 shadow-card">
-    <div className="flex items-center gap-2.5 text-sm text-ink-secondary">
-      <Loader2 className="w-4 h-4 animate-spin text-brand-text" aria-hidden="true" />
-      <span>Đang tải...</span>
+  <div
+    role="status"
+    aria-label="Đang tải dữ liệu"
+    className="bg-surface border border-border-subtle rounded-card p-6 space-y-4 shadow-card overflow-hidden"
+  >
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2 text-xs text-ink-secondary">
+        <span className="font-medium">Đang chuẩn bị không gian chấm bài...</span>
+        <span className="w-2 h-2 rounded-full bg-ochre animate-pulse" aria-hidden="true" />
+      </div>
+      <div className="h-1 w-full rounded-full scanning-bar-track">
+        <div className="scanning-bar-beam rounded-full" />
+      </div>
     </div>
     <SkeletonBlock variant="card" className="h-28" />
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -57,9 +67,14 @@ const ViewLoadingFallback: React.FC = () => (
 
 const ModalLoadingFallback: React.FC = () => (
   <div className="fixed inset-0 z-50 flex items-center justify-center bg-forest-deep/55 dark:bg-black/70 backdrop-blur-xs">
-    <div className="bg-surface border border-border-subtle rounded-xl px-5 py-3 shadow-modal flex items-center gap-2.5 text-sm font-semibold text-ink">
-      <Loader2 className="w-4 h-4 animate-spin text-brand-text" aria-hidden="true" />
-      <span>Đang mở...</span>
+    <div
+      role="status"
+      className="bg-surface border border-border-subtle rounded-xl px-5 py-3.5 shadow-modal min-w-[200px] space-y-2"
+    >
+      <div className="text-xs font-semibold text-ink">Đang mở...</div>
+      <div className="h-1 w-full rounded-full scanning-bar-track">
+        <div className="scanning-bar-beam rounded-full" />
+      </div>
     </div>
   </div>
 );
@@ -141,7 +156,8 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <ToastProvider>
         <div className="relative min-h-screen bg-canvas text-ink flex flex-col">
-          {/* Subtle painterly canvas-grain texture */}
+          {/* Subtle painterly canvas-grain texture + twilight ambient fireflies */}
+          <AmbientFireflies />
           <div aria-hidden="true" className="fixed inset-0 z-50 canvas-grain" />
 
           {/* Desktop Top Navigation Bar */}
@@ -161,49 +177,55 @@ export default function App() {
                 <span>Chấm Thi 2025</span>
               </a>
 
-              <nav
-                aria-label="Điều hướng chính"
-                className="flex items-center gap-1 p-1 rounded-xl bg-subtle border border-border-subtle"
-              >
-                {NAV_ITEMS.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => navigateTab(item.id)}
-                      aria-current={isActive ? 'page' : undefined}
-                      className={`focus-ring relative inline-flex items-center gap-1.5 min-h-[38px] px-4 py-1.5 rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        isActive
-                          ? 'text-lime-ink font-semibold'
-                          : 'text-ink-secondary hover:text-ink font-medium'
-                      }`}
-                    >
-                      {isActive && (
-                        <motion.span
-                          layoutId="desktop-nav-pill"
-                          transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                          aria-hidden="true"
-                          className="absolute inset-0 rounded-lg bg-lime shadow-card"
-                        />
-                      )}
-                      <Icon className="relative z-10 w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span className="relative z-10">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </nav>
+              <LayoutGroup id="desktop-nav">
+                <nav
+                  aria-label="Điều hướng chính"
+                  className="flex items-center gap-1 p-1 rounded-xl bg-subtle border border-border-subtle"
+                >
+                  {NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => navigateTab(item.id)}
+                        aria-current={isActive ? 'page' : undefined}
+                        className={`focus-ring btn-spring relative inline-flex items-center gap-1.5 min-h-[38px] px-4 py-1.5 rounded-lg text-sm whitespace-nowrap shrink-0 cursor-pointer ${
+                          isActive
+                            ? 'text-lime-ink font-semibold'
+                            : 'text-ink-secondary hover:text-ink font-medium'
+                        }`}
+                      >
+                        {isActive && (
+                          <motion.span
+                            layoutId="desktop-nav-pill"
+                            transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.8 }}
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-lg bg-lime shadow-card"
+                          />
+                        )}
+                        <Icon className="relative z-10 w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span className="relative z-10">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+              </LayoutGroup>
 
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowSettings(true)}
                   title="Trạng thái đồng bộ đám mây"
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-1.5 rounded-xl bg-subtle hover:bg-mint border border-border-subtle text-xs font-medium text-ink-secondary hover:text-ink transition whitespace-nowrap cursor-pointer"
+                  className={`focus-ring btn-spring relative overflow-hidden inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-1.5 rounded-xl border border-border-subtle text-xs font-medium text-ink-secondary hover:text-ink whitespace-nowrap cursor-pointer ${
+                    store.syncStatus === 'syncing'
+                      ? 'skeleton-shimmer text-ink border-border-mint'
+                      : 'bg-subtle hover:bg-mint'
+                  }`}
                 >
                   {store.syncStatus === 'syncing' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-text" aria-hidden="true" />
+                    <span className="w-2 h-2 rounded-full bg-lime animate-pulse shrink-0" aria-hidden="true" />
                   ) : store.cloudUser ? (
                     <Cloud
                       className={`w-3.5 h-3.5 ${
@@ -223,7 +245,7 @@ export default function App() {
                   onClick={() => setShowSettings(true)}
                   aria-label="Mở Cài đặt & Dữ liệu"
                   title="Cài đặt"
-                  className="focus-ring w-10 h-10 rounded-xl bg-mint/80 hover:bg-mint border border-border-mint/60 text-brand-text flex items-center justify-center transition active:scale-[0.96] shrink-0 cursor-pointer"
+                  className="focus-ring btn-spring w-10 h-10 rounded-xl bg-mint/80 hover:bg-mint border border-border-mint/60 text-brand-text flex items-center justify-center shrink-0 cursor-pointer"
                 >
                   <Settings className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -232,6 +254,7 @@ export default function App() {
                   type="button"
                   variant="lime"
                   size="md"
+                  laserScan
                   onClick={() => openScanner('grade')}
                   icon={<Camera className="w-4 h-4 shrink-0" aria-hidden="true" />}
                 >
@@ -400,50 +423,52 @@ export default function App() {
       </main>
 
       {/* Mobile Floating Pill Bottom Navigation (Forest pill + bright lime active pill) */}
-      <nav
-        aria-label="Thanh điều hướng di động"
-        className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 pointer-events-none px-4 pb-safe"
-      >
-        <div className="pointer-events-auto max-w-sm mx-auto mb-2 bg-nav-pill rounded-2xl p-1.5 shadow-nav border border-border-mint/30">
-          <div className="grid grid-cols-4 items-center gap-1">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => navigateTab(item.id)}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`focus-ring relative min-h-[48px] px-2 py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-                    isActive ? 'text-nav-active-ink' : 'text-nav-ink/90 hover:text-nav-ink'
-                  }`}
-                >
-                  {isActive && (
-                    <motion.span
-                      layoutId="mobile-nav-pill"
-                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                      aria-hidden="true"
-                      className="absolute inset-0 rounded-xl bg-nav-active shadow-soft"
-                    />
-                  )}
-                  <Icon
-                    className={`relative z-10 w-5 h-5 ${isActive ? 'stroke-[2.3]' : 'stroke-[1.9]'}`}
-                    aria-hidden="true"
-                  />
-                  <span
-                    className={`relative z-10 text-[10px] leading-none whitespace-nowrap ${
-                      isActive ? 'font-bold' : 'font-medium opacity-90'
+      <LayoutGroup id="mobile-nav">
+        <nav
+          aria-label="Thanh điều hướng di động"
+          className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 pointer-events-none px-4 pb-safe"
+        >
+          <div className="pointer-events-auto max-w-sm mx-auto mb-2 bg-nav-pill rounded-2xl p-1.5 shadow-nav border border-border-mint/30">
+            <div className="grid grid-cols-4 items-center gap-1">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTab(item.id)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`focus-ring btn-spring relative min-h-[48px] px-2 py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                      isActive ? 'text-nav-active-ink' : 'text-nav-ink/90 hover:text-nav-ink'
                     }`}
                   >
-                    {item.label}
-                  </span>
-                </button>
-              );
-            })}
+                    {isActive && (
+                      <motion.span
+                        layoutId="mobile-nav-pill"
+                        transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.8 }}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-xl bg-nav-active shadow-soft"
+                      />
+                    )}
+                    <Icon
+                      className={`relative z-10 w-5 h-5 ${isActive ? 'stroke-[2.3]' : 'stroke-[1.9]'}`}
+                      aria-hidden="true"
+                    />
+                    <span
+                      className={`relative z-10 text-[10px] leading-none whitespace-nowrap ${
+                        isActive ? 'font-bold' : 'font-medium opacity-90'
+                      }`}
+                    >
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      </nav>
+        </nav>
+      </LayoutGroup>
 
       {showSettings && (
         <Suspense fallback={<ModalLoadingFallback />}>
