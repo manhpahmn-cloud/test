@@ -5,6 +5,7 @@ export type ButtonVariant =
   | 'primary'
   | 'lime'
   | 'forest'
+  | 'ochre'
   | 'mint'
   | 'surface'
   | 'secondary'
@@ -24,29 +25,31 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    'bg-brand hover:bg-brand-hover text-white border border-transparent shadow-card',
+    'bg-brand hover:bg-brand-hover text-[#F2EFE9] border border-border-mint/40 shadow-card',
   lime:
     'bg-lime hover:bg-lime-hover text-lime-ink font-bold border border-transparent shadow-soft',
   forest:
-    'bg-forest hover:bg-forest-deep text-white border border-transparent shadow-card',
+    'bg-forest hover:bg-forest-deep text-[#F2EFE9] border border-border-mint/40 shadow-card',
+  ochre:
+    'bg-ochre-soft hover:bg-ochre/20 text-ochre border border-border-ochre',
   mint:
     'bg-mint hover:bg-mint-strong text-brand-text border border-border-mint/80',
   surface:
-    'bg-surface hover:bg-mint text-ink border border-transparent shadow-card',
+    'bg-surface hover:bg-mint text-ink border border-border-subtle shadow-card',
   secondary:
-    'bg-subtle hover:bg-mint text-ink border border-transparent',
+    'bg-subtle hover:bg-mint text-ink border border-border-subtle/80',
   outline:
     'bg-surface hover:bg-subtle text-ink border border-border-subtle hover:border-border-strong',
   ghost:
     'bg-transparent hover:bg-subtle text-ink-secondary hover:text-ink border border-transparent',
   danger:
-    'bg-danger hover:brightness-95 dark:hover:brightness-105 text-white dark:text-[#1C0609] border border-transparent shadow-card',
+    'bg-danger hover:brightness-95 dark:hover:brightness-105 text-[#F2EFE9] dark:text-[#1C0609] border border-transparent shadow-card',
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  sm: 'min-h-[40px] px-3.5 py-1.5 text-xs gap-1.5 rounded-full',
-  md: 'min-h-[44px] px-5 py-2 text-sm gap-2 rounded-full',
-  lg: 'min-h-[50px] px-6 py-2.5 text-sm gap-2 rounded-full',
+  sm: 'min-h-[38px] px-3.5 py-1.5 text-xs gap-1.5 rounded-lg',
+  md: 'min-h-[42px] px-4.5 py-2 text-sm gap-2 rounded-xl',
+  lg: 'min-h-[48px] px-5.5 py-2.5 text-sm gap-2 rounded-xl',
 };
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(

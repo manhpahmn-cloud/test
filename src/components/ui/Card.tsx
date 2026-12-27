@@ -1,6 +1,6 @@
 import React from 'react';
 
-export type CardTone = 'surface' | 'mint' | 'subtle' | 'forest';
+export type CardTone = 'surface' | 'mint' | 'subtle' | 'forest' | 'ochre';
 export type CardPadding = 'none' | 'sm' | 'md' | 'lg';
 export type CardRadius = 'card' | 'sm';
 
@@ -14,8 +14,9 @@ export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
 const TONE_CLASSES: Record<CardTone, string> = {
   surface: 'bg-surface text-ink border border-border-subtle shadow-card',
   mint: 'bg-mint text-ink border border-border-mint/80',
-  subtle: 'bg-subtle text-ink border border-border-subtle/70',
-  forest: 'bg-forest-banner text-white border border-white/10 shadow-soft',
+  subtle: 'bg-subtle text-ink border border-border-subtle/80',
+  forest: 'bg-forest-banner text-[#F2EFE9] border border-border-mint/40 shadow-soft',
+  ochre: 'bg-ochre-soft text-ink border border-border-ochre shadow-card',
 };
 
 const PADDING_CLASSES: Record<CardPadding, string> = {
@@ -48,7 +49,9 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(
         ? 'transition-all duration-150 hover:bg-mint-strong/80 hover:border-border-mint'
         : tone === 'forest'
           ? 'transition-all duration-150 hover:brightness-105'
-          : 'transition-all duration-150 hover:border-border-strong hover:shadow-soft'
+          : tone === 'ochre'
+            ? 'transition-all duration-150 hover:border-ochre/60 hover:shadow-soft'
+            : 'transition-all duration-150 hover:border-border-strong hover:shadow-soft'
       : '';
 
     return (

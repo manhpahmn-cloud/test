@@ -3,121 +3,129 @@
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 :root {
-  /* Surfaces — Pure white & pastel botanical mint hierarchy */
-  --bg-canvas: #F7FAF7;
-  --bg-surface: #FFFFFF;
-  --bg-subtle: #ECF5ED;
-  --bg-mint: #DBF6DD;
-  --bg-mint-strong: #C6EEC9;
-  --bg-forest: #144520;
-  --bg-forest-deep: #0B2D14;
+  /* Surfaces — Giấy dó & Sơn mài sáng */
+  --bg-canvas: #F3EFE4;
+  --bg-surface: #FAF7EE;
+  --bg-subtle: #EAE3D2;
+  --bg-mint: #E2EAD9;
+  --bg-mint-strong: #D3E0C6;
+  --bg-forest: #1F3524;
+  --bg-forest-deep: #152418;
 
-  /* Hairline Borders — 1px natural sage tints */
-  --border-subtle: #DCE8DE;
-  --border-strong: #BFD4C3;
-  --border-mint: #B9E6BD;
+  /* Hairline Borders — 1px warm paper & moss tints */
+  --border-subtle: #D8D1C0;
+  --border-strong: #BFB6A0;
+  --border-mint: #C3D4B3;
 
-  /* Ink — Deep organic charcoal-forest (zero slate/blue) */
-  --text-primary: #0F1F14;
-  --text-secondary: #3B5242;
-  --text-muted: #5E7565;
+  /* Ink — Deep organic charcoal-forest (zero pure black or cold slate) */
+  --text-primary: #1E241E;
+  --text-secondary: #4B5246;
+  --text-muted: #72776B;
 
-  /* Brand — Forest Primary + Bright Leaf Lime CTA */
-  --brand-primary: #155326;
-  --brand-primary-hover: #0F3E1C;
-  --brand-primary-text: #166530;
-  --brand-primary-soft: #E3F5E4;
+  /* Brand — Deep Forest Primary + Botanical Lime CTA + Honey Ochre Accent */
+  --brand-primary: #1F3524;
+  --brand-primary-hover: #152418;
+  --brand-primary-text: #1F4E29;
+  --brand-primary-soft: #E2EAD9;
 
-  --brand-lime: #58DC5C;
-  --brand-lime-hover: #45CA49;
-  --brand-lime-ink: #0B2913;
-  --brand-lime-soft: #D6F5D8;
+  --brand-lime: #5DA844;
+  --brand-lime-hover: #4F9438;
+  --brand-lime-ink: #111E13;
+  --brand-lime-soft: rgba(93, 168, 68, 0.14);
+
+  --brand-ochre: #B58428;
+  --brand-ochre-soft: rgba(181, 132, 40, 0.12);
+  --border-ochre: rgba(181, 132, 40, 0.35);
 
   /* Floating Bottom Nav Pill */
-  --nav-pill-bg: #1F5E2B;
-  --nav-pill-active: #58DC5C;
-  --nav-pill-ink: #FFFFFF;
-  --nav-pill-active-ink: #0B2913;
+  --nav-pill-bg: #1F3524;
+  --nav-pill-active: #5DA844;
+  --nav-pill-ink: #FAF7EE;
+  --nav-pill-active-ink: #111E13;
 
-  /* Semantic Status — Harmonious organic tones */
-  --semantic-success: #157A34;
-  --semantic-success-soft: #E1F7E5;
-  --semantic-warning: #A65D00;
-  --semantic-warning-soft: #FEF5E1;
-  --semantic-danger: #C42B3B;
-  --semantic-danger-soft: #FDECEF;
-  --semantic-info: #1C6B4B;
-  --semantic-info-soft: #E2F4EC;
+  /* Semantic Status — Harmonious archival tones */
+  --semantic-success: #256D34;
+  --semantic-success-soft: #E2EAD9;
+  --semantic-warning: #A66A14;
+  --semantic-warning-soft: #F7ECD6;
+  --semantic-danger: #B3343E;
+  --semantic-danger-soft: #F6E2E3;
+  --semantic-info: #225E4A;
+  --semantic-info-soft: #DFECE6;
 
-  /* Natural Flat Elevation */
-  --shadow-card: 0 1px 2px rgba(15, 31, 20, 0.04);
-  --shadow-soft: 0 4px 14px -4px rgba(15, 45, 22, 0.08);
-  --shadow-nav: 0 10px 28px -8px rgba(11, 45, 20, 0.28);
-  --shadow-modal: 0 20px 40px -12px rgba(11, 42, 19, 0.18);
+  /* Gallery-Frame Elevation */
+  --shadow-card: 0 1px 2px rgba(30, 36, 30, 0.05);
+  --shadow-soft: 0 6px 16px -4px rgba(30, 36, 30, 0.10);
+  --shadow-nav: 0 10px 28px -8px rgba(21, 36, 24, 0.32);
+  --shadow-modal: 0 20px 40px -12px rgba(21, 36, 24, 0.22);
 
   color-scheme: light;
 }
 
 [data-theme="dark"] {
-  /* Surfaces — Midnight forest botanical hierarchy (zero slate/blue/indigo) */
-  --bg-canvas: #08110B;
-  --bg-surface: #101D14;
-  --bg-subtle: #17281D;
-  --bg-mint: #152E1C;
-  --bg-mint-strong: #1D3E26;
-  --bg-forest: #1B4726;
-  --bg-forest-deep: #0D2814;
+  /* Surfaces — Botanical Oil & Canvas (Tranh Sơn dầu Rừng Sâu) */
+  --bg-canvas: #161D17;
+  --bg-surface: #1D261E;
+  --bg-subtle: #242F25;
+  --bg-mint: #212D23;
+  --bg-mint-strong: #2A392C;
+  --bg-forest: #1A2B1D;
+  --bg-forest-deep: #111A13;
 
   /* Hairline Borders */
-  --border-subtle: #213728;
-  --border-strong: #304E3A;
-  --border-mint: #264C31;
+  --border-subtle: #324034;
+  --border-strong: #445646;
+  --border-mint: #3C523E;
 
-  /* Ink */
-  --text-primary: #EFF7F0;
-  --text-secondary: #B4CBB9;
-  --text-muted: #7F9A86;
+  /* Ink — Unbleached canvas warm whites (zero #FFFFFF or cold slate) */
+  --text-primary: #F2EFE9;
+  --text-secondary: #C6C1B5;
+  --text-muted: #8F9588;
 
-  /* Brand — Forest Primary + Bright Leaf Lime CTA */
-  --brand-primary: #227A3A;
-  --brand-primary-hover: #2A8F45;
-  --brand-primary-text: #67E56B;
-  --brand-primary-soft: rgba(92, 224, 96, 0.14);
+  /* Brand — Forest Primary + Botanical Lime CTA + Honey Ochre Accent */
+  --brand-primary: #26422A;
+  --brand-primary-hover: #305335;
+  --brand-primary-text: #88D466;
+  --brand-primary-soft: rgba(136, 212, 102, 0.14);
 
-  --brand-lime: #5CE060;
-  --brand-lime-hover: #70E874;
-  --brand-lime-ink: #071E0D;
-  --brand-lime-soft: rgba(92, 224, 96, 0.16);
+  --brand-lime: #88D466;
+  --brand-lime-hover: #9BE07A;
+  --brand-lime-ink: #111A12;
+  --brand-lime-soft: rgba(136, 212, 102, 0.16);
+
+  --brand-ochre: #D4A359;
+  --brand-ochre-soft: rgba(212, 163, 89, 0.14);
+  --border-ochre: rgba(212, 163, 89, 0.35);
 
   /* Floating Bottom Nav Pill */
-  --nav-pill-bg: #173B20;
-  --nav-pill-active: #5CE060;
-  --nav-pill-ink: #DCEEE0;
-  --nav-pill-active-ink: #071E0D;
+  --nav-pill-bg: #1A2B1D;
+  --nav-pill-active: #88D466;
+  --nav-pill-ink: #F2EFE9;
+  --nav-pill-active-ink: #111A12;
 
   /* Semantic Status */
-  --semantic-success: #5CE060;
-  --semantic-success-soft: #12351C;
-  --semantic-warning: #F5BC42;
-  --semantic-warning-soft: #332509;
-  --semantic-danger: #F87181;
-  --semantic-danger-soft: #3A1219;
-  --semantic-info: #4AD6A2;
-  --semantic-info-soft: #103227;
+  --semantic-success: #88D466;
+  --semantic-success-soft: rgba(136, 212, 102, 0.14);
+  --semantic-warning: #D4A359;
+  --semantic-warning-soft: rgba(212, 163, 89, 0.14);
+  --semantic-danger: #E67A7A;
+  --semantic-danger-soft: rgba(230, 122, 122, 0.14);
+  --semantic-info: #6BC4A6;
+  --semantic-info-soft: rgba(107, 196, 166, 0.14);
 
-  /* Natural Flat Elevation */
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --shadow-soft: 0 6px 18px -6px rgba(0, 0, 0, 0.42);
-  --shadow-nav: 0 12px 30px -8px rgba(0, 0, 0, 0.65);
-  --shadow-modal: 0 22px 44px -12px rgba(0, 0, 0, 0.65);
+  /* Oil & Canvas Elevation */
+  --shadow-card: 0 1px 2px rgba(10, 15, 11, 0.32);
+  --shadow-soft: 0 8px 20px -6px rgba(10, 15, 11, 0.48);
+  --shadow-nav: 0 12px 30px -8px rgba(8, 12, 9, 0.72);
+  --shadow-modal: 0 22px 44px -12px rgba(8, 12, 9, 0.72);
 
   color-scheme: dark;
 }
 
 @theme {
-  /* Typography — Geometric Vietnamese-first sans + crisp tabular mono */
-  --font-sans: "Plus Jakarta Sans", "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-display: "Plus Jakarta Sans", "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  /* Typography — Editorial serif display + Vietnamese-first sans + tabular mono */
+  --font-sans: "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Newsreader", Georgia, "Times New Roman", serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Core Surface & Ink Tokens (backward-compatible) */
@@ -134,7 +142,7 @@
   --color-brand-text: var(--brand-primary-text);
   --color-brand-soft: var(--brand-primary-soft);
 
-  /* Organic Mint, Forest & Leaf Lime Tokens */
+  /* Organic Moss, Forest, Botanical Lime & Honey Ochre Tokens */
   --color-mint: var(--bg-mint);
   --color-mint-strong: var(--bg-mint-strong);
   --color-border-mint: var(--border-mint);
@@ -144,6 +152,9 @@
   --color-lime-hover: var(--brand-lime-hover);
   --color-lime-ink: var(--brand-lime-ink);
   --color-lime-soft: var(--brand-lime-soft);
+  --color-ochre: var(--brand-ochre);
+  --color-ochre-soft: var(--brand-ochre-soft);
+  --color-border-ochre: var(--border-ochre);
 
   /* Floating Nav Pill Tokens */
   --color-nav-pill: var(--nav-pill-bg);
@@ -161,10 +172,10 @@
   --color-info: var(--semantic-info);
   --color-info-soft: var(--semantic-info-soft);
 
-  /* Radii Scale */
-  --radius-card: 1.5rem;
-  --radius-card-sm: 1.25rem;
-  --radius-input: 0.9375rem;
+  /* Gallery-Frame Radii Scale */
+  --radius-card: 1rem;
+  --radius-card-sm: 0.75rem;
+  --radius-input: 0.625rem;
   --radius-pill: 9999px;
 }
 
@@ -191,8 +202,25 @@
   padding-top: env(safe-area-inset-top);
 }
 
+/* Painterly Materials — Linen/Canvas Grain & Warm Twilight Vignette */
+.canvas-grain {
+  pointer-events: none;
+  opacity: 0.03;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+}
+
+.bg-twilight-canvas {
+  background:
+    radial-gradient(120% 90% at 85% 0%, rgba(212, 163, 89, 0.12) 0%, rgba(212, 163, 89, 0) 58%),
+    radial-gradient(90% 80% at 10% 100%, rgba(136, 212, 102, 0.07) 0%, rgba(136, 212, 102, 0) 60%),
+    linear-gradient(155deg, var(--bg-forest) 0%, var(--bg-forest-deep) 100%);
+}
+
 .bg-forest-banner {
-  background: linear-gradient(135deg, var(--bg-forest) 0%, var(--bg-forest-deep) 100%);
+  background:
+    radial-gradient(110% 85% at 88% 8%, rgba(212, 163, 89, 0.13) 0%, rgba(212, 163, 89, 0) 56%),
+    linear-gradient(145deg, var(--bg-forest) 0%, var(--bg-forest-deep) 100%);
 }
 
 .shadow-card {
@@ -259,7 +287,7 @@
 
   body {
     background: #ffffff !important;
-    color: #0F1F14 !important;
+    color: #1E241E !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -280,13 +308,13 @@
 
   .print-table th,
   .print-table td {
-    border: 1px solid #BFD4C3;
+    border: 1px solid #BFB6A0;
     padding: 5px 7px;
     text-align: left;
   }
 
   .print-table th {
-    background-color: #ECF5ED !important;
+    background-color: #EAE3D2 !important;
     font-weight: 600;
   }
 

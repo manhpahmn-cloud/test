@@ -107,7 +107,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div
-                    className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${iconBadgeClass}`}
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${iconBadgeClass}`}
                   >
                     <Icon className="w-4 h-4" aria-hidden={true} />
                   </div>
@@ -121,7 +121,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                         toast.onAction?.();
                         dismissToast(toast.id);
                       }}
-                      className="focus-ring min-h-[32px] px-3 py-1 rounded-full text-xs font-semibold text-brand-text bg-mint hover:bg-mint-strong transition-all duration-150 active:scale-[0.97] whitespace-nowrap cursor-pointer"
+                      className="focus-ring min-h-[32px] px-3 py-1 rounded-lg text-xs font-semibold text-brand-text bg-mint hover:bg-mint-strong border border-border-mint/70 transition-all duration-150 active:scale-[0.97] whitespace-nowrap cursor-pointer"
                     >
                       {toast.actionLabel}
                     </button>
@@ -130,7 +130,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     type="button"
                     onClick={() => dismissToast(toast.id)}
                     aria-label="Đóng thông báo"
-                    className="focus-ring min-h-[32px] min-w-[32px] flex items-center justify-center rounded-full text-ink-muted hover:text-ink hover:bg-subtle transition-all duration-150 active:scale-[0.95] cursor-pointer"
+                    className="focus-ring min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-all duration-150 active:scale-[0.95] cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>

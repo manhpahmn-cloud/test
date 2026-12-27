@@ -2874,7 +2874,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                                   }
                                   className={`focus-ring min-h-[44px] min-w-[44px] rounded-full text-xs font-semibold flex items-center justify-center ${
                                     sel === ch
-                                      ? 'bg-brand text-white'
+                                      ? 'bg-brand text-[#F2EFE9]'
                                       : 'bg-subtle text-ink-secondary hover:bg-border-subtle/70'
                                   }`}
                                 >
@@ -2930,7 +2930,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                                     }
                                     className={`focus-ring flex-1 min-h-[44px] rounded-md font-semibold ${
                                       row[sk] === opt
-                                        ? 'bg-brand text-white'
+                                        ? 'bg-brand text-[#F2EFE9]'
                                         : 'bg-surface border border-border-subtle text-ink-secondary'
                                     }`}
                                   >

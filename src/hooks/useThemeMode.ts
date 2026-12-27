@@ -11,12 +11,12 @@ export interface UseThemeModeResult {
   toggleTheme: () => void;
 }
 
-const LIGHT_THEME_COLOR = '#F7FAF7';
-const DARK_THEME_COLOR = '#08110B';
+const LIGHT_THEME_COLOR = '#F3EFE4';
+const DARK_THEME_COLOR = '#161D17';
 
 function readInitialTheme(): ThemeMode {
   if (typeof window === 'undefined') {
-    return 'light';
+    return 'dark';
   }
   try {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -26,13 +26,7 @@ function readInitialTheme(): ThemeMode {
   } catch {
     // ignore storage errors
   }
-  if (
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  ) {
-    return 'dark';
-  }
-  return 'light';
+  return 'dark';
 }
 
 function applyThemeToDocument(theme: ThemeMode): void {

@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
-  ArrowRight,
   BarChart3,
   Camera,
   ChevronDown,
@@ -192,35 +191,34 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Pastel Mint Hero Card + Dark Forest Stats Banner */}
+      {/* Warm Twilight Hero Card + Key Stats Strip */}
       {activeExam && activeStats && (
         <div className="space-y-3.5">
-          <Card tone="mint" padding="lg" radius="card" className="space-y-5">
+          <div className="bg-twilight-canvas border border-border-mint/50 rounded-card p-5 sm:p-7 shadow-soft text-[#F2EFE9] space-y-5">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
               <div className="space-y-2 max-w-2xl">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <StatusBadge tone="brand" size="sm" dot className="bg-surface text-brand-text border-border-mint/80">
+                <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                  <StatusBadge tone="ochre" size="sm" dot>
                     Kỳ thi đang chấm
                   </StatusBadge>
-                  <span className="font-semibold text-ink-secondary">{activeExam.subject}</span>
-                  <span aria-hidden="true" className="text-ink-muted">·</span>
-                  <span className="font-mono tabular-nums text-ink-muted">{activeExam.date}</span>
+                  <span className="font-semibold text-[#F2EFE9]/90">{activeExam.subject}</span>
+                  <span className="font-mono tabular-nums text-[#C6C1B5]">{activeExam.date}</span>
                 </div>
 
                 <h1
-                  className="text-2xl sm:text-3xl font-extrabold tracking-tight text-ink leading-tight"
+                  className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#F2EFE9] leading-tight"
                   style={{ textWrap: 'balance' }}
                 >
                   {activeExam.name}
                 </h1>
 
-                <p className="text-xs sm:text-sm text-ink-secondary font-mono tabular-nums">
-                  {activeExam.answerKeys.length} mã đề · P.I {activeExam.config.part1Count} · P.II{' '}
-                  {activeExam.config.part2Count} · P.III {activeExam.config.part3Count}
+                <p className="text-xs sm:text-sm text-[#C6C1B5] font-mono tabular-nums">
+                  {activeExam.answerKeys.length} mã đề — P.I {activeExam.config.part1Count}, P.II{' '}
+                  {activeExam.config.part2Count}, P.III {activeExam.config.part3Count}
                   {activeExam.config.includePart4Essay
-                    ? ` · Tự luận ${activeExam.config.part4MaxPoints}đ`
+                    ? `, Tự luận ${activeExam.config.part4MaxPoints}đ`
                     : ''}{' '}
-                  · Thang {computeTotalMax(activeExam.config).toFixed(2)}đ
+                  (Thang {computeTotalMax(activeExam.config).toFixed(2)}đ)
                 </p>
               </div>
 
@@ -232,8 +230,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                   onClick={() => onNavigate('scan')}
                   icon={<Camera className="w-4 h-4" aria-hidden="true" />}
                 >
-                  <span>Quét phiếu ngay</span>
-                  <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  Quét phiếu ngay
                 </Button>
                 <Button
                   type="button"
@@ -249,15 +246,15 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
             </div>
 
             {/* Quiet contextual quick actions */}
-            <div className="pt-4 border-t border-border-mint/80 flex flex-wrap items-center justify-between gap-3">
+            <div className="pt-4 border-t border-[#F2EFE9]/15 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   data-testid="exams-open-roster-btn"
                   onClick={onOpenRoster}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full bg-surface/85 hover:bg-surface border border-border-mint/80 text-xs font-semibold text-brand-text transition whitespace-nowrap cursor-pointer"
+                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#F2EFE9]/10 hover:bg-[#F2EFE9]/18 border border-[#F2EFE9]/20 text-xs font-semibold text-[#F2EFE9] transition whitespace-nowrap cursor-pointer"
                 >
-                  <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <Users className="w-3.5 h-3.5 shrink-0 text-lime" aria-hidden="true" />
                   <span>
                     {rosterProgress && rosterProgress.totalStudents > 0
                       ? `Danh sách lớp (${rosterProgress.totalStudents})`
@@ -268,7 +265,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                 <button
                   type="button"
                   onClick={openConfigModal}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full bg-surface/75 hover:bg-surface border border-border-mint/70 text-xs font-medium text-ink-secondary hover:text-ink transition whitespace-nowrap cursor-pointer"
+                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#F2EFE9]/8 hover:bg-[#F2EFE9]/16 border border-[#F2EFE9]/15 text-xs font-medium text-[#C6C1B5] hover:text-[#F2EFE9] transition whitespace-nowrap cursor-pointer"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Cấu trúc điểm</span>
@@ -277,7 +274,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full bg-surface/75 hover:bg-surface border border-border-mint/70 text-xs font-medium text-ink-secondary hover:text-ink transition whitespace-nowrap cursor-pointer"
+                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#F2EFE9]/8 hover:bg-[#F2EFE9]/16 border border-[#F2EFE9]/15 text-xs font-medium text-[#C6C1B5] hover:text-[#F2EFE9] transition whitespace-nowrap cursor-pointer"
                 >
                   <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Đồng bộ & Mẫu phiếu</span>
@@ -286,7 +283,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
 
               {templates.length > 0 && onUpdateTemplate && (
                 <div className="inline-flex items-center gap-2">
-                  <label htmlFor="active-exam-template-select" className="text-xs font-medium text-ink-secondary whitespace-nowrap">
+                  <label htmlFor="active-exam-template-select" className="text-xs font-medium text-[#C6C1B5] whitespace-nowrap">
                     Mẫu phiếu:
                   </label>
                   <select
@@ -294,7 +291,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                     data-testid="active-exam-template-select"
                     value={activeExam.templateId || 'auto'}
                     onChange={(e) => onUpdateTemplate(activeExam.id, e.target.value)}
-                    className="focus-ring min-h-[38px] max-w-[200px] px-3 py-1 text-base sm:text-xs font-semibold text-ink bg-surface border border-border-mint rounded-full cursor-pointer"
+                    className="focus-ring min-h-[38px] max-w-[200px] px-3 py-1 text-base sm:text-xs font-semibold text-ink bg-surface border border-border-subtle rounded-lg cursor-pointer"
                   >
                     <option value="auto">Tự nhận diện ({templates.length})</option>
                     {templates.map((tpl) => (
@@ -306,37 +303,37 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                 </div>
               )}
             </div>
-          </Card>
+          </div>
 
-          {/* Dark Forest Stats Banner */}
-          <Card tone="forest" padding="md" radius="sm" className="space-y-3">
+          {/* Key Stats Banner */}
+          <Card tone="surface" padding="md" radius="sm" className="border-border-ochre/60 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
               <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2 text-xs font-medium text-white/75">
-                  <span className="w-2 h-2 rounded-full bg-lime shrink-0" aria-hidden="true" />
+                <div className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
+                  <span className="w-2 h-2 rounded-full bg-ochre shrink-0" aria-hidden="true" />
                   <span>
                     {rosterProgress && rosterProgress.totalStudents > 0
-                      ? `Tiến độ lớp · ${completionPct}%`
+                      ? `Tiến độ lớp (${completionPct}%)`
                       : 'Thống kê kỳ thi đang chấm'}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 font-mono tabular-nums">
-                  <span className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono tabular-nums">
+                  <span className="text-xl sm:text-2xl font-extrabold text-ink tracking-tight">
                     {rosterProgress && rosterProgress.totalStudents > 0
                       ? `${rosterProgress.gradedFromRosterCount}/${rosterProgress.totalStudents} HS`
                       : `${activeStats.count} bài đã chấm`}
                   </span>
                   {activeStats.count > 0 ? (
-                    <span className="text-sm sm:text-base font-bold text-lime">
+                    <span className="px-2.5 py-0.5 rounded-lg bg-ochre-soft text-ochre border border-border-ochre text-sm sm:text-base font-bold">
                       TB {activeStats.average.toFixed(2)}đ
                     </span>
                   ) : (
-                    <span className="text-xs sm:text-sm text-white/75 font-sans">
+                    <span className="text-xs sm:text-sm text-ink-muted font-sans">
                       {activeExam.answerKeys.length} mã đề sẵn sàng
                     </span>
                   )}
                   {rosterProgress && rosterProgress.totalStudents > 0 && (
-                    <span className="text-xs text-white/70 font-sans">
+                    <span className="text-xs text-ink-muted font-sans">
                       {rosterProgress.missingStudents.length > 0
                         ? `Còn ${rosterProgress.missingStudents.length} em`
                         : 'Đủ sĩ số'}
@@ -349,20 +346,20 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                 {activeStats.count > 0 ? (
                   <Button
                     type="button"
-                    variant="surface"
+                    variant="ochre"
                     size="sm"
                     onClick={() => onNavigate('results')}
-                    icon={<BarChart3 className="w-3.5 h-3.5 text-brand-text" aria-hidden="true" />}
+                    icon={<BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />}
                   >
                     Xem bảng điểm
                   </Button>
                 ) : (
                   <Button
                     type="button"
-                    variant="surface"
+                    variant="ochre"
                     size="sm"
                     onClick={() => onNavigate('keys')}
-                    icon={<KeyRound className="w-3.5 h-3.5 text-brand-text" aria-hidden="true" />}
+                    icon={<KeyRound className="w-3.5 h-3.5" aria-hidden="true" />}
                   >
                     Nhập đáp án
                   </Button>
@@ -371,7 +368,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
             </div>
 
             {rosterProgress && rosterProgress.totalStudents > 0 && (
-              <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+              <div className="h-1.5 w-full rounded-full bg-subtle overflow-hidden">
                 <motion.div
                   className="h-full rounded-full bg-lime"
                   initial={{ width: 0 }}
@@ -388,7 +385,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
       <section className="space-y-3.5">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-base sm:text-lg font-bold text-ink tracking-tight">
+            <h2 className="font-display text-lg sm:text-xl font-semibold text-ink tracking-tight">
               Danh sách kỳ thi ({exams.length})
             </h2>
             <p className="text-xs text-ink-muted mt-0.5">
@@ -427,7 +424,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
               return (
                 <Card
                   key={exam.id}
-                  tone={isSelected ? 'mint' : 'surface'}
+                  tone={isSelected ? 'ochre' : 'surface'}
                   padding="md"
                   radius="card"
                   interactive
@@ -439,33 +436,32 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                     className="focus-ring rounded-card-sm flex-1 min-w-0 text-left space-y-2 cursor-pointer"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs text-ink-muted min-w-0">
+                      <div className="flex items-center gap-2.5 text-xs text-ink-muted min-w-0">
                         <span className="font-semibold text-ink-secondary truncate">{exam.subject}</span>
-                        <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums shrink-0">{exam.date}</span>
                       </div>
                       {isSelected && (
-                        <StatusBadge tone="lime" size="sm">
+                        <StatusBadge tone="ochre" size="sm">
                           Đang chọn
                         </StatusBadge>
                       )}
                     </div>
 
-                    <h3 className="text-base font-bold text-ink tracking-tight line-clamp-2">
+                    <h3 className="font-display text-base sm:text-lg font-semibold text-ink tracking-tight line-clamp-2">
                       {exam.name}
                     </h3>
 
                     <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs font-mono tabular-nums text-ink-secondary">
-                      <span className="px-2.5 py-0.5 rounded-full bg-surface/85 border border-border-subtle">
+                      <span className="px-2.5 py-0.5 rounded-lg bg-surface/85 border border-border-subtle">
                         {exam.answerKeys.length} mã đề
                       </span>
-                      <span className="px-2.5 py-0.5 rounded-full bg-surface/85 border border-border-subtle">
+                      <span className="px-2.5 py-0.5 rounded-lg bg-surface/85 border border-border-subtle">
                         {rProg.totalStudents > 0
                           ? `${rProg.gradedFromRosterCount}/${rProg.totalStudents} HS`
                           : `${stats.count} bài`}
                       </span>
                       {stats.count > 0 && (
-                        <span className="px-2.5 py-0.5 rounded-full bg-surface font-bold text-brand-text border border-border-mint/70">
+                        <span className="px-2.5 py-0.5 rounded-lg bg-ochre-soft font-bold text-ochre border border-border-ochre">
                           TB {stats.average.toFixed(2)}đ
                         </span>
                       )}
@@ -483,7 +479,7 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                           type="button"
                           onClick={() => setPendingDeleteExam(exam)}
                           aria-label={`Xóa kỳ thi ${exam.name}`}
-                          className="focus-ring w-10 h-10 flex items-center justify-center text-ink-muted hover:text-danger hover:bg-danger-soft rounded-full transition cursor-pointer"
+                          className="focus-ring w-10 h-10 flex items-center justify-center text-ink-muted hover:text-danger hover:bg-danger-soft rounded-lg transition cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -571,8 +567,8 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                   Gán lớp từ Kho Danh sách (tùy chọn)
                 </span>
                 {selectedClassIds.length > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-brand-text font-semibold">
-                    Đã chọn {selectedClassIds.length} lớp · {selectedCreateRosterCount} HS
+                  <span className="text-xs font-mono tabular-nums text-ochre font-semibold">
+                    Đã chọn {selectedClassIds.length} lớp ({selectedCreateRosterCount} HS)
                   </span>
                 )}
               </div>
@@ -586,9 +582,9 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
                       type="button"
                       onClick={() => toggleCreateClassId(cls.id)}
                       aria-pressed={selected}
-                      className={`focus-ring min-h-[38px] px-3.5 py-1.5 rounded-full border text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer ${
+                      className={`focus-ring min-h-[38px] px-3.5 py-1.5 rounded-lg border text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer ${
                         selected
-                          ? 'border-transparent bg-lime text-lime-ink'
+                          ? 'border-border-ochre bg-ochre-soft text-ochre'
                           : 'border-border-subtle bg-subtle text-ink-secondary hover:bg-mint/70 hover:text-ink'
                       }`}
                     >

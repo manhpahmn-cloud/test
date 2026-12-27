@@ -571,7 +571,7 @@ export const RosterDrawerModal: React.FC<RosterDrawerModalProps> = ({
                             type="button"
                             onClick={() => handleSaveInlineEdit(sbd)}
                             aria-label="Lưu sửa học sinh"
-                            className="focus-ring min-h-[38px] min-w-[38px] flex items-center justify-center text-white bg-brand hover:bg-brand-hover rounded-lg transition"
+                            className="focus-ring min-h-[38px] min-w-[38px] flex items-center justify-center text-[#F2EFE9] bg-brand hover:bg-brand-hover rounded-lg transition"
                           >
                             <Check className="w-4 h-4" />
                           </button>

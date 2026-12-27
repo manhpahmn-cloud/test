@@ -10,7 +10,7 @@ export interface SkeletonBlockProps {
 
 const RADIUS_CLASSES: Record<SkeletonVariant, string> = {
   rect: 'rounded-input',
-  pill: 'rounded-full',
+  pill: 'rounded-lg',
   circle: 'rounded-full',
   card: 'rounded-card',
 };

@@ -9,6 +9,7 @@ export type StatusBadgeTone =
   | 'mint'
   | 'lime'
   | 'forest'
+  | 'ochre'
   | 'neutral';
 
 export interface StatusBadgeProps {
@@ -28,7 +29,8 @@ const TONE_CLASSES: Record<StatusBadgeTone, string> = {
   brand: 'bg-brand-soft text-brand-text border-border-mint/80',
   mint: 'bg-mint text-brand-text border-border-mint',
   lime: 'bg-lime text-lime-ink border-transparent font-semibold',
-  forest: 'bg-forest text-white border-transparent',
+  forest: 'bg-forest text-[#F2EFE9] border-border-mint/40',
+  ochre: 'bg-ochre-soft text-ochre border-border-ochre',
   neutral: 'bg-subtle text-ink-secondary border-border-subtle',
 };
 
@@ -41,6 +43,7 @@ const DOT_CLASSES: Record<StatusBadgeTone, string> = {
   mint: 'bg-brand-text',
   lime: 'bg-lime-ink',
   forest: 'bg-lime',
+  ochre: 'bg-ochre',
   neutral: 'bg-ink-muted',
 };
 
@@ -59,7 +62,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
 }) => {
   return (
     <span
-      className={`inline-flex items-center rounded-full border font-medium whitespace-nowrap leading-tight ${SIZE_CLASSES[size]} ${TONE_CLASSES[tone]} ${className}`}
+      className={`inline-flex items-center rounded-lg border font-medium whitespace-nowrap leading-tight ${SIZE_CLASSES[size]} ${TONE_CLASSES[tone]} ${className}`}
     >
       {dot && (
         <span

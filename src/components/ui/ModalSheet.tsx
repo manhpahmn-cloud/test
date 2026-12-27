@@ -14,16 +14,16 @@ export interface ModalSheetProps {
   footer?: React.ReactNode;
   children: React.ReactNode;
   bodyClassName?: string;
-  headerTone?: 'surface' | 'mint';
+  headerTone?: 'surface' | 'mint' | 'ochre';
 }
 
 const PANEL_CLASSES: Record<ModalSheetSize, string> = {
-  sm: 'w-full sm:max-w-md max-h-[90vh] rounded-t-[28px] sm:rounded-card',
-  md: 'w-full sm:max-w-lg max-h-[90vh] rounded-t-[28px] sm:rounded-card',
-  lg: 'w-full sm:max-w-2xl max-h-[92vh] rounded-t-[28px] sm:rounded-card',
-  xl: 'w-full sm:max-w-5xl max-h-[92vh] rounded-t-[28px] sm:rounded-card',
+  sm: 'w-full sm:max-w-md max-h-[90vh] rounded-t-2xl sm:rounded-card',
+  md: 'w-full sm:max-w-lg max-h-[90vh] rounded-t-2xl sm:rounded-card',
+  lg: 'w-full sm:max-w-2xl max-h-[92vh] rounded-t-2xl sm:rounded-card',
+  xl: 'w-full sm:max-w-5xl max-h-[92vh] rounded-t-2xl sm:rounded-card',
   drawer:
-    'w-full sm:max-w-md max-h-[90vh] sm:max-h-none sm:h-full rounded-t-[28px] sm:rounded-none sm:rounded-l-card',
+    'w-full sm:max-w-md max-h-[90vh] sm:max-h-none sm:h-full rounded-t-2xl sm:rounded-none sm:rounded-l-card',
 };
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -129,17 +129,19 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             className={`${PANEL_CLASSES[size]} bg-surface border border-border-subtle shadow-modal flex flex-col overflow-hidden outline-none`}
           >
-            <div className="w-11 h-1.5 bg-border-strong/80 rounded-full mx-auto mt-3 sm:hidden shrink-0" />
+            <div className="w-10 h-1 bg-border-strong/80 rounded-sm mx-auto mt-3 sm:hidden shrink-0" />
 
             <div
               className={`px-5 sm:px-6 py-4 border-b flex items-start justify-between gap-3 shrink-0 ${
                 headerTone === 'mint'
                   ? 'bg-mint/70 border-border-mint/70'
-                  : 'bg-surface border-border-subtle'
+                  : headerTone === 'ochre'
+                    ? 'bg-ochre-soft/70 border-border-ochre'
+                    : 'bg-surface border-border-subtle'
               }`}
             >
               <div className="min-w-0 pt-0.5">
-                <h2 id={titleId} className="text-base sm:text-lg font-bold text-ink tracking-tight">
+                <h2 id={titleId} className="font-display text-lg sm:text-xl font-semibold text-ink tracking-tight">
                   {title}
                 </h2>
                 {subtitle && (
@@ -150,7 +152,7 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label={closeLabel}
-                className="focus-ring min-h-[40px] min-w-[40px] -mr-1 -mt-0.5 flex items-center justify-center bg-subtle hover:bg-mint text-ink-secondary hover:text-ink rounded-full transition-all duration-150 active:scale-[0.95] shrink-0 cursor-pointer"
+                className="focus-ring min-h-[38px] min-w-[38px] -mr-1 -mt-0.5 flex items-center justify-center bg-subtle hover:bg-mint text-ink-secondary hover:text-ink border border-border-subtle/80 rounded-lg transition-all duration-150 active:scale-[0.95] shrink-0 cursor-pointer"
               >
                 <X className="w-4.5 h-4.5" aria-hidden="true" />
               </button>

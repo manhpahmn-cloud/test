@@ -9,7 +9,7 @@ export interface EmptyStateProps {
   onAction?: () => void;
   actionIcon?: React.ReactNode;
   actionVariant?: ButtonVariant;
-  surface?: 'surface' | 'mint';
+  surface?: 'surface' | 'mint' | 'ochre';
   className?: string;
 }
 
@@ -27,12 +27,16 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   const containerClass =
     surface === 'mint'
       ? 'bg-mint border-border-mint/80'
-      : 'bg-surface border-border-subtle shadow-card';
+      : surface === 'ochre'
+        ? 'bg-ochre-soft border-border-ochre shadow-card'
+        : 'bg-surface border-border-subtle shadow-card';
 
   const iconContainerClass =
     surface === 'mint'
       ? 'bg-surface text-brand-text border border-border-mint/80 shadow-card'
-      : 'bg-mint text-brand-text border border-border-mint/70';
+      : surface === 'ochre'
+        ? 'bg-surface text-ochre border border-border-ochre shadow-card'
+        : 'bg-mint text-brand-text border border-border-mint/70';
 
   return (
     <div
@@ -40,13 +44,13 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
     >
       {icon && (
         <div
-          className={`w-14 h-14 rounded-full mx-auto flex items-center justify-center ${iconContainerClass}`}
+          className={`w-14 h-14 rounded-xl mx-auto flex items-center justify-center ${iconContainerClass}`}
         >
           {icon}
         </div>
       )}
       <div className="space-y-1.5">
-        <h2 className="text-base sm:text-lg font-bold text-ink tracking-tight">
+        <h2 className="font-display text-lg sm:text-xl font-semibold text-ink tracking-tight">
           {title}
         </h2>
         <p className="text-sm text-ink-secondary leading-relaxed max-w-sm mx-auto">

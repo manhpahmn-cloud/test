@@ -313,9 +313,9 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs sm:text-sm text-ink-muted">
-            {exam.name} · {exam.subject}
+            {exam.name} — {exam.subject}
           </p>
-          <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-ink">
+          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-ink">
             Đáp án theo mã đề
           </h1>
         </div>
@@ -407,10 +407,10 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                     setSelectedCode(k.code);
                     setPasteNotice('');
                   }}
-                  className={`focus-ring min-h-[40px] px-4 py-1.5 text-sm font-mono font-bold rounded-full transition active:scale-[0.98] whitespace-nowrap cursor-pointer ${
+                  className={`focus-ring min-h-[40px] px-4 py-1.5 text-sm font-mono font-bold rounded-lg border transition active:scale-[0.98] whitespace-nowrap cursor-pointer ${
                     isSelected
-                      ? 'bg-lime text-lime-ink shadow-card'
-                      : 'bg-subtle text-ink-secondary hover:bg-mint hover:text-ink'
+                      ? 'bg-ochre-soft text-ochre border-border-ochre shadow-card'
+                      : 'bg-subtle text-ink-secondary border-border-subtle hover:bg-mint hover:text-ink'
                   }`}
                 >
                   {k.code}
@@ -434,7 +434,7 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                 setCodeError('');
               }}
               placeholder="Mã đề 4 số"
-              className="focus-ring w-32 min-h-[42px] px-3.5 py-2 text-base sm:text-sm font-mono tabular-nums bg-subtle text-ink border border-border-subtle rounded-full focus:bg-surface focus:border-brand"
+              className="focus-ring w-32 min-h-[42px] px-3.5 py-2 text-base sm:text-sm font-mono tabular-nums bg-subtle text-ink border border-border-subtle rounded-lg focus:bg-surface focus:border-brand"
             />
             <Button
               type="submit"
@@ -456,29 +456,22 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
         {activeKey && (
           <div className="pt-3 border-t border-border-subtle space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-ink-secondary">
-              <div className="flex items-center gap-2.5 flex-wrap font-mono tabular-nums">
+              <div className="flex items-center gap-3 flex-wrap font-mono tabular-nums">
                 <span className="font-bold text-ink">Mã đề {activeKey.code}</span>
-                <span aria-hidden="true" className="text-border-strong">·</span>
                 <span>
                   P.I {filledP1}/{exam.config.part1Count}
                 </span>
                 {exam.config.part2Count > 0 && (
-                  <>
-                    <span aria-hidden="true" className="text-border-strong">·</span>
-                    <span>
-                      P.II {filledP2}/{exam.config.part2Count * 4} ý
-                    </span>
-                  </>
+                  <span>
+                    P.II {filledP2}/{exam.config.part2Count * 4} ý
+                  </span>
                 )}
                 {exam.config.part3Count > 0 && (
-                  <>
-                    <span aria-hidden="true" className="text-border-strong">·</span>
-                    <span>
-                      P.III {filledP3}/{exam.config.part3Count}
-                    </span>
-                  </>
+                  <span>
+                    P.III {filledP3}/{exam.config.part3Count}
+                  </span>
                 )}
-                <span className="px-2 py-0.5 rounded-full bg-mint text-brand-text text-xs font-sans font-bold">
+                <span className="px-2 py-0.5 rounded-lg bg-ochre-soft text-ochre border border-border-ochre text-xs font-sans font-bold">
                   {keyCompletionPct}%
                 </span>
               </div>
@@ -487,7 +480,7 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                 <button
                   type="button"
                   onClick={handleDuplicateKey}
-                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-subtle hover:text-ink rounded-full transition whitespace-nowrap cursor-pointer"
+                  className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-subtle hover:text-ink rounded-lg transition whitespace-nowrap cursor-pointer"
                 >
                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Nhân bản</span>
@@ -497,7 +490,7 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                     type="button"
                     onClick={() => setPendingDeleteCode(activeKey.code)}
                     aria-label={`Xóa mã đề ${activeKey.code}`}
-                    className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger-soft rounded-full transition whitespace-nowrap cursor-pointer"
+                    className="focus-ring inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger-soft rounded-lg transition whitespace-nowrap cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Xóa mã</span>
@@ -703,9 +696,9 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                               aria-label={`Phần I Câu ${q} chọn ${ch}`}
                               aria-pressed={isSelected}
                               onClick={() => setPart1Answer(q, ch)}
-                              className={`focus-ring min-h-[42px] min-w-[42px] rounded-full text-sm font-bold transition active:scale-[0.95] flex items-center justify-center cursor-pointer ${
+                              className={`focus-ring min-h-[42px] min-w-[42px] rounded-lg text-sm font-bold transition active:scale-[0.95] flex items-center justify-center cursor-pointer ${
                                 isSelected
-                                  ? 'bg-forest text-white shadow-card'
+                                  ? 'bg-forest text-[#F2EFE9] border border-border-mint/60 shadow-card'
                                   : 'bg-subtle text-ink-secondary hover:bg-mint hover:text-ink'
                               }`}
                             >
@@ -756,7 +749,7 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                                 aria-label={`Phần II Câu ${q} ý ${sub} Đúng`}
                                 aria-pressed={val === 'D'}
                                 onClick={() => setPart2Answer(q, sub, 'D')}
-                                className={`focus-ring min-h-[40px] rounded-full text-xs font-bold transition active:scale-[0.97] cursor-pointer ${
+                                className={`focus-ring min-h-[40px] rounded-lg text-xs font-bold transition active:scale-[0.97] cursor-pointer ${
                                   val === 'D'
                                     ? 'bg-lime text-lime-ink shadow-card'
                                     : 'bg-surface border border-border-subtle text-ink-secondary hover:bg-mint/70'
@@ -769,9 +762,9 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                                 aria-label={`Phần II Câu ${q} ý ${sub} Sai`}
                                 aria-pressed={val === 'S'}
                                 onClick={() => setPart2Answer(q, sub, 'S')}
-                                className={`focus-ring min-h-[40px] rounded-full text-xs font-bold transition active:scale-[0.97] cursor-pointer ${
+                                className={`focus-ring min-h-[40px] rounded-lg text-xs font-bold transition active:scale-[0.97] cursor-pointer ${
                                   val === 'S'
-                                    ? 'bg-danger text-white dark:text-[#1C0609] shadow-card'
+                                    ? 'bg-danger text-[#F2EFE9] dark:text-[#1C0609] shadow-card'
                                     : 'bg-surface border border-border-subtle text-ink-secondary hover:bg-danger-soft/60'
                                 }`}
                               >

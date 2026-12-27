@@ -558,9 +558,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       <div className="no-print flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs sm:text-sm text-ink-muted">
-            {exam.name} · {exam.subject}
+            {exam.name} — {exam.subject}
           </p>
-          <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-ink">
+          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-ink">
             Bảng điểm
           </h1>
         </div>
@@ -597,7 +597,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               disabled={exam.papers.length === 0 || zipBusy}
               onClick={() => setShowMoreExport((v) => !v)}
               aria-expanded={showMoreExport}
-              className="focus-ring inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 text-sm font-semibold text-ink-secondary bg-surface border border-border-subtle hover:bg-subtle disabled:opacity-45 rounded-full transition whitespace-nowrap cursor-pointer"
+              className="focus-ring inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 text-sm font-semibold text-ink-secondary bg-surface border border-border-subtle hover:bg-subtle disabled:opacity-45 rounded-xl transition whitespace-nowrap cursor-pointer"
             >
               {zipBusy ? (
                 <>
@@ -767,8 +767,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               : stats.count}
           </p>
         </div>
-        <div className="bg-mint border border-border-mint/80 rounded-card p-4 sm:p-5">
-          <p className="text-xs font-semibold text-brand-text">Điểm trung bình</p>
+        <div className="bg-ochre-soft border border-border-ochre rounded-card p-4 sm:p-5">
+          <p className="text-xs font-semibold text-ochre">Điểm trung bình</p>
           <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-ink">
             {stats.count > 0 ? stats.average.toFixed(2) : '—'}
           </p>
@@ -779,8 +779,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             {stats.count > 0 ? `${stats.highest.toFixed(2)} / ${stats.lowest.toFixed(2)}` : '—'}
           </p>
         </div>
-        <div className="bg-forest-banner border border-white/10 rounded-card p-4 sm:p-5 shadow-soft">
-          <p className="text-xs font-medium text-white/75">Đạt từ trung bình</p>
+        <div className="bg-forest-banner border border-border-mint/40 rounded-card p-4 sm:p-5 shadow-soft">
+          <p className="text-xs font-medium text-[#C6C1B5]">Đạt từ trung bình</p>
           <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-lime">
             {stats.count > 0 ? `${stats.passRate}%` : '—'}
           </p>
@@ -821,7 +821,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     data-testid="results-code-filter"
                     value={codeFilter}
                     onChange={(e) => setCodeFilter(e.target.value)}
-                    className="focus-ring min-h-[38px] px-3 py-1 text-base sm:text-xs font-semibold text-ink-secondary bg-subtle border border-border-subtle rounded-full cursor-pointer"
+                    className="focus-ring min-h-[38px] px-3 py-1 text-base sm:text-xs font-semibold text-ink-secondary bg-subtle border border-border-subtle rounded-lg cursor-pointer"
                   >
                     <option value="all">Mọi mã đề</option>
                     {availableExamCodes.map((c) => (
@@ -837,14 +837,14 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     onChange={(e) =>
                       setScoreRangeFilter(e.target.value as 'all' | 'lt5' | '5to8' | 'gte8')
                     }
-                    className="focus-ring min-h-[38px] px-3 py-1 text-base sm:text-xs font-semibold text-ink-secondary bg-subtle border border-border-subtle rounded-full cursor-pointer"
+                    className="focus-ring min-h-[38px] px-3 py-1 text-base sm:text-xs font-semibold text-ink-secondary bg-subtle border border-border-subtle rounded-lg cursor-pointer"
                   >
                     <option value="all">Mọi mức điểm</option>
                     <option value="lt5">&lt; 5.0 điểm</option>
                     <option value="5to8">5.0 – &lt; 8.0</option>
                     <option value="gte8">&ge; 8.0 điểm</option>
                   </select>
-                  <div className="flex items-center gap-1 p-1 bg-subtle rounded-full border border-border-subtle">
+                  <div className="flex items-center gap-1 p-1 bg-subtle rounded-xl border border-border-subtle">
                     {(
                       [
                         ['recent', 'Mới nhất'],
@@ -856,7 +856,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         key={key}
                         type="button"
                         onClick={() => setSortBy(key)}
-                        className={`focus-ring min-h-[32px] px-3 py-1 text-xs font-semibold rounded-full transition whitespace-nowrap cursor-pointer ${
+                        className={`focus-ring min-h-[32px] px-3 py-1 text-xs font-semibold rounded-lg transition whitespace-nowrap cursor-pointer ${
                           sortBy === key
                             ? 'bg-lime text-lime-ink shadow-card'
                             : 'text-ink-secondary hover:text-ink'
@@ -1516,7 +1516,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           <div className="overflow-x-auto -mx-2 px-2">
             <table className="w-full min-w-[600px] text-left border-collapse">
               <thead>
-                <tr className="border-b border-border-subtle text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <tr className="border-b border-border-subtle text-xs font-semibold text-ink-muted">
                   <th className="py-2 pr-3">
                     {activeComparisonMode === 'classes' ? 'Lớp' : 'Kỳ thi'}
                   </th>
@@ -1983,7 +1983,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                                 onClick={() => setActiveP1Question(activeItem.question + 1)}
                                 className="focus-ring text-xs font-semibold text-brand-text hover:underline rounded px-1"
                               >
-                                Câu tiếp →
+                                Câu tiếp
                               </button>
                             )}
                             <button
@@ -2012,7 +2012,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                                 }}
                                 className={`focus-ring min-h-[44px] rounded-xl font-mono text-sm font-bold border transition ${
                                   isPicked
-                                    ? 'border-brand bg-brand text-white'
+                                    ? 'border-brand bg-brand text-[#F2EFE9]'
                                     : 'border-border-subtle bg-surface text-ink hover:border-brand'
                                 }`}
                               >

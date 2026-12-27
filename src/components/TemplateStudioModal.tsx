@@ -2209,7 +2209,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                     }
                     className={`focus-ring min-h-[40px] px-3 text-xs font-medium rounded-lg border transition whitespace-nowrap shrink-0 ${
                       selectedTarget.kind === 'sbd'
-                        ? 'bg-brand text-white border-brand'
+                        ? 'bg-brand text-[#F2EFE9] border-brand'
                         : draftGeom.sbdRegion
                           ? 'bg-surface text-ink-secondary border-border-strong hover:bg-subtle'
                           : 'bg-subtle text-ink-muted border-dashed border-border-strong'
@@ -2227,7 +2227,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                     }
                     className={`focus-ring min-h-[40px] px-3 text-xs font-medium rounded-lg border transition whitespace-nowrap shrink-0 ${
                       selectedTarget.kind === 'examCode'
-                        ? 'bg-brand text-white border-brand'
+                        ? 'bg-brand text-[#F2EFE9] border-brand'
                         : draftGeom.examCodeRegion
                           ? 'bg-surface text-ink-secondary border-border-strong hover:bg-subtle'
                           : 'bg-subtle text-ink-muted border-dashed border-border-strong'
@@ -2247,7 +2247,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                     }
                     className={`focus-ring min-h-[40px] px-3 text-xs font-medium rounded-lg border transition whitespace-nowrap shrink-0 ${
                       selectedTarget.kind === 'nameStrip'
-                        ? 'bg-brand text-white border-brand'
+                        ? 'bg-brand text-[#F2EFE9] border-brand'
                         : draftGeom.nameStripRegion
                           ? 'bg-surface text-ink-secondary border-border-strong hover:bg-subtle'
                           : 'bg-subtle text-ink-muted border-dashed border-border-strong'
@@ -2265,7 +2265,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                         onClick={() => setSelectedTarget({ kind: 'part1', index: idx })}
                         className={`focus-ring min-h-[40px] px-3 text-xs font-medium rounded-lg border transition whitespace-nowrap shrink-0 tabular-nums ${
                           active
-                            ? 'bg-brand text-white border-brand'
+                            ? 'bg-brand text-[#F2EFE9] border-brand'
                             : 'bg-surface text-ink-secondary border-border-strong hover:bg-subtle'
                         }`}
                       >
@@ -2283,7 +2283,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                         onClick={() => setSelectedTarget({ kind: 'part2', index: idx })}
                         className={`focus-ring min-h-[40px] px-3 text-xs font-medium rounded-lg border transition whitespace-nowrap shrink-0 tabular-nums ${
                           active
-                            ? 'bg-brand text-white border-brand'
+                            ? 'bg-brand text-[#F2EFE9] border-brand'
                             : 'bg-surface text-ink-secondary border-border-strong hover:bg-subtle'
                         }`}
                       >
@@ -2301,7 +2301,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                         onClick={() => setSelectedTarget({ kind: 'part3', index: idx })}
                         className={`focus-ring min-h-[40px] px-3 text-xs font-medium rounded-lg border transition whitespace-nowrap shrink-0 tabular-nums ${
                           active
-                            ? 'bg-brand text-white border-brand'
+                            ? 'bg-brand text-[#F2EFE9] border-brand'
                             : 'bg-surface text-ink-secondary border-border-strong hover:bg-subtle'
                         }`}
                       >
