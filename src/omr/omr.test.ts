@@ -3743,6 +3743,138 @@ test('Built-in Rọc Phách GDPT 2025 template: real photo 100% OMR accuracy, au
   }
 });
 
+test('Excel multi-sheet answer key import (MyLT 1201-1204) and unified quick paste (ABCD + ĐSĐS + Điền số)', async () => {
+  const XLSX = await import('xlsx');
+  const {
+    parseAnswerKeysFromExcelBuffer,
+    parseAnswerKeyMatrix,
+    parseUnifiedQuickPaste,
+  } = await import('../utils/answerKeyImport');
+
+  const baseConfig: ExamConfig = {
+    part1Count: 12,
+    part1PointsPerQ: 0.25,
+    part2Count: 4,
+    part2MaxPointsPerQ: 1,
+    part3Count: 4,
+    part3PointsPerQ: 0.5,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+
+  // 1. Build exact multi-sheet Excel workbook matching user's file (empty Sheet 1 + MyLT Sheet 2)
+  const myLtRows: (string | number)[][] = [
+    ['Câu\\Đề', '1201', '1202', '1203', '1204'],
+    [1, 'D', 'C', 'C', 'C'],
+    [2, 'C', 'B', 'B', 'D'],
+    [3, 'D', 'A', 'D', 'C'],
+    [4, 'D', 'C', 'B', 'C'],
+    [5, 'C', 'A', 'B', 'A'],
+    [6, 'C', 'C', 'A', 'C'],
+    [7, 'D', 'B', 'D', 'D'],
+    [8, 'C', 'A', 'D', 'A'],
+    [9, 'A', 'A', 'B', 'A'],
+    [10, 'D', 'B', 'A', 'C'],
+    [11, 'D', 'D', 'C', 'D'],
+    [12, 'B', 'B', 'C', 'A'],
+    [13, 'ĐSĐS', 'ĐSSĐ', 'ĐSSĐ', 'ĐSSĐ'],
+    [14, 'ĐSSĐ', 'ĐSSĐ', 'ĐSĐS', 'ĐĐĐS'],
+    [15, 'ĐSSĐ', 'ĐSĐS', 'ĐSSĐ', 'ĐSSĐ'],
+    [16, 'ĐĐĐS', 'ĐĐĐS', 'ĐĐĐS', 'ĐSĐS'],
+    [17, 2, 2, 3, 3],
+    [18, 13, '6,2', 13, 2],
+    [19, '6,2', 13, 2, '6,2'],
+    [20, 3, 3, '6,2', 13],
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([]), 'Trang_tính1');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(myLtRows), 'MyLT');
+  const xlsxBuf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+  const parsedWb = await parseAnswerKeysFromExcelBuffer(xlsxBuf, baseConfig);
+  assert.equal(parsedWb.selectedSheetName, 'MyLT');
+  assert.equal(parsedWb.keys.length, 4);
+  assert.deepEqual(
+    parsedWb.keys.map((k) => k.code),
+    ['1201', '1202', '1203', '1204']
+  );
+  assert.deepEqual(parsedWb.structure, { maxP1: 12, maxP2: 4, maxP3: 4 });
+
+  const key1201 = parsedWb.keys.find((k) => k.code === '1201')!;
+  assert.equal(key1201.part1[1], 'D');
+  assert.equal(key1201.part1[9], 'A');
+  assert.equal(key1201.part1[12], 'B');
+  assert.deepEqual(key1201.part2[1], { a: 'D', b: 'S', c: 'D', d: 'S' });
+  assert.deepEqual(key1201.part2[4], { a: 'D', b: 'D', c: 'D', d: 'S' });
+  assert.equal(key1201.part3[1], '2');
+  assert.equal(key1201.part3[2], '13');
+  assert.equal(key1201.part3[3], '6,2');
+  assert.equal(key1201.part3[4], '3');
+
+  const key1204 = parsedWb.keys.find((k) => k.code === '1204')!;
+  assert.equal(key1204.part1[12], 'A');
+  assert.deepEqual(key1204.part2[2], { a: 'D', b: 'D', c: 'D', d: 'S' });
+  assert.equal(key1204.part3[4], '13');
+
+  // 2. Multi-code table pasted directly via Ctrl+C from Excel (TSV)
+  const pastedTsv = myLtRows.map((r) => r.join('\t')).join('\n');
+  const multiPaste = parseUnifiedQuickPaste(pastedTsv, baseConfig);
+  assert.equal(multiPaste.mode, 'multi');
+  assert.equal(multiPaste.keys.length, 4);
+  assert.deepEqual(multiPaste.structure, { maxP1: 12, maxP2: 4, maxP3: 4 });
+  assert.equal(multiPaste.keys[0].part3[3], '6,2');
+
+  // 3. Single-code inline mixed paste (numbered ABCD + ĐSĐS + Điền số with decimals)
+  const mixedInline =
+    '1.D 2.C 3.D 4.D 5.C 6.C 7.D 8.C 9.A 10.D 11.D 12.B 13.ĐSĐS 14.ĐSSĐ 15.ĐSSĐ 16.ĐĐĐS 17.2 18.13 19.6,2 20.3';
+  const singleMixed = parseUnifiedQuickPaste(mixedInline, baseConfig);
+  assert.equal(singleMixed.mode, 'single');
+  assert.deepEqual(singleMixed.counts, { p1: 12, p2: 4, p3: 4 });
+  assert.equal(singleMixed.part1[1], 'D');
+  assert.equal(singleMixed.part1[12], 'B');
+  assert.deepEqual(singleMixed.part2[1], { a: 'D', b: 'S', c: 'D', d: 'S' });
+  assert.deepEqual(singleMixed.part2[4], { a: 'D', b: 'D', c: 'D', d: 'S' });
+  assert.equal(singleMixed.part3[1], '2');
+  assert.equal(singleMixed.part3[2], '13');
+  assert.equal(singleMixed.part3[3], '6,2');
+  assert.equal(singleMixed.part3[4], '3');
+
+  // 4. Sectioned paste with negative dot-decimal & labeled Part II
+  const sectioned = [
+    'Phần I: DCDDCCDCADDB',
+    'Phần II: 1. a-Đ b-S c-Đ d-S',
+    '2. ĐSSĐ',
+    'Phần III: -1.5; 13; 6,2; 3',
+  ].join('\n');
+  const parsedSectioned = parseUnifiedQuickPaste(sectioned, baseConfig);
+  assert.equal(parsedSectioned.mode, 'single');
+  assert.deepEqual(parsedSectioned.counts, { p1: 12, p2: 2, p3: 4 });
+  assert.deepEqual(parsedSectioned.part2[1], { a: 'D', b: 'S', c: 'D', d: 'S' });
+  assert.equal(parsedSectioned.part3[1], '-1,5');
+  assert.equal(parsedSectioned.part3[3], '6,2');
+
+  // 5. Per-sub-row Part II matrix (1a/1b/1c/1d)
+  const subRowMatrix = parseAnswerKeyMatrix(
+    [
+      ['Câu', '101'],
+      ['1', 'A'],
+      ['1a', 'Đ'],
+      ['1b', 'S'],
+      ['1c', 'Đ'],
+      ['1d', 'S'],
+      ['3', '-2,5'],
+    ],
+    baseConfig,
+    'SubRows'
+  );
+  assert.equal(subRowMatrix.keys.length, 1);
+  assert.equal(subRowMatrix.keys[0].code, '0101');
+  assert.equal(subRowMatrix.keys[0].part1[1], 'A');
+  assert.deepEqual(subRowMatrix.keys[0].part2[1], { a: 'D', b: 'S', c: 'D', d: 'S' });
+  assert.equal(subRowMatrix.keys[0].part3[1], '-2,5');
+});
+
 
 
 

@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { Camera, CheckCircle2, ClipboardPaste, Copy, FileUp, Plus, Trash2 } from 'lucide-react';
+import { Camera, CheckCircle2, ClipboardPaste, Copy, FileSpreadsheet, FileUp, Plus, Trash2 } from 'lucide-react';
 import type { AnswerKey, Exam, ExamConfig, Part1Choice, Part2Choice, Part2SubKey } from '../types/exam';
 import { createEmptyAnswerKey } from '../data/presets';
-import { parsePart1QuickInput, splitPart3ToColumns } from '../omr/scoring';
+import { splitPart3ToColumns } from '../omr/scoring';
+import { parseUnifiedQuickPaste } from '../utils/answerKeyImport';
 import { PdfAnswerImportModal } from './PdfAnswerImportModal';
+import { ExcelAnswerImportModal } from './ExcelAnswerImportModal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Button } from './ui/Button';
 
@@ -31,8 +33,10 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
   const [codeError, setCodeError] = useState('');
   const [showQuickPaste, setShowQuickPaste] = useState(false);
   const [quickPasteText, setQuickPasteText] = useState('');
+  const [syncPasteConfig, setSyncPasteConfig] = useState(exam.papers.length === 0);
   const [pasteNotice, setPasteNotice] = useState('');
   const [showPdfImport, setShowPdfImport] = useState(false);
+  const [showExcelImport, setShowExcelImport] = useState(false);
   const [importNotice, setImportNotice] = useState('');
   const [pendingDeleteCode, setPendingDeleteCode] = useState<string | null>(null);
   const [part3Drafts, setPart3Drafts] = useState<Record<number, string>>({});
@@ -170,19 +174,113 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
     commitPart3Answer(q, draft);
   };
 
+  const quickPastePreview = useMemo(() => {
+    if (!quickPasteText.trim()) return null;
+    return parseUnifiedQuickPaste(quickPasteText, exam.config);
+  }, [quickPasteText, exam.config]);
+
+  const pasteStructureDiffers = useMemo(() => {
+    if (!quickPastePreview) return false;
+    const s = quickPastePreview.structure;
+    const hasAny = s.maxP1 > 0 || s.maxP2 > 0 || s.maxP3 > 0;
+    if (!hasAny) return false;
+    if (quickPastePreview.mode === 'multi') {
+      return (
+        s.maxP1 !== exam.config.part1Count ||
+        s.maxP2 !== exam.config.part2Count ||
+        s.maxP3 !== exam.config.part3Count
+      );
+    }
+    // In single mode, only offer config sync when multiple parts were pasted or count exceeds current
+    const partKinds =
+      (s.maxP1 > 0 ? 1 : 0) + (s.maxP2 > 0 ? 1 : 0) + (s.maxP3 > 0 ? 1 : 0);
+    if (partKinds >= 2) {
+      return (
+        s.maxP1 !== exam.config.part1Count ||
+        s.maxP2 !== exam.config.part2Count ||
+        s.maxP3 !== exam.config.part3Count
+      );
+    }
+    return (
+      s.maxP1 > exam.config.part1Count ||
+      s.maxP2 > exam.config.part2Count ||
+      s.maxP3 > exam.config.part3Count
+    );
+  }, [exam.config, quickPastePreview]);
+
   const handleApplyQuickPaste = () => {
-    if (!activeKey) return;
-    const parsed = parsePart1QuickInput(quickPasteText, exam.config.part1Count);
-    const count = Object.keys(parsed).length;
-    if (count === 0) {
-      setPasteNotice('Không tìm thấy ký tự đáp án A, B, C, D hợp lệ.');
+    if (!quickPastePreview) {
+      setPasteNotice('Hãy dán chuỗi đáp án (ABCD, ĐSĐS, điền số) hoặc bảng copy từ Excel.');
       return;
     }
-    onUpsertKey({
+
+    if (quickPastePreview.mode === 'multi') {
+      const s = quickPastePreview.structure;
+      const nextConfig: ExamConfig | undefined =
+        syncPasteConfig && pasteStructureDiffers
+          ? {
+              ...exam.config,
+              part1Count: s.maxP1,
+              part2Count: s.maxP2,
+              part3Count: s.maxP3,
+            }
+          : undefined;
+      onImportKeysBatch(quickPastePreview.keys, nextConfig);
+      if (quickPastePreview.keys.length > 0) {
+        setSelectedCode(quickPastePreview.keys[0].code);
+      }
+      const codesText = quickPastePreview.keys.map((k) => k.code).join(', ');
+      setImportNotice(
+        `Đã dán bảng ${quickPastePreview.keys.length} mã đề (${codesText}) · ${s.maxP1} P.I, ${s.maxP2} P.II, ${s.maxP3} P.III${
+          nextConfig ? ' và đồng bộ số câu kỳ thi.' : '.'
+        }`
+      );
+      setPasteNotice('');
+      setQuickPasteText('');
+      setShowQuickPaste(false);
+      return;
+    }
+
+    if (!activeKey) return;
+    const { counts, part1, part2, part3, structure } = quickPastePreview;
+    if (counts.p1 === 0 && counts.p2 === 0 && counts.p3 === 0) {
+      setPasteNotice(
+        'Không tìm thấy đáp án hợp lệ (A/B/C/D, ĐSĐS hoặc số). Vui lòng kiểm tra lại định dạng.'
+      );
+      return;
+    }
+
+    const updatedKey: AnswerKey = {
       ...activeKey,
-      part1: { ...activeKey.part1, ...parsed },
-    });
-    setPasteNotice(`Đã điền nhanh ${count} câu Phần I cho mã đề ${activeKey.code}.`);
+      part1: { ...activeKey.part1, ...part1 },
+      part2: { ...activeKey.part2, ...part2 },
+      part3: { ...activeKey.part3, ...part3 },
+    };
+
+    const nextConfig: ExamConfig | undefined =
+      syncPasteConfig && pasteStructureDiffers
+        ? {
+            ...exam.config,
+            part1Count: structure.maxP1 > 0 ? structure.maxP1 : exam.config.part1Count,
+            part2Count: structure.maxP2 > 0 ? structure.maxP2 : exam.config.part2Count,
+            part3Count: structure.maxP3 > 0 ? structure.maxP3 : exam.config.part3Count,
+          }
+        : undefined;
+
+    if (nextConfig) {
+      onImportKeysBatch([updatedKey], nextConfig);
+    } else {
+      onUpsertKey(updatedKey);
+    }
+
+    const partsText = [
+      counts.p1 > 0 ? `${counts.p1} câu P.I` : '',
+      counts.p2 > 0 ? `${counts.p2} câu P.II (Đ/S)` : '',
+      counts.p3 > 0 ? `${counts.p3} câu P.III (số)` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    setPasteNotice(`Đã điền nhanh ${partsText} cho mã đề ${activeKey.code}.`);
     setQuickPasteText('');
   };
 
@@ -227,6 +325,31 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
             type="button"
             variant="mint"
             size="md"
+            data-testid="open-excel-answer-import"
+            onClick={() => {
+              setImportNotice('');
+              setShowExcelImport(true);
+            }}
+            icon={<FileSpreadsheet className="w-4 h-4" aria-hidden="true" />}
+          >
+            Import Excel
+          </Button>
+
+          <Button
+            type="button"
+            variant="mint"
+            size="md"
+            data-testid="open-quick-paste-panel"
+            onClick={() => setShowQuickPaste((v) => !v)}
+            icon={<ClipboardPaste className="w-4 h-4" aria-hidden="true" />}
+          >
+            Dán chuỗi đáp án
+          </Button>
+
+          <Button
+            type="button"
+            variant="surface"
+            size="md"
             data-testid="open-pdf-answer-import"
             onClick={() => {
               setImportNotice('');
@@ -234,7 +357,7 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
             }}
             icon={<FileUp className="w-4 h-4" aria-hidden="true" />}
           >
-            Import PDF đáp án
+            Import PDF
           </Button>
 
           <Button
@@ -395,6 +518,138 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
         )}
       </div>
 
+      {/* Unified Quick Paste Panel (supports Phần I ABCD + Phần II ĐSĐS + Phần III số + full Excel table paste) */}
+      {showQuickPaste && (
+        <section className="p-4 sm:p-5 rounded-card bg-mint/60 border border-border-mint/80 space-y-3 shadow-card">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-ink">
+                Dán nhanh chuỗi đáp án (ABCD · Đúng/Sai · Điền số · hoặc nguyên bảng Excel)
+              </h2>
+              <p className="mt-0.5 text-xs text-ink-secondary">
+                Hỗ trợ dán cả 3 phần cùng lúc cho mã đề đang chọn (vd:{' '}
+                <code className="font-mono font-semibold text-ink">
+                  1.D 2.C … 13.ĐSĐS 14.ĐSSĐ … 17.2 18.13 19.6,2 20.3
+                </code>
+                ) hoặc copy trực tiếp nguyên bảng nhiều mã đề từ Excel (
+                <code className="font-mono font-semibold text-ink">Câu\Đề | 1201 | 1202…</code>).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowQuickPaste(false)}
+              className="focus-ring text-xs font-semibold text-ink-muted hover:text-ink px-2 py-1 rounded-full shrink-0 cursor-pointer"
+            >
+              Ẩn
+            </button>
+          </div>
+
+          <label htmlFor="quick-paste-unified" className="sr-only">
+            Chuỗi đáp án hoặc bảng copy từ Excel
+          </label>
+          <textarea
+            id="quick-paste-unified"
+            data-testid="unified-quick-paste-textarea"
+            rows={5}
+            value={quickPasteText}
+            onChange={(e) => {
+              setQuickPasteText(e.target.value);
+              setPasteNotice('');
+            }}
+            placeholder={
+              'Dán chuỗi đáp án (1.D 2.C ... 13.ĐSĐS ... 17.2 18.13 19.6,2) hoặc Ctrl+C nguyên bảng từ Excel rồi dán vào đây...'
+            }
+            className="focus-ring w-full px-3.5 py-2.5 text-sm font-mono bg-surface text-ink border border-border-strong rounded-input focus:border-brand resize-y"
+          />
+
+          {quickPastePreview && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface/90 border border-border-subtle text-xs">
+              {quickPastePreview.mode === 'multi' ? (
+                <span className="font-medium text-ink">
+                  Phát hiện bảng{' '}
+                  <strong className="text-brand-text">
+                    {quickPastePreview.keys.length} mã đề (
+                    {quickPastePreview.keys.map((k) => k.code).join(', ')})
+                  </strong>{' '}
+                  · {quickPastePreview.structure.maxP1} P.I · {quickPastePreview.structure.maxP2}{' '}
+                  P.II · {quickPastePreview.structure.maxP3} P.III
+                </span>
+              ) : quickPastePreview.counts.p1 +
+                  quickPastePreview.counts.p2 +
+                  quickPastePreview.counts.p3 >
+                0 ? (
+                <span className="font-medium text-ink">
+                  Nhận diện cho mã đề{' '}
+                  <strong className="font-mono text-brand-text">{activeKey?.code || '—'}</strong>:{' '}
+                  {quickPastePreview.counts.p1} P.I (ABCD) · {quickPastePreview.counts.p2} P.II
+                  (Đ/S) · {quickPastePreview.counts.p3} P.III (số)
+                </span>
+              ) : (
+                <span className="text-warning font-medium">
+                  Chưa nhận diện được ký tự đáp án hợp lệ.
+                </span>
+              )}
+            </div>
+          )}
+
+          {pasteStructureDiffers && quickPastePreview && (
+            <label className="flex items-center gap-2 text-xs text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={syncPasteConfig}
+                onChange={(e) => setSyncPasteConfig(e.target.checked)}
+                className="rounded border-border-strong accent-forest"
+              />
+              <span>
+                Đồng bộ số câu kỳ thi theo dữ liệu dán (
+                <span className="font-mono font-semibold">
+                  {quickPastePreview.structure.maxP1 || exam.config.part1Count}/
+                  {quickPastePreview.structure.maxP2 || exam.config.part2Count}/
+                  {quickPastePreview.structure.maxP3 || exam.config.part3Count}
+                </span>
+                )
+              </span>
+            </label>
+          )}
+
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            {pasteNotice ? (
+              <p className="text-xs font-semibold text-brand-text">{pasteNotice}</p>
+            ) : (
+              <span className="text-[11px] text-ink-muted">
+                Hỗ trợ số thập phân dùng dấu phẩy (<code className="font-mono">6,2</code>) hoặc dấu chấm (<code className="font-mono">6.2</code>).
+              </span>
+            )}
+            <div className="flex items-center gap-2 ml-auto">
+              {quickPasteText && (
+                <Button
+                  type="button"
+                  variant="surface"
+                  size="sm"
+                  onClick={() => {
+                    setQuickPasteText('');
+                    setPasteNotice('');
+                  }}
+                >
+                  Xóa ô dán
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="forest"
+                size="md"
+                data-testid="apply-unified-quick-paste"
+                onClick={handleApplyQuickPaste}
+              >
+                {quickPastePreview?.mode === 'multi'
+                  ? `Nhập ${quickPastePreview.keys.length} mã đề`
+                  : 'Áp dụng đáp án'}
+              </Button>
+            </div>
+          </div>
+        </section>
+      )}
+
       {!activeKey ? (
         <div className="bg-surface border border-border-subtle rounded-card p-8 text-center text-sm text-ink-secondary shadow-card">
           Thêm một mã đề 4 chữ số ở trên để nhập đáp án.
@@ -418,36 +673,13 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                   type="button"
                   variant="mint"
                   size="sm"
-                  onClick={() => setShowQuickPaste((v) => !v)}
+                  onClick={() => setShowQuickPaste(true)}
                   icon={<ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />}
                   className="self-start sm:self-auto"
                 >
-                  Dán nhanh chuỗi đáp án
+                  Dán nhanh P.I / II / III
                 </Button>
               </div>
-
-              {showQuickPaste && (
-                <div className="p-4 rounded-card-sm bg-mint/60 border border-border-mint/80 space-y-3">
-                  <label htmlFor="quick-paste-p1" className="block text-xs font-medium text-ink-secondary">
-                    Dán chuỗi đáp án (vd: <code className="font-mono font-semibold text-ink">ACBD ABCD</code> hoặc{' '}
-                    <code className="font-mono font-semibold text-ink">1A 2C 3B 4D</code>)
-                  </label>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      id="quick-paste-p1"
-                      type="text"
-                      value={quickPasteText}
-                      onChange={(e) => setQuickPasteText(e.target.value)}
-                      placeholder="Nhập hoặc dán chuỗi A B C D..."
-                      className="focus-ring flex-1 min-h-[44px] px-3.5 py-2 text-base sm:text-sm font-mono bg-surface text-ink border border-border-strong rounded-input focus:border-brand"
-                    />
-                    <Button type="button" variant="forest" size="md" onClick={handleApplyQuickPaste}>
-                      Áp dụng
-                    </Button>
-                  </div>
-                  {pasteNotice && <p className="text-xs font-semibold text-brand-text">{pasteNotice}</p>}
-                </div>
-              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-2.5">
                 {Array.from({ length: exam.config.part1Count }, (_, idx) => {
@@ -615,6 +847,27 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
             </section>
           )}
         </div>
+      )}
+
+      {showExcelImport && (
+        <ExcelAnswerImportModal
+          exam={exam}
+          onClose={() => setShowExcelImport(false)}
+          onConfirmImport={(importedKeys, updatedConfig) => {
+            onImportKeysBatch(importedKeys, updatedConfig);
+            if (importedKeys.length > 0) {
+              setSelectedCode(importedKeys[0].code);
+              const codesText = importedKeys.map((k) => k.code).join(', ');
+              setImportNotice(
+                `Đã import ${importedKeys.length} mã đề từ Excel (${codesText})${
+                  updatedConfig
+                    ? ` và đồng bộ cấu trúc ${updatedConfig.part1Count}/${updatedConfig.part2Count}/${updatedConfig.part3Count} câu.`
+                    : '.'
+                }`
+              );
+            }
+          }}
+        />
       )}
 
       {showPdfImport && (
