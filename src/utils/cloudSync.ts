@@ -82,9 +82,15 @@ function buildExamFirestoreFields(exam: Exam, ownerId: string) {
   });
 }
 
-const MAX_CLOUD_THUMB_CHARS = 220_000;
+// Keep cloud thumbnails compact (opt-in only) to protect Firestore free-tier egress & write limits
+const MAX_CLOUD_THUMB_CHARS = 45_000;
 
-function buildPaperFirestoreFields(paper: GradedPaper, examId: string, ownerId: string) {
+function buildPaperFirestoreFields(
+  paper: GradedPaper,
+  examId: string,
+  ownerId: string,
+  options?: { includeThumbnails?: boolean }
+) {
   const validSource =
     paper.studentNameSource === 'roster' ||
     paper.studentNameSource === 'ai' ||
@@ -93,19 +99,23 @@ function buildPaperFirestoreFields(paper: GradedPaper, examId: string, ownerId: 
       ? paper.studentNameSource
       : 'none';
 
-  const rawThumb =
-    typeof paper.thumbnailDataUrl === 'string' &&
-    paper.thumbnailDataUrl.startsWith('data:image/') &&
-    paper.thumbnailDataUrl.length <= MAX_CLOUD_THUMB_CHARS
+  const includeThumbnails = Boolean(options?.includeThumbnails);
+  const rawThumb = includeThumbnails
+    ? typeof paper.thumbnailDataUrl === 'string' &&
+      paper.thumbnailDataUrl.startsWith('data:image/') &&
+      paper.thumbnailDataUrl.length <= MAX_CLOUD_THUMB_CHARS
       ? paper.thumbnailDataUrl
       : typeof paper.detected?.cloudThumb === 'string' &&
           paper.detected.cloudThumb.startsWith('data:image/') &&
           paper.detected.cloudThumb.length <= MAX_CLOUD_THUMB_CHARS
         ? paper.detected.cloudThumb
-        : undefined;
+        : undefined
+    : undefined;
 
+  const { cloudThumb: _omitIncomingThumb, ...cleanDetected } = (paper.detected ??
+    {}) as unknown as Record<string, unknown>;
   const detectedPayload = {
-    ...(paper.detected ?? {}),
+    ...cleanDetected,
     ...(rawThumb ? { cloudThumb: rawThumb } : {}),
   };
 
@@ -147,11 +157,34 @@ function buildTemplateFirestoreFields(tpl: SheetTemplate, ownerId: string) {
 const FIRESTORE_BATCH_SIZE = 450;
 const FETCH_PAPERS_CONCURRENCY = 6;
 
-// Session-scoped cloud existence caches (populated by fetchUserCloudWorkspace and maintained on writes/deletes)
+// Session-scoped cloud existence & updatedAt caches (populated by fetchUserCloudWorkspace and maintained on writes/deletes)
 let cachedOwnerId: string | null = null;
 const knownCloudExamIds = new Set<string>();
 const knownCloudPaperIds = new Set<string>();
 const knownCloudTemplateIds = new Set<string>();
+const knownCloudExamUpdatedAt = new Map<string, string>();
+let hasFullCloudSnapshot = false;
+
+function extractDocTimestampToken(raw: unknown): string {
+  if (!raw) return '';
+  if (typeof raw === 'object' && raw !== null) {
+    if ('toMillis' in raw && typeof (raw as { toMillis?: unknown }).toMillis === 'function') {
+      try {
+        return String((raw as { toMillis: () => number }).toMillis());
+      } catch {
+        return '';
+      }
+    }
+    if ('seconds' in raw && typeof (raw as { seconds?: unknown }).seconds === 'number') {
+      const nanos =
+        'nanoseconds' in raw && typeof (raw as { nanoseconds?: unknown }).nanoseconds === 'number'
+          ? (raw as { nanoseconds: number }).nanoseconds
+          : 0;
+      return `${(raw as { seconds: number }).seconds}.${nanos}`;
+    }
+  }
+  return String(raw);
+}
 
 function ensureCacheOwner(ownerId: string): boolean {
   if (cachedOwnerId !== ownerId) {
@@ -159,6 +192,8 @@ function ensureCacheOwner(ownerId: string): boolean {
     knownCloudExamIds.clear();
     knownCloudPaperIds.clear();
     knownCloudTemplateIds.clear();
+    knownCloudExamUpdatedAt.clear();
+    hasFullCloudSnapshot = false;
     return false;
   }
   return true;
@@ -181,6 +216,21 @@ export function resetCloudSyncSessionCache(): void {
   knownCloudExamIds.clear();
   knownCloudPaperIds.clear();
   knownCloudTemplateIds.clear();
+  knownCloudExamUpdatedAt.clear();
+  hasFullCloudSnapshot = false;
+}
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  if (!error) return false;
+  const code =
+    typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    code === 'resource-exhausted' ||
+    /resource-exhausted|quota exceeded|too many requests/i.test(msg)
+  );
 }
 
 function isFirestoreNotFound(error: unknown): boolean {
@@ -317,6 +367,7 @@ export async function deleteExamFromCloud(examIdRaw: string, ownerIdRaw: string)
     }
 
     knownCloudExamIds.delete(key);
+    knownCloudExamUpdatedAt.delete(key);
     const prefix = `${ownerId}::${examId}::`;
     for (const pk of Array.from(knownCloudPaperIds)) {
       if (pk.startsWith(prefix)) {
@@ -332,7 +383,7 @@ export async function pushPaperToCloud(
   exam: Exam,
   paper: GradedPaper,
   ownerIdRaw: string,
-  options?: { skipParentCheck?: boolean }
+  options?: { skipParentCheck?: boolean; includeThumbnails?: boolean }
 ): Promise<void> {
   const ownerId = sanitizeId(ownerIdRaw);
   const examId = sanitizeId(exam.id);
@@ -359,7 +410,9 @@ export async function pushPaperToCloud(
       }
     }
 
-    const fields = buildPaperFirestoreFields(paper, examId, ownerId);
+    const fields = buildPaperFirestoreFields(paper, examId, ownerId, {
+      includeThumbnails: options?.includeThumbnails,
+    });
     const runCreate = () =>
       setDoc(ref, {
         ...fields,
@@ -404,7 +457,7 @@ export async function pushPapersBatchToCloud(
   exam: Exam,
   papers: GradedPaper[],
   ownerIdRaw: string,
-  options?: { skipParentEnsure?: boolean }
+  options?: { skipParentEnsure?: boolean; includeThumbnails?: boolean }
 ): Promise<void> {
   if (papers.length === 0) return;
   const ownerId = sanitizeId(ownerIdRaw);
@@ -424,7 +477,9 @@ export async function pushPapersBatchToCloud(
     for (const paper of chunk) {
       const paperId = sanitizeId(paper.id);
       const ref = doc(db, 'users', ownerId, 'exams', examId, 'papers', paperId);
-      const fields = buildPaperFirestoreFields(paper, examId, ownerId);
+      const fields = buildPaperFirestoreFields(paper, examId, ownerId, {
+        includeThumbnails: options?.includeThumbnails,
+      });
       const pKey = paperKey(ownerId, examId, paperId);
       chunkKeys.push(pKey);
 
@@ -450,7 +505,10 @@ export async function pushPapersBatchToCloud(
         handleFirestoreError(err, OperationType.WRITE, `users/${ownerId}/exams/${examId}/papers`);
       }
       for (const paper of chunk) {
-        await pushPaperToCloud(exam, paper, ownerId, { skipParentCheck: true });
+        await pushPaperToCloud(exam, paper, ownerId, {
+          skipParentCheck: true,
+          includeThumbnails: options?.includeThumbnails,
+        });
       }
     }
   }
@@ -574,13 +632,32 @@ export async function deleteTemplateFromCloud(
 }
 
 /**
- * Fetches full cloud snapshot (exams + their papers + custom templates) for an authenticated owner.
+ * Fetches cloud snapshot for an authenticated owner.
+ * When `incrementalFrom` is provided and `forceAllPapers` is false, skips re-reading the `papers`
+ * subcollection for exams whose `updatedAt` timestamp has not changed since the last fetch.
  */
-export async function fetchUserCloudWorkspace(ownerIdRaw: string): Promise<{
+export async function fetchUserCloudWorkspace(
+  ownerIdRaw: string,
+  options?: {
+    forceAllPapers?: boolean;
+    localExams?: Exam[];
+  }
+): Promise<{
   exams: Exam[];
   templates: SheetTemplate[];
+  fetchedExamPaperIds: Set<string>;
 }> {
   const ownerId = sanitizeId(ownerIdRaw);
+  const sameOwner = cachedOwnerId === ownerId;
+  const forceAllPapers = Boolean(options?.forceAllPapers) || !sameOwner || !hasFullCloudSnapshot;
+
+  const localPapersByExamId = new Map<string, GradedPaper[]>();
+  if (options?.localExams) {
+    for (const le of options.localExams) {
+      localPapersByExamId.set(sanitizeId(le.id), le.papers);
+    }
+  }
+
   const examsQuery = query(
     collection(db, 'users', ownerId, 'exams'),
     where('ownerId', '==', ownerId)
@@ -598,12 +675,52 @@ export async function fetchUserCloudWorkspace(ownerIdRaw: string): Promise<{
     handleFirestoreError(error, OperationType.LIST, `users/${ownerId}/exams`);
   }
 
-  const exams: Exam[] = [];
-  for (let i = 0; i < examSnaps.docs.length; i += FETCH_PAPERS_CONCURRENCY) {
-    const chunk = examSnaps.docs.slice(i, i + FETCH_PAPERS_CONCURRENCY);
+  const nextExamUpdatedAt = new Map<string, string>();
+  const fetchedExamPaperIds = new Set<string>();
+  const docsToFetchPapers: typeof examSnaps.docs = [];
+  const reusedExams = new Map<string, Exam>();
+
+  for (const d of examSnaps.docs) {
+    const data = d.data();
+    const normExId = sanitizeId(d.id);
+    const eKey = examKey(ownerId, normExId);
+    const tsToken = extractDocTimestampToken(data.updatedAt);
+    nextExamUpdatedAt.set(eKey, tsToken);
+
+    const prevToken = sameOwner ? knownCloudExamUpdatedAt.get(eKey) : undefined;
+    const cachedPapers = localPapersByExamId.get(normExId);
+    const canReusePapers =
+      !forceAllPapers &&
+      tsToken.length > 0 &&
+      prevToken === tsToken &&
+      cachedPapers !== undefined;
+
+    if (canReusePapers) {
+      reusedExams.set(normExId, {
+        id: d.id,
+        name: String(data.name ?? ''),
+        subject: String(data.subject ?? ''),
+        date: String(data.date ?? ''),
+        presetId: String(data.presetId ?? 'custom'),
+        templateId: String(data.templateId ?? 'auto'),
+        config: data.config,
+        answerKeys: Array.isArray(data.answerKeys) ? data.answerKeys : [],
+        roster: data.roster && Object.keys(data.roster).length > 0 ? data.roster : undefined,
+        papers: cachedPapers,
+      } as Exam);
+    } else {
+      docsToFetchPapers.push(d);
+    }
+  }
+
+  const examsByNormId = new Map<string, Exam>(reusedExams);
+  for (let i = 0; i < docsToFetchPapers.length; i += FETCH_PAPERS_CONCURRENCY) {
+    const chunk = docsToFetchPapers.slice(i, i + FETCH_PAPERS_CONCURRENCY);
     const chunkExams = await Promise.all(
       chunk.map(async (d) => {
         const data = d.data();
+        const normExId = sanitizeId(d.id);
+        fetchedExamPaperIds.add(normExId);
         const papersPath = `users/${ownerId}/exams/${d.id}/papers`;
         let paperSnaps;
         try {
@@ -659,7 +776,15 @@ export async function fetchUserCloudWorkspace(ownerIdRaw: string): Promise<{
         } as Exam;
       })
     );
-    exams.push(...chunkExams);
+    for (const ex of chunkExams) {
+      examsByNormId.set(sanitizeId(ex.id), ex);
+    }
+  }
+
+  const exams: Exam[] = [];
+  for (const d of examSnaps.docs) {
+    const ex = examsByNormId.get(sanitizeId(d.id));
+    if (ex) exams.push(ex);
   }
 
   const templates: SheetTemplate[] = tplSnaps.docs.map((td) => {
@@ -675,23 +800,40 @@ export async function fetchUserCloudWorkspace(ownerIdRaw: string): Promise<{
     } as SheetTemplate;
   });
 
-  // Hydrate session existence cache from the authoritative cloud snapshot
+  // Hydrate session existence & updatedAt caches cleanly (preserving known papers for skipped exams)
   cachedOwnerId = ownerId;
   knownCloudExamIds.clear();
-  knownCloudPaperIds.clear();
   knownCloudTemplateIds.clear();
+  knownCloudExamUpdatedAt.clear();
+  for (const [k, v] of nextExamUpdatedAt.entries()) {
+    knownCloudExamUpdatedAt.set(k, v);
+  }
+
+  const fetchedSet = new Set(fetchedExamPaperIds);
+  for (const pk of Array.from(knownCloudPaperIds)) {
+    const parts = pk.split('::');
+    const pkOwner = parts[0];
+    const pkExamId = parts[1];
+    if (pkOwner !== ownerId || fetchedSet.has(pkExamId) || !examsByNormId.has(pkExamId)) {
+      knownCloudPaperIds.delete(pk);
+    }
+  }
+
   for (const ex of exams) {
     const exId = sanitizeId(ex.id);
     knownCloudExamIds.add(examKey(ownerId, exId));
-    for (const p of ex.papers) {
-      knownCloudPaperIds.add(paperKey(ownerId, exId, sanitizeId(p.id)));
+    if (fetchedSet.has(exId)) {
+      for (const p of ex.papers) {
+        knownCloudPaperIds.add(paperKey(ownerId, exId, sanitizeId(p.id)));
+      }
     }
   }
   for (const tpl of templates) {
     knownCloudTemplateIds.add(templateKey(ownerId, sanitizeId(tpl.id)));
   }
+  hasFullCloudSnapshot = true;
 
-  return { exams, templates };
+  return { exams, templates, fetchedExamPaperIds };
 }
 
 /**

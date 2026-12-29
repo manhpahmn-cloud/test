@@ -144,13 +144,20 @@ export default function App() {
     });
   };
 
+  const isQuotaPaused = store.quotaPausedUntil > Date.now();
   const syncPillLabel =
     store.syncStatus === 'syncing'
       ? 'Đang đồng bộ'
       : store.cloudUser
-        ? store.syncStatus === 'error'
-          ? 'Lỗi đồng bộ'
-          : 'Đã đồng bộ'
+        ? isQuotaPaused
+          ? 'Chạm hạn mức'
+          : store.syncStatus === 'error'
+            ? 'Lỗi đồng bộ'
+            : !store.autoSyncEnabled
+              ? store.pendingSyncCount > 0
+                ? `${store.pendingSyncCount} chờ đẩy`
+                : 'Thủ công'
+              : 'Đã đồng bộ'
         : 'Ngoại tuyến';
 
   return (
@@ -486,11 +493,18 @@ export default function App() {
             syncStatus={store.syncStatus}
             syncError={store.syncError}
             lastSyncedAt={store.lastSyncedAt}
+            pendingSyncCount={store.pendingSyncCount}
+            autoSyncEnabled={store.autoSyncEnabled}
+            syncThumbnailsToCloud={store.syncThumbnailsToCloud}
+            quotaPausedUntil={store.quotaPausedUntil}
             theme={theme}
             onSetTheme={setTheme}
+            onSetAutoSyncEnabled={store.setAutoSyncEnabled}
+            onSetSyncThumbnailsToCloud={store.setSyncThumbnailsToCloud}
             onSignInGoogle={() => void store.signInWithGoogle()}
             onSignOutCloud={() => void store.signOutCloud()}
             onSyncNow={() => void store.syncNow()}
+            onSyncThumbnailsNow={store.syncMissingThumbnailsToCloud}
             onExportBackup={store.exportBackupJson}
             onImportBackup={store.importBackupJson}
             onCleanupVaultOrphans={store.cleanupVaultOrphans}

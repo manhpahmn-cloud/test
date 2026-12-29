@@ -32,11 +32,18 @@ interface SettingsDrawerProps {
   syncStatus: CloudSyncStatus;
   syncError: string;
   lastSyncedAt: string | null;
+  pendingSyncCount?: number;
+  autoSyncEnabled?: boolean;
+  syncThumbnailsToCloud?: boolean;
+  quotaPausedUntil?: number;
   theme?: ThemeMode;
   onSetTheme?: (next: ThemeMode) => void;
+  onSetAutoSyncEnabled?: (enabled: boolean) => void;
+  onSetSyncThumbnailsToCloud?: (enabled: boolean) => void;
   onSignInGoogle: () => void;
   onSignOutCloud: () => void;
   onSyncNow: () => void;
+  onSyncThumbnailsNow?: () => Promise<{ ok: boolean; uploadedCount: number; error?: string }>;
   onExportBackup: () => string;
   onImportBackup: (
     rawText: string,
@@ -55,11 +62,18 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   syncStatus,
   syncError,
   lastSyncedAt,
+  pendingSyncCount = 0,
+  autoSyncEnabled = true,
+  syncThumbnailsToCloud = false,
+  quotaPausedUntil = 0,
   theme = 'dark',
   onSetTheme,
+  onSetAutoSyncEnabled,
+  onSetSyncThumbnailsToCloud,
   onSignInGoogle,
   onSignOutCloud,
   onSyncNow,
+  onSyncThumbnailsNow,
   onExportBackup,
   onImportBackup,
   onCleanupVaultOrphans,
@@ -69,9 +83,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [restoreMode, setRestoreMode] = useState<BackupRestoreMode>('merge');
   const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [thumbSyncBusy, setThumbSyncBusy] = useState(false);
+  const [thumbSyncNotice, setThumbSyncNotice] = useState('');
   const [backupNotice, setBackupNotice] = useState('');
   const [backupError, setBackupError] = useState('');
   const isDark = theme === 'dark';
+  const isQuotaPaused = quotaPausedUntil > Date.now();
 
   return (
     <ModalSheet
@@ -152,18 +169,24 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             <div className="text-xs text-ink-secondary flex items-center gap-2 flex-wrap">
               <StatusBadge
                 tone={
-                  syncStatus === 'error'
+                  isQuotaPaused || syncStatus === 'error'
                     ? 'danger'
                     : syncStatus === 'syncing'
                       ? 'brand'
-                      : 'success'
+                      : !autoSyncEnabled
+                        ? 'ochre'
+                        : 'success'
                 }
               >
                 {syncStatus === 'syncing'
                   ? 'Đang đồng bộ...'
-                  : syncStatus === 'error'
-                    ? 'Tạm lỗi đồng bộ'
-                    : 'Đã đồng bộ đám mây'}
+                  : isQuotaPaused
+                    ? 'Tạm ngưng (hết hạn mức)'
+                    : syncStatus === 'error'
+                      ? 'Tạm lỗi đồng bộ'
+                      : !autoSyncEnabled
+                        ? 'Chỉ đồng bộ thủ công'
+                        : 'Đã đồng bộ đám mây'}
               </StatusBadge>
               {lastSyncedAt && (
                 <span className="font-mono tabular-nums text-ink-muted">
@@ -173,6 +196,67 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   })}
                 </span>
               )}
+              {pendingSyncCount > 0 && (
+                <span className="font-mono tabular-nums text-warning font-semibold">
+                  {pendingSyncCount} chờ đẩy
+                </span>
+              )}
+            </div>
+
+            {isQuotaPaused && (
+              <p className="text-xs text-warning bg-warning/10 border border-warning/30 rounded-xl px-3 py-2 leading-relaxed">
+                Tạm ngưng tự động gọi Firestore đến{' '}
+                <span className="font-mono font-semibold">
+                  {new Date(quotaPausedUntil).toLocaleTimeString('vi-VN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>{' '}
+                để bảo vệ hạn mức. Dữ liệu vẫn lưu đầy đủ trên máy.
+              </p>
+            )}
+
+            {/* Quota-saving sync controls */}
+            <div className="space-y-2 rounded-xl bg-subtle/80 border border-border-subtle p-3">
+              {onSetAutoSyncEnabled && (
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-ink">
+                      Tự động đồng bộ nền
+                    </span>
+                    <span className="block text-[11px] text-ink-muted leading-snug">
+                      Tắt khi chấm xấp lớn để chỉ đẩy 1 lần khi bấm &ldquo;Đồng bộ ngay&rdquo;.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="toggle-auto-sync"
+                    checked={autoSyncEnabled}
+                    onChange={(e) => onSetAutoSyncEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-brand shrink-0 cursor-pointer"
+                  />
+                </label>
+              )}
+
+              {onSetSyncThumbnailsToCloud && (
+                <label className="flex items-start justify-between gap-3 pt-2 border-t border-border-subtle/70 cursor-pointer">
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-ink">
+                      Gửi ảnh thu nhỏ lên đám mây
+                    </span>
+                    <span className="block text-[11px] text-ink-muted leading-snug">
+                      Tắt (khuyên dùng) giúp giảm ~95% dung lượng &amp; tránh hết limit Firestore.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="toggle-sync-thumbs"
+                    checked={syncThumbnailsToCloud}
+                    onChange={(e) => onSetSyncThumbnailsToCloud(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-brand shrink-0 cursor-pointer"
+                  />
+                </label>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -180,6 +264,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 type="button"
                 variant="secondary"
                 size="md"
+                data-testid="sync-now-btn"
                 onClick={onSyncNow}
                 disabled={syncStatus === 'syncing'}
                 loading={syncStatus === 'syncing'}
@@ -199,6 +284,42 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 Đăng xuất
               </Button>
             </div>
+
+            {onSyncThumbnailsNow && (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  data-testid="manual-sync-thumbs-btn"
+                  disabled={thumbSyncBusy || syncStatus === 'syncing' || isQuotaPaused}
+                  onClick={async () => {
+                    setThumbSyncBusy(true);
+                    setThumbSyncNotice('');
+                    try {
+                      const res = await onSyncThumbnailsNow();
+                      if (res.ok) {
+                        setThumbSyncNotice(
+                          res.uploadedCount > 0
+                            ? `Đã gửi ${res.uploadedCount} ảnh thu nhỏ nén lên đám mây.`
+                            : 'Không có ảnh cục bộ nào cần gửi.'
+                        );
+                      } else if (res.error) {
+                        setThumbSyncNotice(res.error);
+                      }
+                    } finally {
+                      setThumbSyncBusy(false);
+                    }
+                  }}
+                  className="focus-ring w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 text-[11px] font-semibold text-ink-secondary hover:text-ink bg-subtle hover:bg-mint border border-border-subtle disabled:opacity-50 rounded-xl transition cursor-pointer"
+                >
+                  {thumbSyncBusy ? 'Đang gửi ảnh thu nhỏ...' : 'Gửi ảnh thu nhỏ lên mây (tùy chọn)'}
+                </button>
+                {thumbSyncNotice && (
+                  <p role="status" className="text-[11px] text-ink-secondary leading-snug">
+                    {thumbSyncNotice}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <Button

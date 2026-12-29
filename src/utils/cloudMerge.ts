@@ -17,7 +17,8 @@ export function mergeExamsLocalAndCloud(
   vaultThumbs: Record<string, string>,
   dirtyExamIds?: ReadonlySet<string>,
   deletedExamIds?: ReadonlySet<string>,
-  deletedPaperIds?: ReadonlySet<string>
+  deletedPaperIds?: ReadonlySet<string>,
+  dirtyPaperIds?: ReadonlySet<string>
 ): Exam[] {
   const byNormId = new Map<string, Exam>();
   for (const ex of localExams) {
@@ -38,7 +39,7 @@ export function mergeExamsLocalAndCloud(
     }
 
     const existingLocal = byNormId.get(normId);
-    const isDirty = Boolean(dirtyExamIds?.has(normId) || dirtyExamIds?.has(cex.id));
+    const isExamDirty = Boolean(dirtyExamIds?.has(normId) || dirtyExamIds?.has(cex.id));
 
     const paperMap = new Map<string, GradedPaper>();
     if (existingLocal) {
@@ -58,9 +59,11 @@ export function mergeExamsLocalAndCloud(
       const localThumb =
         vaultThumbs[cp.id] ??
         vaultThumbs[pNormId] ??
-        localPaper?.thumbnailDataUrl;
+        localPaper?.thumbnailDataUrl ??
+        cp.thumbnailDataUrl;
+      const isPaperDirty = Boolean(dirtyPaperIds?.has(pNormId) || dirtyPaperIds?.has(cp.id));
 
-      if (isDirty && localPaper) {
+      if ((isExamDirty || isPaperDirty) && localPaper) {
         // Keep un-synced local paper edits while ensuring thumbnail is preserved
         paperMap.set(pNormId, {
           ...localPaper,
@@ -74,7 +77,7 @@ export function mergeExamsLocalAndCloud(
       }
     }
 
-    const baseExam = isDirty && existingLocal ? existingLocal : cex;
+    const baseExam = isExamDirty && existingLocal ? existingLocal : cex;
     byNormId.set(normId, {
       ...baseExam,
       id: existingLocal?.id ?? cex.id,

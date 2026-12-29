@@ -20,6 +20,7 @@ import {
   deletePaperFromCloud,
   deleteTemplateFromCloud,
   fetchUserCloudWorkspace,
+  isFirestoreQuotaError,
   pushExamToCloud,
   pushPapersBatchToCloud,
   pushPaperToCloud,
@@ -62,10 +63,85 @@ const STORAGE_KEY_TOMBSTONES = 'chamthi2025_deleted_tombstones_v1';
 const STORAGE_KEY_DISMISSED_ANOMALIES = 'chamthi2025_dismissed_anomalies_v1';
 const STORAGE_KEY_CLASS_ROSTERS = 'chamthi2025_class_rosters_v1';
 const STORAGE_KEY_EXAM_CLASS_IDS = 'chamthi2025_exam_classes_v1';
+const STORAGE_KEY_SYNC_PREFS = 'chamthi2025_sync_prefs_v1';
+const STORAGE_KEY_QUOTA_PAUSE = 'chamthi2025_quota_pause_v1';
+
+const AUTO_PULL_COOLDOWN_MS = 20_000;
+const QUOTA_BACKOFF_MS = 15 * 60 * 1000;
+
+interface SyncPrefs {
+  autoSyncEnabled: boolean;
+  syncThumbnailsToCloud: boolean;
+}
+
+function loadSyncPrefs(): SyncPrefs {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SYNC_PREFS);
+    if (!raw) return { autoSyncEnabled: true, syncThumbnailsToCloud: false };
+    const parsed = JSON.parse(raw) as Partial<SyncPrefs>;
+    return {
+      autoSyncEnabled: parsed.autoSyncEnabled !== false,
+      syncThumbnailsToCloud: Boolean(parsed.syncThumbnailsToCloud),
+    };
+  } catch {
+    return { autoSyncEnabled: true, syncThumbnailsToCloud: false };
+  }
+}
+
+function persistSyncPrefs(prefs: SyncPrefs): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_SYNC_PREFS, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+}
+
+function loadQuotaPausedUntil(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_QUOTA_PAUSE);
+    const val = raw ? Number(raw) : 0;
+    return Number.isFinite(val) && val > Date.now() ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function persistQuotaPausedUntil(ts: number): void {
+  try {
+    if (ts > Date.now()) {
+      localStorage.setItem(STORAGE_KEY_QUOTA_PAUSE, String(ts));
+    } else {
+      localStorage.removeItem(STORAGE_KEY_QUOTA_PAUSE);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function hasPaperBreakdownChanged(
+  prev: GradedPaper['breakdown'],
+  next: GradedPaper['breakdown']
+): boolean {
+  if (
+    prev.totalScore !== next.totalScore ||
+    prev.totalMax !== next.totalMax ||
+    prev.part1Score !== next.part1Score ||
+    prev.part2Score !== next.part2Score ||
+    prev.part3Score !== next.part3Score ||
+    prev.part4Score !== next.part4Score ||
+    prev.part1CorrectCount !== next.part1CorrectCount ||
+    prev.part2FullCorrectCount !== next.part2FullCorrectCount ||
+    prev.part3CorrectCount !== next.part3CorrectCount
+  ) {
+    return true;
+  }
+  return JSON.stringify(prev) !== JSON.stringify(next);
+}
 
 interface DirtySyncPayload {
   exams: string[];
   templates: string[];
+  papers?: string[];
 }
 
 interface DeletedPaperTombstone {
@@ -146,29 +222,41 @@ function persistDismissedAnomalies(map: Record<string, string[]>): void {
   }
 }
 
-function loadDirtySyncIds(): { exams: Set<string>; templates: Set<string> } {
+function loadDirtySyncIds(): {
+  exams: Set<string>;
+  templates: Set<string>;
+  papers: Set<string>;
+} {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_DIRTY);
-    if (!raw) return { exams: new Set(), templates: new Set() };
+    if (!raw) return { exams: new Set(), templates: new Set(), papers: new Set() };
     const parsed = JSON.parse(raw) as Partial<DirtySyncPayload>;
     return {
       exams: new Set(Array.isArray(parsed.exams) ? parsed.exams.map((id) => sanitizeId(String(id))) : []),
       templates: new Set(
         Array.isArray(parsed.templates) ? parsed.templates.map((id) => sanitizeId(String(id))) : []
       ),
+      papers: new Set(
+        Array.isArray(parsed.papers) ? parsed.papers.map((id) => sanitizeId(String(id))) : []
+      ),
     };
   } catch {
-    return { exams: new Set(), templates: new Set() };
+    return { exams: new Set(), templates: new Set(), papers: new Set() };
   }
 }
 
-function persistDirtySyncIds(exams: ReadonlySet<string>, templates: ReadonlySet<string>): void {
+function persistDirtySyncIds(
+  exams: ReadonlySet<string>,
+  templates: ReadonlySet<string>,
+  papers: ReadonlySet<string>
+): void {
   try {
     localStorage.setItem(
       STORAGE_KEY_DIRTY,
       JSON.stringify({
         exams: Array.from(exams),
         templates: Array.from(templates),
+        papers: Array.from(papers),
       })
     );
   } catch {
@@ -324,6 +412,13 @@ export function useExamStore() {
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('offline');
   const [syncError, setSyncError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncPrefs, setSyncPrefs] = useState<SyncPrefs>(() => loadSyncPrefs());
+  const [quotaPausedUntil, setQuotaPausedUntil] = useState<number>(() => loadQuotaPausedUntil());
+
+  const syncPrefsRef = useRef<SyncPrefs>(syncPrefs);
+  syncPrefsRef.current = syncPrefs;
+  const quotaPausedUntilRef = useRef<number>(quotaPausedUntil);
+  quotaPausedUntilRef.current = quotaPausedUntil;
 
   const examsRef = useRef(exams);
   examsRef.current = exams;
@@ -335,7 +430,28 @@ export function useExamStore() {
   const initialDirty = useMemo(() => loadDirtySyncIds(), []);
   const dirtyExamIdsRef = useRef<Set<string>>(initialDirty.exams);
   const dirtyTplIdsRef = useRef<Set<string>>(initialDirty.templates);
+  const dirtyPaperIdsRef = useRef<Set<string>>(initialDirty.papers);
   const tombstonesRef = useRef<TombstoneState>(loadDeletedTombstones());
+
+  const computePendingCount = useCallback(
+    () =>
+      dirtyExamIdsRef.current.size +
+      dirtyTplIdsRef.current.size +
+      dirtyPaperIdsRef.current.size +
+      Object.keys(tombstonesRef.current.exams).length +
+      Object.keys(tombstonesRef.current.papers).length,
+    []
+  );
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() =>
+    initialDirty.exams.size +
+    initialDirty.templates.size +
+    initialDirty.papers.size +
+    Object.keys(tombstonesRef.current.exams).length +
+    Object.keys(tombstonesRef.current.papers).length
+  );
+  const refreshPendingSyncCount = useCallback(() => {
+    setPendingSyncCount(computePendingCount());
+  }, [computePendingCount]);
 
   const [dismissedAnomalies, setDismissedAnomalies] = useState<Record<string, string[]>>(() =>
     loadDismissedAnomalies()
@@ -345,25 +461,123 @@ export function useExamStore() {
   const cloudQueueRef = useRef<Promise<void>>(Promise.resolve());
   const activeCloudOpsRef = useRef(0);
   const lastCloudWriteAtRef = useRef(0);
+  const lastAutoPullAtRef = useRef(0);
 
-  const markExamDirty = useCallback((examId: string) => {
-    dirtyExamIdsRef.current.add(sanitizeId(examId));
-    persistDirtySyncIds(dirtyExamIdsRef.current, dirtyTplIdsRef.current);
+  const flushDirtyIds = useCallback(() => {
+    persistDirtySyncIds(dirtyExamIdsRef.current, dirtyTplIdsRef.current, dirtyPaperIdsRef.current);
+    refreshPendingSyncCount();
+  }, [refreshPendingSyncCount]);
+
+  const markExamDirty = useCallback(
+    (examId: string) => {
+      dirtyExamIdsRef.current.add(sanitizeId(examId));
+      flushDirtyIds();
+    },
+    [flushDirtyIds]
+  );
+
+  const clearExamDirty = useCallback(
+    (examId: string) => {
+      dirtyExamIdsRef.current.delete(sanitizeId(examId));
+      flushDirtyIds();
+    },
+    [flushDirtyIds]
+  );
+
+  const markPaperDirty = useCallback(
+    (paperId: string) => {
+      dirtyPaperIdsRef.current.add(sanitizeId(paperId));
+      flushDirtyIds();
+    },
+    [flushDirtyIds]
+  );
+
+  const markPapersDirty = useCallback(
+    (paperIds: string[]) => {
+      if (paperIds.length === 0) return;
+      for (const pid of paperIds) {
+        dirtyPaperIdsRef.current.add(sanitizeId(pid));
+      }
+      flushDirtyIds();
+    },
+    [flushDirtyIds]
+  );
+
+  const clearPaperDirty = useCallback(
+    (paperId: string) => {
+      dirtyPaperIdsRef.current.delete(sanitizeId(paperId));
+      flushDirtyIds();
+    },
+    [flushDirtyIds]
+  );
+
+  const clearPapersDirty = useCallback(
+    (paperIds: string[]) => {
+      if (paperIds.length === 0) return;
+      for (const pid of paperIds) {
+        dirtyPaperIdsRef.current.delete(sanitizeId(pid));
+      }
+      flushDirtyIds();
+    },
+    [flushDirtyIds]
+  );
+
+  const markTemplateDirty = useCallback(
+    (tplId: string) => {
+      dirtyTplIdsRef.current.add(sanitizeId(tplId));
+      flushDirtyIds();
+    },
+    [flushDirtyIds]
+  );
+
+  const clearTemplateDirty = useCallback(
+    (tplId: string) => {
+      dirtyTplIdsRef.current.delete(sanitizeId(tplId));
+      flushDirtyIds();
+    },
+    [flushDirtyIds]
+  );
+
+  const setAutoSyncEnabled = useCallback((enabled: boolean) => {
+    setSyncPrefs((prev) => {
+      const next = { ...prev, autoSyncEnabled: enabled };
+      syncPrefsRef.current = next;
+      persistSyncPrefs(next);
+      return next;
+    });
   }, []);
 
-  const clearExamDirty = useCallback((examId: string) => {
-    dirtyExamIdsRef.current.delete(sanitizeId(examId));
-    persistDirtySyncIds(dirtyExamIdsRef.current, dirtyTplIdsRef.current);
+  const setSyncThumbnailsToCloud = useCallback((enabled: boolean) => {
+    setSyncPrefs((prev) => {
+      const next = { ...prev, syncThumbnailsToCloud: enabled };
+      syncPrefsRef.current = next;
+      persistSyncPrefs(next);
+      return next;
+    });
   }, []);
 
-  const markTemplateDirty = useCallback((tplId: string) => {
-    dirtyTplIdsRef.current.add(sanitizeId(tplId));
-    persistDirtySyncIds(dirtyExamIdsRef.current, dirtyTplIdsRef.current);
+  const activateQuotaPause = useCallback(() => {
+    const until = Date.now() + QUOTA_BACKOFF_MS;
+    quotaPausedUntilRef.current = until;
+    setQuotaPausedUntil(until);
+    persistQuotaPausedUntil(until);
   }, []);
 
-  const clearTemplateDirty = useCallback((tplId: string) => {
-    dirtyTplIdsRef.current.delete(sanitizeId(tplId));
-    persistDirtySyncIds(dirtyExamIdsRef.current, dirtyTplIdsRef.current);
+  const clearQuotaPause = useCallback(() => {
+    quotaPausedUntilRef.current = 0;
+    setQuotaPausedUntil(0);
+    persistQuotaPausedUntil(0);
+  }, []);
+
+  const isQuotaPausedNow = useCallback(() => {
+    const until = quotaPausedUntilRef.current;
+    if (until > Date.now()) return true;
+    if (until !== 0) {
+      quotaPausedUntilRef.current = 0;
+      setQuotaPausedUntil(0);
+      persistQuotaPausedUntil(0);
+    }
+    return false;
   }, []);
 
   const enqueueCloudOp = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
@@ -511,8 +725,8 @@ export function useExamStore() {
   const describeCloudError = useCallback((err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err);
     const code = extractFirebaseErrorCode(err);
-    if (msg.includes('Quota exceeded') || code === 'resource-exhausted') {
-      return 'Đã tạm chạm hạn mức Firestore miễn phí trong ngày. Dữ liệu vẫn lưu an toàn trên máy.';
+    if (isFirestoreQuotaError(err)) {
+      return 'Đã chạm hạn mức Firestore miễn phí trong ngày — tạm ngưng đồng bộ tự động 15 phút để tránh spam request. Dữ liệu vẫn lưu an toàn trên máy.';
     }
     if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
       return 'Quyền truy cập đồng bộ đám mây từ chối yêu cầu — hãy bấm "Đồng bộ ngay" lại hoặc đăng xuất rồi đăng nhập Google.';
@@ -527,33 +741,58 @@ export function useExamStore() {
 
   // Helper to run background cloud write safely inside the sequential queue
   const runCloudTask = useCallback(
-    async (task: (uid: string) => Promise<void>, onSuccess?: () => void) => {
+    async (
+      task: (uid: string) => Promise<void>,
+      onSuccess?: () => void,
+      options?: { bypassAutoSync?: boolean; bypassQuotaPause?: boolean }
+    ) => {
       const u = auth.currentUser ?? cloudUserRef.current;
       if (!u || !u.emailVerified) return;
+      if (!options?.bypassAutoSync && !syncPrefsRef.current.autoSyncEnabled) {
+        return;
+      }
+      if (!options?.bypassQuotaPause && isQuotaPausedNow()) {
+        setSyncStatus('error');
+        return;
+      }
       await enqueueCloudOp(async () => {
         const activeUser = auth.currentUser ?? cloudUserRef.current;
         if (!activeUser || !activeUser.emailVerified) return;
+        if (!options?.bypassQuotaPause && isQuotaPausedNow()) return;
         setSyncStatus('syncing');
         setSyncError('');
         try {
           await task(activeUser.uid);
+          clearQuotaPause();
           onSuccess?.();
           setSyncStatus('synced');
           setLastSyncedAt(new Date().toISOString());
         } catch (err) {
           console.error('[CloudSync] Task failed:', err);
+          if (isFirestoreQuotaError(err)) {
+            activateQuotaPause();
+          }
           setSyncStatus('error');
           setSyncError(describeCloudError(err));
         }
       });
     },
-    [describeCloudError, enqueueCloudOp]
+    [activateQuotaPause, clearQuotaPause, describeCloudError, enqueueCloudOp, isQuotaPausedNow]
   );
 
-  // Pull latest cloud workspace & merge with local, flushing tombstones & pushing dirty/missing local items without double-fetch
+  // Pull latest cloud workspace & merge with local, flushing tombstones & pushing ONLY dirty/missing items
   const pullAndMergeCloud = useCallback(
-    async (uid: string, pushLocalChangesToCloud = false) => {
+    async (
+      uid: string,
+      pushLocalChangesToCloud = false,
+      options?: { forceAllPapers?: boolean; bypassQuotaPause?: boolean }
+    ) => {
+      if (!options?.bypassQuotaPause && isQuotaPausedNow()) {
+        setSyncStatus('error');
+        return;
+      }
       await enqueueCloudOp(async () => {
+        if (!options?.bypassQuotaPause && isQuotaPausedNow()) return;
         setSyncStatus('syncing');
         setSyncError('');
         try {
@@ -580,10 +819,14 @@ export function useExamStore() {
           }
           persistDeletedTombstones(tombstonesRef.current);
 
-          const cloud = await fetchUserCloudWorkspace(uid);
-          // Cache any cross-device cloud thumbnails into local memory & IndexedDB so Laptop displays phone-scanned photos immediately
+          const cloud = await fetchUserCloudWorkspace(uid, {
+            forceAllPapers: Boolean(options?.forceAllPapers),
+            localExams: examsRef.current,
+          });
+          // Cache any cross-device cloud thumbnails that already arrived into local memory & IndexedDB
           const incomingThumbSaves: Promise<void>[] = [];
           for (const cEx of cloud.exams) {
+            if (!cloud.fetchedExamPaperIds.has(sanitizeId(cEx.id))) continue;
             for (const cPaper of cEx.papers) {
               if (cPaper.thumbnailDataUrl) {
                 vaultThumbsRef.current[cPaper.id] = cPaper.thumbnailDataUrl;
@@ -597,8 +840,10 @@ export function useExamStore() {
 
           const cloudExamById = new Map(cloud.exams.map((e) => [sanitizeId(e.id), e]));
           const cloudTplIds = new Set(cloud.templates.map((t) => sanitizeId(t.id)));
+          const includeThumbs = syncPrefsRef.current.syncThumbnailsToCloud;
 
-          const attachLocalThumb = async (paper: GradedPaper): Promise<GradedPaper> => {
+          const attachLocalThumbIfEnabled = async (paper: GradedPaper): Promise<GradedPaper> => {
+            if (!includeThumbs) return paper;
             const cached =
               paper.thumbnailDataUrl ||
               vaultThumbsRef.current[paper.id] ||
@@ -620,37 +865,36 @@ export function useExamStore() {
                 (existingCloudExam?.papers ?? []).map((p) => [sanitizeId(p.id), p])
               );
 
+              // Only push exam metadata when missing on cloud or actually dirty
               if (!existingCloudExam || isExamDirty) {
                 await pushExamToCloud(localEx, uid);
-                const rawToPush = localEx.papers.filter((p) => {
-                  const pNorm = sanitizeId(p.id);
-                  if (tombstonesRef.current.papers[pNorm]) return false;
-                  return isExamDirty || !cloudPaperById.has(pNorm);
+              }
+
+              // ONLY push papers that are missing on cloud OR explicitly marked dirty (never re-push unchanged papers!)
+              const rawToPush = localEx.papers.filter((p) => {
+                const pNorm = sanitizeId(p.id);
+                if (tombstonesRef.current.papers[pNorm]) return false;
+                const isPaperDirty = dirtyPaperIdsRef.current.has(pNorm);
+                const missingOnCloud =
+                  cloud.fetchedExamPaperIds.has(normExId) || !existingCloudExam
+                    ? !cloudPaperById.has(pNorm)
+                    : false;
+                return isPaperDirty || missingOnCloud;
+              });
+
+              if (rawToPush.length > 0) {
+                const papersToPush = await Promise.all(rawToPush.map(attachLocalThumbIfEnabled));
+                await pushPapersBatchToCloud(localEx, papersToPush, uid, {
+                  skipParentEnsure: true,
+                  includeThumbnails: includeThumbs,
                 });
-                const papersToPush = await Promise.all(rawToPush.map(attachLocalThumb));
-                if (papersToPush.length > 0) {
-                  await pushPapersBatchToCloud(localEx, papersToPush, uid, { skipParentEnsure: true });
+                for (const p of rawToPush) {
+                  dirtyPaperIdsRef.current.delete(sanitizeId(p.id));
                 }
+              }
+
+              if (!existingCloudExam || isExamDirty) {
                 dirtyExamIdsRef.current.delete(normExId);
-              } else {
-                // Also backfill thumbnails for existing cloud papers whose photo is only on this device
-                const papersToPush: GradedPaper[] = [];
-                for (const p of localEx.papers) {
-                  const pNorm = sanitizeId(p.id);
-                  if (tombstonesRef.current.papers[pNorm]) continue;
-                  const cloudMatch = cloudPaperById.get(pNorm);
-                  if (!cloudMatch) {
-                    papersToPush.push(await attachLocalThumb(p));
-                  } else if (!cloudMatch.thumbnailDataUrl) {
-                    const withThumb = await attachLocalThumb(p);
-                    if (withThumb.thumbnailDataUrl) {
-                      papersToPush.push(withThumb);
-                    }
-                  }
-                }
-                if (papersToPush.length > 0) {
-                  await pushPapersBatchToCloud(localEx, papersToPush, uid, { skipParentEnsure: true });
-                }
               }
             }
 
@@ -663,7 +907,7 @@ export function useExamStore() {
               }
             }
 
-            persistDirtySyncIds(dirtyExamIdsRef.current, dirtyTplIdsRef.current);
+            flushDirtyIds();
           }
 
           const deletedExamSet = new Set(Object.keys(tombstonesRef.current.exams));
@@ -675,7 +919,8 @@ export function useExamStore() {
             {},
             dirtyExamIdsRef.current,
             deletedExamSet,
-            deletedPaperSet
+            deletedPaperSet,
+            dirtyPaperIdsRef.current
           );
           const nextExams = stripThumbnailsForLocalStorage(mergedExams);
           examsRef.current = nextExams;
@@ -689,42 +934,99 @@ export function useExamStore() {
           templatesRef.current = nextTpls;
           setCustomTemplates(nextTpls);
 
+          clearQuotaPause();
+          refreshPendingSyncCount();
           setSyncStatus('synced');
           setLastSyncedAt(new Date().toISOString());
         } catch (err) {
           console.error('[CloudSync] Pull/merge failed:', err);
+          if (isFirestoreQuotaError(err)) {
+            activateQuotaPause();
+          }
           setSyncStatus('error');
           setSyncError(describeCloudError(err));
         }
       });
     },
-    [describeCloudError, enqueueCloudOp]
+    [
+      activateQuotaPause,
+      clearQuotaPause,
+      describeCloudError,
+      enqueueCloudOp,
+      flushDirtyIds,
+      isQuotaPausedNow,
+      refreshPendingSyncCount,
+      refreshVaultStats,
+    ]
   );
 
-  // 3. Firebase Auth listener + live Firestore subscription
+  // 3. Firebase Auth listener + throttled live Firestore subscription (disabled when autoSync is off or quota paused)
   useEffect(() => {
     let unsubCloud: (() => void) | null = null;
-    const unsubAuth = onAuthStateChanged(auth, (u) => {
-      cloudUserRef.current = u;
-      setCloudUser(u);
-      setAuthReady(true);
+    let deferredPullTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanupListener = () => {
+      if (deferredPullTimer) {
+        clearTimeout(deferredPullTimer);
+        deferredPullTimer = null;
+      }
       if (unsubCloud) {
         unsubCloud();
         unsubCloud = null;
       }
+    };
+
+    const unsubAuth = onAuthStateChanged(auth, (u) => {
+      cloudUserRef.current = u;
+      setCloudUser(u);
+      setAuthReady(true);
+      cleanupListener();
 
       if (u && u.emailVerified) {
-        void pullAndMergeCloud(u.uid, true);
+        if (isQuotaPausedNow()) {
+          setSyncStatus('error');
+          setSyncError(
+            'Đã tạm ngưng đồng bộ do chạm hạn mức Firestore — bấm "Đồng bộ ngay" để thử lại sau khi hạn mức hồi phục.'
+          );
+          return;
+        }
+        if (!syncPrefsRef.current.autoSyncEnabled) {
+          setSyncStatus('offline');
+          return;
+        }
+
+        // Initial session sync fetches full snapshot once; subsequent onSnapshot updates are incremental & throttled
+        lastAutoPullAtRef.current = Date.now();
+        void pullAndMergeCloud(u.uid, true, { forceAllPapers: true });
+
         unsubCloud = subscribeUserCloudChanges(
           u.uid,
           () => {
+            if (!syncPrefsRef.current.autoSyncEnabled) return;
+            if (isQuotaPausedNow()) return;
             // Skip self-echo triggered immediately after local writes
             if (activeCloudOpsRef.current > 0) return;
-            if (Date.now() - lastCloudWriteAtRef.current < 1000) return;
-            void pullAndMergeCloud(u.uid, false);
+            if (Date.now() - lastCloudWriteAtRef.current < 1500) return;
+
+            const elapsed = Date.now() - lastAutoPullAtRef.current;
+            if (elapsed >= AUTO_PULL_COOLDOWN_MS) {
+              lastAutoPullAtRef.current = Date.now();
+              void pullAndMergeCloud(u.uid, false, { forceAllPapers: false });
+            } else if (!deferredPullTimer) {
+              deferredPullTimer = setTimeout(() => {
+                deferredPullTimer = null;
+                if (!syncPrefsRef.current.autoSyncEnabled || isQuotaPausedNow()) return;
+                if (activeCloudOpsRef.current > 0) return;
+                lastAutoPullAtRef.current = Date.now();
+                void pullAndMergeCloud(u.uid, false, { forceAllPapers: false });
+              }, AUTO_PULL_COOLDOWN_MS - elapsed);
+            }
           },
           (err) => {
             console.error('[CloudSync] Live listener error:', err);
+            if (isFirestoreQuotaError(err)) {
+              activateQuotaPause();
+            }
             setSyncStatus('error');
             setSyncError(describeCloudError(err));
           }
@@ -736,9 +1038,16 @@ export function useExamStore() {
 
     return () => {
       unsubAuth();
-      if (unsubCloud) unsubCloud();
+      cleanupListener();
     };
-  }, [describeCloudError, pullAndMergeCloud]);
+  }, [
+    activateQuotaPause,
+    describeCloudError,
+    isQuotaPausedNow,
+    pullAndMergeCloud,
+    syncPrefs.autoSyncEnabled,
+    quotaPausedUntil,
+  ]);
 
   const syncNow = useCallback(async () => {
     const u = auth.currentUser ?? cloudUserRef.current;
@@ -750,8 +1059,62 @@ export function useExamStore() {
       setSyncError('Tài khoản Google chưa xác minh email nên không thể đồng bộ.');
       return;
     }
-    await pullAndMergeCloud(u.uid, true);
+    lastAutoPullAtRef.current = Date.now();
+    await pullAndMergeCloud(u.uid, true, { forceAllPapers: true, bypassQuotaPause: true });
   }, [pullAndMergeCloud]);
+
+  // Opt-in manual push for compact paper thumbnails (no automatic backfill burning Firestore quota!)
+  const syncMissingThumbnailsToCloud = useCallback(async (): Promise<{
+    ok: boolean;
+    uploadedCount: number;
+    error?: string;
+  }> => {
+    const u = auth.currentUser ?? cloudUserRef.current;
+    if (!u || !u.emailVerified) {
+      return { ok: false, uploadedCount: 0, error: 'Vui lòng đăng nhập Google trước.' };
+    }
+    let uploadedCount = 0;
+    try {
+      await enqueueCloudOp(async () => {
+        setSyncStatus('syncing');
+        setSyncError('');
+        for (const localEx of examsRef.current) {
+          if (tombstonesRef.current.exams[sanitizeId(localEx.id)]) continue;
+          const withThumbs: GradedPaper[] = [];
+          for (const p of localEx.papers) {
+            if (tombstonesRef.current.papers[sanitizeId(p.id)]) continue;
+            const cached =
+              p.thumbnailDataUrl ||
+              vaultThumbsRef.current[p.id] ||
+              (await loadPaperThumbnailFromVault(p.id));
+            if (cached) {
+              vaultThumbsRef.current[p.id] = cached;
+              withThumbs.push({ ...p, thumbnailDataUrl: cached });
+            }
+          }
+          if (withThumbs.length > 0) {
+            await pushPapersBatchToCloud(localEx, withThumbs, u.uid, {
+              skipParentEnsure: true,
+              includeThumbnails: true,
+            });
+            uploadedCount += withThumbs.length;
+          }
+        }
+        clearQuotaPause();
+        setSyncStatus('synced');
+        setLastSyncedAt(new Date().toISOString());
+      });
+      return { ok: true, uploadedCount };
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        activateQuotaPause();
+      }
+      const msg = describeCloudError(err);
+      setSyncStatus('error');
+      setSyncError(msg);
+      return { ok: false, uploadedCount, error: msg };
+    }
+  }, [activateQuotaPause, clearQuotaPause, describeCloudError, enqueueCloudOp]);
 
   const signInWithGoogle = useCallback(async () => {
     if (signingIn) return;
@@ -943,14 +1306,17 @@ export function useExamStore() {
   const updateExamConfig = useCallback(
     (examId: string, config: ExamConfig) => {
       let updatedExam: Exam | null = null;
+      const changedPapers: GradedPaper[] = [];
       const nextExams = examsRef.current.map((ex) => {
         if (ex.id !== examId) return ex;
         const regraded = ex.papers.map((p) => {
           const matchedKey = ex.answerKeys.find((k) => k.code === p.examCode) ?? null;
-          return {
-            ...p,
-            breakdown: gradeSheet(p.detected, matchedKey, config, p.part4Score),
-          };
+          const nextBreakdown = gradeSheet(p.detected, matchedKey, config, p.part4Score);
+          const nextPaper = { ...p, breakdown: nextBreakdown };
+          if (hasPaperBreakdownChanged(p.breakdown, nextBreakdown)) {
+            changedPapers.push(nextPaper);
+          }
+          return nextPaper;
         });
         updatedExam = { ...ex, config, papers: regraded };
         return updatedExam;
@@ -960,18 +1326,26 @@ export function useExamStore() {
       if (!updatedExam) return;
 
       const snapshotExam: Exam = updatedExam;
+      const changedIds = changedPapers.map((p) => p.id);
       markExamDirty(examId);
+      markPapersDirty(changedIds);
       void runCloudTask(
         async (uid) => {
           await pushExamToCloud(snapshotExam, uid);
-          await pushPapersBatchToCloud(snapshotExam, snapshotExam.papers, uid, {
-            skipParentEnsure: true,
-          });
+          if (changedPapers.length > 0) {
+            await pushPapersBatchToCloud(snapshotExam, changedPapers, uid, {
+              skipParentEnsure: true,
+              includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
+            });
+          }
         },
-        () => clearExamDirty(examId)
+        () => {
+          clearExamDirty(examId);
+          clearPapersDirty(changedIds);
+        }
       );
     },
-    [clearExamDirty, markExamDirty, runCloudTask]
+    [clearExamDirty, clearPapersDirty, markExamDirty, markPapersDirty, runCloudTask]
   );
 
   const updateExamTemplate = useCallback(
@@ -1026,24 +1400,33 @@ export function useExamStore() {
       if (!updatedExam) return;
 
       const snapshotExam: Exam = updatedExam;
+      const regradedIds = regradedPapers.map((p) => p.id);
       markExamDirty(examId);
+      markPapersDirty(regradedIds);
       void runCloudTask(
         async (uid) => {
           await pushExamToCloud(snapshotExam, uid);
-          await pushPapersBatchToCloud(snapshotExam, regradedPapers, uid, {
-            skipParentEnsure: true,
-          });
+          if (regradedPapers.length > 0) {
+            await pushPapersBatchToCloud(snapshotExam, regradedPapers, uid, {
+              skipParentEnsure: true,
+              includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
+            });
+          }
         },
-        () => clearExamDirty(examId)
+        () => {
+          clearExamDirty(examId);
+          clearPapersDirty(regradedIds);
+        }
       );
     },
-    [clearExamDirty, markExamDirty, runCloudTask]
+    [clearExamDirty, clearPapersDirty, markExamDirty, markPapersDirty, runCloudTask]
   );
 
   const upsertAnswerKeysBatch = useCallback(
     (examId: string, incomingKeys: AnswerKey[], updatedConfig?: ExamConfig) => {
       if (incomingKeys.length === 0) return;
       let updatedExam: Exam | null = null;
+      const changedPapers: GradedPaper[] = [];
       const nextExams = examsRef.current.map((ex) => {
         if (ex.id !== examId) return ex;
         const nextConfig = updatedConfig ?? ex.config;
@@ -1058,10 +1441,12 @@ export function useExamStore() {
         );
         const papers = ex.papers.map((p) => {
           const matchedKey = byCode.get(p.examCode) ?? null;
-          return {
-            ...p,
-            breakdown: gradeSheet(p.detected, matchedKey, nextConfig, p.part4Score),
-          };
+          const nextBreakdown = gradeSheet(p.detected, matchedKey, nextConfig, p.part4Score);
+          const nextPaper = { ...p, breakdown: nextBreakdown };
+          if (hasPaperBreakdownChanged(p.breakdown, nextBreakdown)) {
+            changedPapers.push(nextPaper);
+          }
+          return nextPaper;
         });
         updatedExam = { ...ex, config: nextConfig, answerKeys, papers };
         return updatedExam;
@@ -1072,18 +1457,26 @@ export function useExamStore() {
       if (!updatedExam) return;
 
       const snapshotExam: Exam = updatedExam;
+      const changedIds = changedPapers.map((p) => p.id);
       markExamDirty(examId);
+      markPapersDirty(changedIds);
       void runCloudTask(
         async (uid) => {
           await pushExamToCloud(snapshotExam, uid);
-          await pushPapersBatchToCloud(snapshotExam, snapshotExam.papers, uid, {
-            skipParentEnsure: true,
-          });
+          if (changedPapers.length > 0) {
+            await pushPapersBatchToCloud(snapshotExam, changedPapers, uid, {
+              skipParentEnsure: true,
+              includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
+            });
+          }
         },
-        () => clearExamDirty(examId)
+        () => {
+          clearExamDirty(examId);
+          clearPapersDirty(changedIds);
+        }
       );
     },
-    [clearExamDirty, markExamDirty, runCloudTask]
+    [clearExamDirty, clearPapersDirty, markExamDirty, markPapersDirty, runCloudTask]
   );
 
   const applyAnomalyFix = useCallback(
@@ -1157,13 +1550,16 @@ export function useExamStore() {
       const cloudPaper: GradedPaper = thumbToSave
         ? { ...finalPaper, thumbnailDataUrl: thumbToSave }
         : finalPaper;
-      markExamDirty(examId);
+      markPaperDirty(targetId);
       void runCloudTask(
-        (uid) => pushPaperToCloud(snapshotExam, cloudPaper, uid),
-        () => clearExamDirty(examId)
+        (uid) =>
+          pushPaperToCloud(snapshotExam, cloudPaper, uid, {
+            includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
+          }),
+        () => clearPaperDirty(targetId)
       );
     },
-    [clearExamDirty, markExamDirty, refreshVaultStats, runCloudTask]
+    [clearPaperDirty, markPaperDirty, refreshVaultStats, runCloudTask]
   );
 
   const saveGradedPapersBatch = useCallback(
@@ -1210,18 +1606,18 @@ export function useExamStore() {
       persistDeletedTombstones(tombstonesRef.current);
 
       const snapshotExam: Exam = parentExam;
-      markExamDirty(examId);
+      const committedIds = committedPapers.map((p) => p.id);
+      markPapersDirty(committedIds);
       void runCloudTask(
         async (uid) => {
-          await pushExamToCloud(snapshotExam, uid);
           await pushPapersBatchToCloud(snapshotExam, committedPapers, uid, {
-            skipParentEnsure: true,
+            includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
           });
         },
-        () => clearExamDirty(examId)
+        () => clearPapersDirty(committedIds)
       );
     },
-    [clearExamDirty, markExamDirty, refreshVaultStats, runCloudTask]
+    [clearPapersDirty, markPapersDirty, refreshVaultStats, runCloudTask]
   );
 
   const deleteGradedPaper = useCallback(
@@ -1234,6 +1630,7 @@ export function useExamStore() {
         deletedAt: Date.now(),
       };
       persistDeletedTombstones(tombstonesRef.current);
+      clearPaperDirty(paperId);
 
       delete vaultThumbsRef.current[paperId];
       void deletePaperThumbnailFromVault(paperId).then(refreshVaultStats);
@@ -1251,10 +1648,11 @@ export function useExamStore() {
         () => {
           delete tombstonesRef.current.papers[normPaperId];
           persistDeletedTombstones(tombstonesRef.current);
+          refreshPendingSyncCount();
         }
       );
     },
-    [refreshVaultStats, runCloudTask]
+    [clearPaperDirty, refreshPendingSyncCount, refreshVaultStats, runCloudTask]
   );
 
   const updatePaperDetails = useCallback(
@@ -1280,14 +1678,17 @@ export function useExamStore() {
 
       const snapshotExam: Exam = updatedExam;
       const snapshotPaper: GradedPaper = updatedPaper;
-      markExamDirty(examId);
+      markPaperDirty(paperId);
       void runCloudTask(
-        (uid) => pushPaperToCloud(snapshotExam, snapshotPaper, uid),
-        () => clearExamDirty(examId)
+        (uid) =>
+          pushPaperToCloud(snapshotExam, snapshotPaper, uid, {
+            includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
+          }),
+        () => clearPaperDirty(paperId)
       );
       return snapshotPaper;
     },
-    [clearExamDirty, markExamDirty, runCloudTask]
+    [clearPaperDirty, markPaperDirty, runCloudTask]
   );
 
   const updateExamRoster = useCallback(
@@ -1326,18 +1727,26 @@ export function useExamStore() {
       if (!updatedExam) return;
 
       const snapshotExam: Exam = updatedExam;
+      const updatedIds = updatedPapers.map((p) => p.id);
       markExamDirty(examId);
+      markPapersDirty(updatedIds);
       void runCloudTask(
         async (uid) => {
           await pushExamToCloud(snapshotExam, uid);
-          await pushPapersBatchToCloud(snapshotExam, updatedPapers, uid, {
-            skipParentEnsure: true,
-          });
+          if (updatedPapers.length > 0) {
+            await pushPapersBatchToCloud(snapshotExam, updatedPapers, uid, {
+              skipParentEnsure: true,
+              includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
+            });
+          }
         },
-        () => clearExamDirty(examId)
+        () => {
+          clearExamDirty(examId);
+          clearPapersDirty(updatedIds);
+        }
       );
     },
-    [clearExamDirty, markExamDirty, runCloudTask]
+    [clearExamDirty, clearPapersDirty, markExamDirty, markPapersDirty, runCloudTask]
   );
 
   const upsertCustomTemplate = useCallback(
@@ -1571,6 +1980,7 @@ export function useExamStore() {
         delete tombstonesRef.current.exams[sanitizeId(ex.id)];
         for (const p of ex.papers) {
           delete tombstonesRef.current.papers[sanitizeId(p.id)];
+          markPaperDirty(p.id);
         }
         markExamDirty(ex.id);
       }
@@ -1615,13 +2025,18 @@ export function useExamStore() {
 
         for (const ex of leanValidatedExams) {
           await pushExamToCloud(ex, uid);
-          await pushPapersBatchToCloud(ex, ex.papers, uid, { skipParentEnsure: true });
+          await pushPapersBatchToCloud(ex, ex.papers, uid, {
+            skipParentEnsure: true,
+            includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
+          });
           clearExamDirty(ex.id);
+          clearPapersDirty(ex.papers.map((p) => p.id));
         }
         for (const t of validated.customTemplates) {
           await pushTemplateToCloud(t, uid);
           clearTemplateDirty(t.id);
         }
+        refreshPendingSyncCount();
       });
 
       return {
@@ -1630,7 +2045,17 @@ export function useExamStore() {
         templateCount: validated.customTemplates.length,
       };
     },
-    [clearExamDirty, clearTemplateDirty, markExamDirty, markTemplateDirty, refreshVaultStats, runCloudTask]
+    [
+      clearExamDirty,
+      clearPapersDirty,
+      clearTemplateDirty,
+      markExamDirty,
+      markPaperDirty,
+      markTemplateDirty,
+      refreshPendingSyncCount,
+      refreshVaultStats,
+      runCloudTask,
+    ]
   );
 
   return useMemo(
@@ -1658,9 +2083,16 @@ export function useExamStore() {
       syncStatus,
       syncError,
       lastSyncedAt,
+      pendingSyncCount,
+      autoSyncEnabled: syncPrefs.autoSyncEnabled,
+      setAutoSyncEnabled,
+      syncThumbnailsToCloud: syncPrefs.syncThumbnailsToCloud,
+      setSyncThumbnailsToCloud,
+      quotaPausedUntil,
       signInWithGoogle,
       signOutCloud,
       syncNow,
+      syncMissingThumbnailsToCloud,
       createExam,
       deleteExam,
       updateExamConfig,
@@ -1701,9 +2133,16 @@ export function useExamStore() {
       syncStatus,
       syncError,
       lastSyncedAt,
+      pendingSyncCount,
+      syncPrefs.autoSyncEnabled,
+      setAutoSyncEnabled,
+      syncPrefs.syncThumbnailsToCloud,
+      setSyncThumbnailsToCloud,
+      quotaPausedUntil,
       signInWithGoogle,
       signOutCloud,
       syncNow,
+      syncMissingThumbnailsToCloud,
       createExam,
       deleteExam,
       updateExamConfig,
