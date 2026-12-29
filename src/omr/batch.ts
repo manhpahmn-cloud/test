@@ -8,6 +8,7 @@ import type {
   Part2Choice,
   Part2SubKey,
 } from '../types/exam';
+import { BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID } from './standardTemplates';
 import type { CornerDetectionResult } from './detector';
 import type { SampleSheetSpec } from './sampleSheet';
 import { roundScore } from './scoring';
@@ -74,6 +75,39 @@ export function classifyBatchItemStatus(
   return 'ok';
 }
 
+function isPhachDetected(
+  detected: DetectedSheetData | null | undefined,
+  templateIdUsed?: string
+): boolean {
+  return (
+    templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+    detected?.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+    Boolean(detected?.soPhach)
+  );
+}
+
+/**
+ * Returns the deduplication key for merging graded papers.
+ * - Normal sheets: clean numeric SBD.
+ * - Rọc phách sheets: Số phách is shared across the entire room/bundle, so we NEVER deduplicate
+ *   by Số phách alone; instead we key by (soPhach + soThuTu/STT) when STT is present, otherwise null.
+ */
+function getPaperMergeKey(paper: GradedPaper): string | null {
+  const cleanSbd = paper.sbd.trim();
+  if (isPhachDetected(paper.detected, paper.templateIdUsed)) {
+    const rawStt = (
+      paper.detected?.soThuTu ||
+      (paper.studentName ?? '').replace(/^STT\s*/i, '')
+    )
+      .trim()
+      .toUpperCase();
+    if (!cleanSbd || cleanSbd.includes('?') || !rawStt) return null;
+    return `phach:${cleanSbd.toUpperCase()}|stt:${rawStt}`;
+  }
+  if (!cleanSbd || cleanSbd.includes('?')) return null;
+  return cleanSbd;
+}
+
 /**
  * Computes live summary metrics, duplicate SBD detection, and per-exam-code statistics
  * across all items in a batch grading session.
@@ -97,7 +131,7 @@ export function summarizeBatchResults(items: BatchItem[], answerKeys: AnswerKey[
 
   for (const item of items) {
     const cleanSbd = item.sbd.trim();
-    if (cleanSbd && !cleanSbd.includes('?')) {
+    if (cleanSbd && !cleanSbd.includes('?') && !isPhachDetected(item.detected)) {
       sbdCounts.set(cleanSbd, (sbdCounts.get(cleanSbd) ?? 0) + 1);
     }
 
@@ -181,21 +215,21 @@ export function mergeBatchIntoPapers(
   }
 
   if (policy === 'skip') {
-    const existingSbdSet = new Set<string>();
+    const existingKeys = new Set<string>();
     for (const p of existingPapers) {
-      const cleanSbd = p.sbd.trim();
-      if (cleanSbd && !cleanSbd.includes('?')) {
-        existingSbdSet.add(cleanSbd);
+      const key = getPaperMergeKey(p);
+      if (key) {
+        existingKeys.add(key);
       }
     }
 
     const acceptedIncoming: GradedPaper[] = [];
     for (const paper of batchPapers) {
-      const cleanSbd = paper.sbd.trim();
-      if (!cleanSbd || cleanSbd.includes('?')) {
+      const key = getPaperMergeKey(paper);
+      if (!key) {
         acceptedIncoming.push(paper);
-      } else if (!existingSbdSet.has(cleanSbd)) {
-        existingSbdSet.add(cleanSbd);
+      } else if (!existingKeys.has(key)) {
+        existingKeys.add(key);
         acceptedIncoming.push(paper);
       }
     }
@@ -203,25 +237,25 @@ export function mergeBatchIntoPapers(
     return [...acceptedIncoming, ...existingPapers];
   }
 
-  // 'overwrite': Deduplicate within the incoming batch (later entries win for identical clean SBD)
-  const incomingBySbd = new Map<string, GradedPaper>();
-  const incomingNoSbd: GradedPaper[] = [];
+  // 'overwrite': Deduplicate within the incoming batch (later entries win for identical key)
+  const incomingByKey = new Map<string, GradedPaper>();
+  const incomingNoKey: GradedPaper[] = [];
 
   for (const paper of batchPapers) {
-    const cleanSbd = paper.sbd.trim();
-    if (!cleanSbd || cleanSbd.includes('?')) {
-      incomingNoSbd.push(paper);
+    const key = getPaperMergeKey(paper);
+    if (!key) {
+      incomingNoKey.push(paper);
     } else {
-      incomingBySbd.set(cleanSbd, paper);
+      incomingByKey.set(key, paper);
     }
   }
 
   const keptExisting = existingPapers.filter((p) => {
-    const cleanSbd = p.sbd.trim();
-    return !cleanSbd || !incomingBySbd.has(cleanSbd);
+    const key = getPaperMergeKey(p);
+    return !key || !incomingByKey.has(key);
   });
 
-  return [...incomingBySbd.values(), ...incomingNoSbd, ...keptExisting];
+  return [...incomingByKey.values(), ...incomingNoKey, ...keptExisting];
 }
 
 /**

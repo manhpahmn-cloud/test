@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 
@@ -100,7 +101,7 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
     };
   }, [open]);
 
-  return (
+  const content = (
     <AnimatePresence>
       {open && (
         <motion.div
@@ -108,11 +109,11 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
-          className={`no-print fixed inset-0 z-50 flex ${
+          className={`no-print fixed inset-0 z-[60] flex ${
             isDrawer
               ? 'items-end sm:items-stretch sm:justify-end'
               : 'items-end sm:items-center justify-center p-0 sm:p-4'
-          } bg-forest-deep/55 dark:bg-black/70 backdrop-blur-sm`}
+          } bg-forest-deep/65 dark:bg-black/75 backdrop-blur-sm`}
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
@@ -127,7 +128,7 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
             animate={isDrawer ? { x: 0, opacity: 1 } : { y: 0, scale: 1, opacity: 1 }}
             exit={isDrawer ? { x: 24, opacity: 0 } : { y: 20, scale: 0.98, opacity: 0 }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className={`${PANEL_CLASSES[size]} bg-surface border border-border-subtle shadow-modal flex flex-col overflow-hidden outline-none`}
+            className={`${PANEL_CLASSES[size]} bg-[#FAF7EE] dark:bg-[#141F17] border border-border-strong shadow-modal flex flex-col overflow-hidden outline-none`}
           >
             <div className="w-10 h-1 bg-border-strong/80 rounded-sm mx-auto mt-3 sm:hidden shrink-0" />
 
@@ -161,7 +162,7 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
             <div className={`flex-1 overflow-y-auto ${bodyClassName}`}>{children}</div>
 
             {footer && (
-              <div className="px-5 sm:px-6 py-3.5 pb-safe border-t border-border-subtle bg-canvas/60 shrink-0">
+              <div className="px-5 sm:px-6 py-3.5 pb-safe border-t border-border-subtle bg-canvas/80 shrink-0">
                 {footer}
               </div>
             )}
@@ -170,4 +171,9 @@ export const ModalSheet: React.FC<ModalSheetProps> = ({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(content, document.body);
+  }
+  return content;
 };

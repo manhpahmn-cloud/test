@@ -203,9 +203,21 @@ export function computeRosterProgress(
   };
 }
 
+export function isPhachSheetPaper(
+  paper: Pick<GradedPaper, 'templateIdUsed' | 'detected'>
+): boolean {
+  return (
+    paper.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+    paper.detected?.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+    Boolean(paper.detected?.soPhach)
+  );
+}
+
 /**
  * Audits every graded paper in an exam to flag duplicate SBDs, missing/invalid exam codes,
  * unclear/unlisted SBDs, and OMR scan warnings (faint or double-filled bubbles).
+ * NOTE: On cut-off (rọc phách) sheets, Số phách is shared across all papers in the same
+ * exam room/bundle, so it is NEVER flagged as a duplicate SBD.
  */
 export function auditExamPapers(exam: Exam): ExamReviewSummary {
   const countsByType: Record<PaperIssueCode, number> = {
@@ -218,6 +230,7 @@ export function auditExamPapers(exam: Exam): ExamReviewSummary {
 
   const sbdCounts = new Map<string, number>();
   for (const paper of exam.papers) {
+    if (isPhachSheetPaper(paper)) continue;
     const key = canonicalSbdKey(paper.sbd);
     if (key) {
       sbdCounts.set(key, (sbdCounts.get(key) ?? 0) + 1);
@@ -239,8 +252,10 @@ export function auditExamPapers(exam: Exam): ExamReviewSummary {
 
   for (const paper of exam.papers) {
     const issues: PaperIssue[] = [];
-    const canonicalSbd = canonicalSbdKey(paper.sbd);
-    const duplicateGroupSize = canonicalSbd ? sbdCounts.get(canonicalSbd) ?? 0 : 0;
+    const isPhachPaper = isPhachSheetPaper(paper);
+    const canonicalSbd = isPhachPaper ? '' : canonicalSbdKey(paper.sbd);
+    const duplicateGroupSize =
+      !isPhachPaper && canonicalSbd ? sbdCounts.get(canonicalSbd) ?? 0 : 0;
 
     if (duplicateGroupSize >= 2) {
       issues.push({
@@ -264,9 +279,6 @@ export function auditExamPapers(exam: Exam): ExamReviewSummary {
       countsByType.missing_key += 1;
     }
 
-    const isPhachPaper =
-      paper.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
-      Boolean(paper.detected?.soPhach);
     const trimmedSbd = (paper.sbd ?? '').trim();
     const rawDigits = normalizeSbd(trimmedSbd);
     const isInvalidSbd = isPhachPaper

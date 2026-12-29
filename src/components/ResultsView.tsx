@@ -8,10 +8,15 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
+  Eye,
   FileSpreadsheet,
   ImageDown,
+  LayoutGrid,
+  List,
   Loader2,
   Pencil,
   Printer,
@@ -104,6 +109,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   onStartScan,
 }) => {
   const [listView, setListView] = useState<'graded' | 'review' | 'missing'>('graded');
+  const [displayMode, setDisplayMode] = useState<'list' | 'gallery'>('list');
+  const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string | null>>({});
+  const [quickPreviewIndex, setQuickPreviewIndex] = useState<number | null>(null);
   const [reviewFilter, setReviewFilter] = useState<ReviewFilterType>('all');
   const [codeFilter, setCodeFilter] = useState<string>('all');
   const [scoreRangeFilter, setScoreRangeFilter] = useState<'all' | 'lt5' | '5to8' | 'gte8'>('all');
@@ -212,26 +220,35 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   };
 
   const [thumbLoading, setThumbLoading] = useState(false);
+  const lastDraftPaperIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!selectedPaper) {
+      lastDraftPaperIdRef.current = null;
       setLoadedDetailThumbUrl(null);
       setThumbLoading(false);
       return;
     }
-    resetDraftFromPaper(selectedPaper);
-    if (selectedPaper.thumbnailDataUrl || !onLoadPaperThumbnail) {
-      setLoadedDetailThumbUrl(selectedPaper.thumbnailDataUrl ?? null);
+    if (lastDraftPaperIdRef.current !== selectedPaper.id) {
+      lastDraftPaperIdRef.current = selectedPaper.id;
+      resetDraftFromPaper(selectedPaper);
+    }
+    const immediateThumb =
+      selectedPaper.thumbnailDataUrl || galleryThumbs[selectedPaper.id] || null;
+    if (immediateThumb || !onLoadPaperThumbnail) {
+      setLoadedDetailThumbUrl(immediateThumb);
       setThumbLoading(false);
       return;
     }
     let cancelled = false;
-    setLoadedDetailThumbUrl(null);
     setThumbLoading(true);
     void onLoadPaperThumbnail(selectedPaper.id)
       .then((thumb) => {
         if (!cancelled) {
           setLoadedDetailThumbUrl(thumb);
+          setGalleryThumbs((prev) =>
+            prev[selectedPaper.id] === thumb ? prev : { ...prev, [selectedPaper.id]: thumb }
+          );
           setThumbLoading(false);
         }
       })
@@ -241,7 +258,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedPaper, onLoadPaperThumbnail]);
+  }, [selectedPaper?.id, selectedPaper?.thumbnailDataUrl, onLoadPaperThumbnail]);
 
   useEffect(() => {
     if (!showMoreExport) return;
@@ -328,6 +345,94 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     initialCount: 40,
   });
   const useGradedVirtual = filteredPapers.length > 40;
+
+  // Batch-preload thumbnails for Gallery Quick Review & Quick Flip Lightbox
+  const galleryThumbsRef = useRef(galleryThumbs);
+  galleryThumbsRef.current = galleryThumbs;
+
+  useEffect(() => {
+    if (
+      !onLoadPaperThumbnail ||
+      (displayMode !== 'gallery' && quickPreviewIndex === null) ||
+      filteredPapers.length === 0
+    ) {
+      return;
+    }
+    const missingIds = filteredPapers
+      .filter(
+        (p) =>
+          !p.thumbnailDataUrl &&
+          !Object.prototype.hasOwnProperty.call(galleryThumbsRef.current, p.id)
+      )
+      .map((p) => p.id);
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    const loadBatch = async () => {
+      const CONCURRENCY = 6;
+      for (let i = 0; i < missingIds.length; i += CONCURRENCY) {
+        if (cancelled) return;
+        const chunk = missingIds.slice(i, i + CONCURRENCY);
+        const loaded = await Promise.all(
+          chunk.map(async (id) => {
+            try {
+              const url = await onLoadPaperThumbnail(id);
+              return [id, url] as const;
+            } catch {
+              return [id, null] as const;
+            }
+          })
+        );
+        if (cancelled) return;
+        setGalleryThumbs((prev) => {
+          const next = { ...prev };
+          for (const [id, url] of loaded) {
+            next[id] = url;
+          }
+          return next;
+        });
+      }
+    };
+    void loadBatch();
+    return () => {
+      cancelled = true;
+    };
+  }, [displayMode, filteredPapers, onLoadPaperThumbnail, quickPreviewIndex]);
+
+  // Clamp & keyboard-navigate Quick Flip Lightbox (ArrowLeft / ArrowRight)
+  const quickPreviewPaper =
+    quickPreviewIndex !== null && quickPreviewIndex >= 0 && quickPreviewIndex < filteredPapers.length
+      ? filteredPapers[quickPreviewIndex]
+      : null;
+
+  useEffect(() => {
+    if (quickPreviewIndex === null) return;
+    if (filteredPapers.length === 0) {
+      setQuickPreviewIndex(null);
+      return;
+    }
+    if (quickPreviewIndex >= filteredPapers.length) {
+      setQuickPreviewIndex(filteredPapers.length - 1);
+    }
+  }, [filteredPapers.length, quickPreviewIndex]);
+
+  useEffect(() => {
+    if (quickPreviewIndex === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (selectedPaperId) return;
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setQuickPreviewIndex((idx) =>
+          idx === null ? null : Math.min(filteredPapers.length - 1, idx + 1)
+        );
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setQuickPreviewIndex((idx) => (idx === null ? null : Math.max(0, idx - 1)));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [filteredPapers.length, quickPreviewIndex, selectedPaperId]);
 
   const filteredReviewRecords = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
@@ -566,6 +671,30 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {exam.papers.length > 0 && (
+            <Button
+              type="button"
+              variant={displayMode === 'gallery' && listView === 'graded' ? 'ochre' : 'mint'}
+              size="md"
+              data-testid="results-toggle-gallery-btn"
+              onClick={() => {
+                setListView('graded');
+                setDisplayMode((prev) => (prev === 'gallery' ? 'list' : 'gallery'));
+              }}
+              icon={
+                displayMode === 'gallery' && listView === 'graded' ? (
+                  <List className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <LayoutGrid className="w-4 h-4" aria-hidden="true" />
+                )
+              }
+            >
+              {displayMode === 'gallery' && listView === 'graded'
+                ? 'Xem dạng danh sách'
+                : 'Xem nhanh tất cả bài'}
+            </Button>
+          )}
+
           <Button
             type="button"
             variant="mint"
@@ -787,9 +916,13 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         </div>
       </section>
 
-      {/* Main Content Split: Graded/Missing List + Compact Analytics */}
+      {/* Main Content Split: Graded/Missing List (expands full-width in Gallery mode) + Compact Analytics */}
       <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-8 bg-surface border border-border-subtle rounded-card overflow-hidden shadow-card">
+        <section
+          className={`${
+            listView === 'graded' && displayMode === 'gallery' ? 'lg:col-span-12' : 'lg:col-span-8'
+          } bg-surface border border-border-subtle rounded-card overflow-hidden shadow-card`}
+        >
           {/* Segmented Tabs + Search Bar */}
           <div className="p-4 border-b border-border-subtle space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -844,6 +977,42 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     <option value="5to8">5.0 – &lt; 8.0</option>
                     <option value="gte8">&ge; 8.0 điểm</option>
                   </select>
+                  <div
+                    role="group"
+                    aria-label="Kiểu hiển thị bài chấm"
+                    className="flex items-center gap-1 p-1 bg-subtle rounded-xl border border-border-subtle"
+                  >
+                    <button
+                      type="button"
+                      data-testid="results-mode-list"
+                      onClick={() => setDisplayMode('list')}
+                      title="Dạng danh sách"
+                      aria-pressed={displayMode === 'list'}
+                      className={`focus-ring min-h-[32px] px-2.5 py-1 text-xs font-semibold rounded-lg transition inline-flex items-center gap-1.5 cursor-pointer ${
+                        displayMode === 'list'
+                          ? 'bg-lime text-lime-ink shadow-card'
+                          : 'text-ink-secondary hover:text-ink'
+                      }`}
+                    >
+                      <List className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Danh sách</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="results-mode-gallery"
+                      onClick={() => setDisplayMode('gallery')}
+                      title="Xem tất cả bài dạng lưới ảnh"
+                      aria-pressed={displayMode === 'gallery'}
+                      className={`focus-ring min-h-[32px] px-2.5 py-1 text-xs font-semibold rounded-lg transition inline-flex items-center gap-1.5 cursor-pointer ${
+                        displayMode === 'gallery'
+                          ? 'bg-ochre-soft text-ochre border border-border-ochre shadow-card'
+                          : 'text-ink-secondary hover:text-ink'
+                      }`}
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Lưới ảnh</span>
+                    </button>
+                  </div>
                   <div className="flex items-center gap-1 p-1 bg-subtle rounded-xl border border-border-subtle">
                     {(
                       [
@@ -992,6 +1161,214 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 >
                   Quét phiếu ngay
                 </Button>
+              </div>
+            ) : displayMode === 'gallery' ? (
+              <div
+                data-testid="results-gallery-grid"
+                className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"
+              >
+                {filteredPapers.map((paper, idx) => {
+                  const audit = reviewSummary.recordsByPaperId[paper.id];
+                  const missingKey = audit?.issues.some((i) => i.code === 'missing_key');
+                  const isDuplicate = (audit?.duplicateGroupSize ?? 0) >= 2;
+                  const issueCount = audit?.issues.length ?? 0;
+                  const isPhachPaper =
+                    paper.templateIdUsed === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID ||
+                    Boolean(paper.detected?.soPhach);
+                  const hasThumbEntry =
+                    Boolean(paper.thumbnailDataUrl) ||
+                    Object.prototype.hasOwnProperty.call(galleryThumbs, paper.id);
+                  const thumbUrl = paper.thumbnailDataUrl || galleryThumbs[paper.id] || null;
+
+                  return (
+                    <article
+                      key={paper.id}
+                      data-testid={`gallery-card-${paper.sbd}`}
+                      className={`rounded-card-sm border overflow-hidden flex flex-col justify-between bg-canvas/50 transition hover:border-border-strong hover:shadow-soft ${
+                        issueCount > 0 ? 'border-warning/45' : 'border-border-subtle'
+                      }`}
+                    >
+                      {/* Top Header: SBD/Phách, Code & Score */}
+                      <div className="px-3.5 py-2.5 border-b border-border-subtle/80 flex items-start justify-between gap-2 bg-surface/80">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                            <span className="text-[11px] font-mono text-ink-muted">#{idx + 1}</span>
+                            {isPhachPaper && (
+                              <span className="px-1.5 py-0.5 rounded bg-brand-soft text-brand-text text-[10px] font-semibold">
+                                Phách
+                              </span>
+                            )}
+                            <span className="font-mono tabular-nums truncate">
+                              {paper.sbd || '—'}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-ink-muted truncate">
+                            {paper.studentName ? `${paper.studentName} · ` : ''}
+                            <span className={missingKey ? 'text-warning font-semibold' : 'font-mono'}>
+                              Đề {paper.examCode || '????'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 text-right">
+                          <div className="px-2 py-0.5 rounded-lg bg-ochre-soft border border-border-ochre text-sm font-extrabold font-mono tabular-nums text-ochre">
+                            {paper.breakdown.totalScore.toFixed(2)}đ
+                          </div>
+                          <div className="mt-0.5 text-[10px] font-mono text-ink-muted">
+                            /{paper.breakdown.totalMax.toFixed(1)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Visual Sheet Preview (Photo or Compact Answer Map Fallback) */}
+                      <button
+                        type="button"
+                        onClick={() => setQuickPreviewIndex(idx)}
+                        className="focus-ring relative group w-full text-left cursor-pointer bg-subtle/40 flex-1 flex flex-col"
+                      >
+                        {!hasThumbEntry ? (
+                          <div className="aspect-[3/4] w-full p-3 flex flex-col justify-center">
+                            <SkeletonBlock className="w-full h-full rounded-lg" />
+                          </div>
+                        ) : thumbUrl ? (
+                          <div className="relative aspect-[3/4] w-full overflow-hidden bg-forest-deep/10">
+                            <img
+                              src={thumbUrl}
+                              alt={`Bài chấm ${paper.sbd || idx + 1}`}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                            />
+                            <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-forest-deep/85 text-[#F2EFE9] text-[11px] font-semibold inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition">
+                              <Eye className="w-3 h-3 text-[#88E55E]" aria-hidden="true" />
+                              Phóng to
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="p-3 space-y-2.5 flex-1">
+                            <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                              <span className="font-semibold text-ink-secondary">
+                                Tóm tắt đáp án đã chấm
+                              </span>
+                              <span className="font-mono">
+                                {paper.breakdown.part1CorrectCount}/{paper.breakdown.part1Items.length} P.I
+                              </span>
+                            </div>
+                            {paper.breakdown.part1Items.length > 0 && (
+                              <div className="grid grid-cols-5 gap-1 font-mono text-[10px]">
+                                {paper.breakdown.part1Items.slice(0, 20).map((it) => (
+                                  <span
+                                    key={it.question}
+                                    className={`px-1 py-0.5 rounded text-center font-semibold border ${
+                                      it.isCorrect
+                                        ? 'bg-success-soft text-success border-success/25'
+                                        : it.selected
+                                          ? 'bg-danger-soft text-danger border-danger/25'
+                                          : 'bg-subtle text-ink-muted border-border-subtle'
+                                    }`}
+                                  >
+                                    {it.question}.{it.selected === 'MULTI' ? '?' : (it.selected ?? '–')}
+                                  </span>
+                                ))}
+                                {paper.breakdown.part1Items.length > 20 && (
+                                  <span className="col-span-5 text-center text-ink-muted pt-0.5">
+                                    +{paper.breakdown.part1Items.length - 20} câu khác…
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {paper.breakdown.part2Items.length > 0 && (
+                              <div className="flex flex-wrap gap-1 font-mono text-[10px]">
+                                {paper.breakdown.part2Items.map((it) => {
+                                  const seq = P2_SUBS.map((s) =>
+                                    it.subResults[s].selected === 'D'
+                                      ? 'Đ'
+                                      : it.subResults[s].selected === 'S'
+                                        ? 'S'
+                                        : '·'
+                                  ).join('');
+                                  return (
+                                    <span
+                                      key={it.question}
+                                      className={`px-1.5 py-0.5 rounded border ${
+                                        it.correctSubCount === 4
+                                          ? 'bg-success-soft text-success border-success/25'
+                                          : 'bg-ochre-soft text-ochre border-border-ochre'
+                                      }`}
+                                    >
+                                      C{it.question}:{seq}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {paper.breakdown.part3Items.length > 0 && (
+                              <div className="flex flex-wrap gap-1 font-mono text-[10px]">
+                                {paper.breakdown.part3Items.map((it) => (
+                                  <span
+                                    key={it.question}
+                                    className={`px-1.5 py-0.5 rounded border ${
+                                      it.isCorrect
+                                        ? 'bg-success-soft text-success border-success/25'
+                                        : 'bg-subtle text-ink-secondary border-border-subtle'
+                                    }`}
+                                  >
+                                    TL{it.question}:{it.detected || '–'}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </button>
+
+                      {/* Status + Footer Quick Actions */}
+                      <div className="px-3 py-2 border-t border-border-subtle/80 bg-surface/85 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-ink-muted">
+                          <span>
+                            I:{paper.breakdown.part1Score.toFixed(2)}
+                            {exam.config.part2Count > 0 ? ` · II:${paper.breakdown.part2Score.toFixed(2)}` : ''}
+                            {exam.config.part3Count > 0 ? ` · III:${paper.breakdown.part3Score.toFixed(2)}` : ''}
+                          </span>
+                          {issueCount === 0 ? (
+                            <span className="inline-flex items-center gap-1 font-sans font-semibold text-success">
+                              <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                              Chuẩn
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-sans font-semibold text-warning truncate">
+                              <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              {isDuplicate
+                                ? 'Trùng SBD'
+                                : missingKey
+                                  ? 'Thiếu đề'
+                                  : `${issueCount} lưu ý`}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setQuickPreviewIndex(idx)}
+                            className="focus-ring flex-1 min-h-[34px] px-2.5 py-1 rounded-lg bg-subtle hover:bg-mint text-xs font-semibold text-ink-secondary hover:text-ink inline-flex items-center justify-center gap-1 transition cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Xem nhanh</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPaperId(paper.id)}
+                            className="focus-ring flex-1 min-h-[34px] px-2.5 py-1 rounded-lg bg-ochre-soft hover:bg-ochre/20 border border-border-ochre text-xs font-semibold text-ochre inline-flex items-center justify-center gap-1 transition cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" aria-hidden="true" />
+                            <span>Sửa</span>
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             ) : (
               <div
@@ -1629,6 +2006,221 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         </section>
       )}
 
+      {/* Quick Flip Lightbox — Rapid Keyboard Check Across All Filtered Papers */}
+      {quickPreviewPaper && quickPreviewIndex !== null && (
+        <ModalSheet
+          open
+          onClose={() => setQuickPreviewIndex(null)}
+          size="xl"
+          headerTone="ochre"
+          title={`Kiểm tra nhanh bài ${quickPreviewIndex + 1} / ${filteredPapers.length}`}
+          subtitle={`${quickPreviewPaper.sbd || 'Chưa có SBD/Phách'}${
+            quickPreviewPaper.studentName ? ` · ${quickPreviewPaper.studentName}` : ''
+          } · Đề ${quickPreviewPaper.examCode || '????'} · Dùng phím ← / → để lật bài`}
+          closeLabel="Đóng chế độ xem nhanh"
+          footer={
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={quickPreviewIndex <= 0}
+                  onClick={() =>
+                    setQuickPreviewIndex((i) => (i === null ? null : Math.max(0, i - 1)))
+                  }
+                  icon={<ChevronLeft className="w-4 h-4" aria-hidden="true" />}
+                >
+                  Bài trước
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={quickPreviewIndex >= filteredPapers.length - 1}
+                  onClick={() =>
+                    setQuickPreviewIndex((i) =>
+                      i === null ? null : Math.min(filteredPapers.length - 1, i + 1)
+                    )
+                  }
+                >
+                  <span>Bài tiếp</span>
+                  <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                </Button>
+              </div>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <Button
+                  type="button"
+                  variant="mint"
+                  size="sm"
+                  onClick={() => void handleDownloadSingleSlip(quickPreviewPaper)}
+                  icon={<ImageDown className="w-4 h-4" aria-hidden="true" />}
+                >
+                  Tải PNG
+                </Button>
+                <Button
+                  type="button"
+                  variant="lime"
+                  size="sm"
+                  onClick={() => {
+                    const targetId = quickPreviewPaper.id;
+                    setQuickPreviewIndex(null);
+                    setSelectedPaperId(targetId);
+                  }}
+                  icon={<Pencil className="w-4 h-4" aria-hidden="true" />}
+                >
+                  Mở sửa / Phúc khảo
+                </Button>
+              </div>
+            </div>
+          }
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-7">
+              {quickPreviewPaper.thumbnailDataUrl || galleryThumbs[quickPreviewPaper.id] ? (
+                <div className="rounded-xl overflow-hidden border border-border-subtle bg-subtle/40">
+                  <img
+                    src={
+                      quickPreviewPaper.thumbnailDataUrl ||
+                      galleryThumbs[quickPreviewPaper.id] ||
+                      ''
+                    }
+                    alt={`Phiếu đã chấm ${quickPreviewPaper.sbd}`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-auto max-h-[68vh] object-contain mx-auto block"
+                  />
+                </div>
+              ) : (
+                <div className="p-6 rounded-xl bg-subtle/70 border border-border-subtle text-sm text-ink-secondary space-y-2">
+                  <p className="font-semibold text-ink">Chưa có ảnh chụp phiếu trên máy này</p>
+                  <p className="text-xs text-ink-muted leading-relaxed">
+                    Nếu bài được quét ở điện thoại trước đây, hãy mở điện thoại và bấm{' '}
+                    <strong>Cài đặt → Đồng bộ ngay</strong> để đẩy ảnh bài chấm lên laptop.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-5 space-y-4">
+              <div className="p-4 rounded-xl bg-ochre-soft border border-border-ochre flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-ochre">Tổng điểm</p>
+                  <p className="text-3xl font-extrabold font-mono tabular-nums text-ink">
+                    {quickPreviewPaper.breakdown.totalScore.toFixed(2)}
+                    <span className="text-sm font-normal text-ink-muted">
+                      {' '}
+                      / {quickPreviewPaper.breakdown.totalMax.toFixed(2)}đ
+                    </span>
+                  </p>
+                </div>
+                <div className="text-right text-xs font-mono tabular-nums text-ink-secondary space-y-0.5">
+                  <div>P.I: {quickPreviewPaper.breakdown.part1Score.toFixed(2)}đ</div>
+                  {exam.config.part2Count > 0 && (
+                    <div>P.II: {quickPreviewPaper.breakdown.part2Score.toFixed(2)}đ</div>
+                  )}
+                  {exam.config.part3Count > 0 && (
+                    <div>P.III: {quickPreviewPaper.breakdown.part3Score.toFixed(2)}đ</div>
+                  )}
+                  {quickPreviewPaper.part4Score > 0 && (
+                    <div>P.IV: {quickPreviewPaper.part4Score.toFixed(2)}đ</div>
+                  )}
+                </div>
+              </div>
+
+              {quickPreviewPaper.detected.warnings.length > 0 && (
+                <div className="p-3 rounded-xl bg-warning-soft border border-warning/35 text-xs text-ink space-y-1">
+                  <p className="font-semibold text-warning">
+                    {quickPreviewPaper.detected.warnings.length} cảnh báo cần chú ý:
+                  </p>
+                  <ul className="list-disc pl-4 space-y-0.5 text-ink-secondary">
+                    {quickPreviewPaper.detected.warnings.slice(0, 4).map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {quickPreviewPaper.breakdown.part1Items.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="text-xs font-semibold text-ink-secondary">
+                    Phần I ({quickPreviewPaper.breakdown.part1CorrectCount}/
+                    {quickPreviewPaper.breakdown.part1Items.length} đúng)
+                  </h4>
+                  <div className="grid grid-cols-5 gap-1.5 font-mono text-[11px]">
+                    {quickPreviewPaper.breakdown.part1Items.map((it) => (
+                      <div
+                        key={it.question}
+                        className={`px-1.5 py-1 rounded-lg border text-center font-semibold ${
+                          it.isCorrect
+                            ? 'bg-success-soft text-success border-success/25'
+                            : it.selected
+                              ? 'bg-danger-soft text-danger border-danger/25'
+                              : 'bg-subtle text-ink-muted border-border-subtle'
+                        }`}
+                      >
+                        {it.question}.{it.selected === 'MULTI' ? '?' : (it.selected ?? '–')}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {quickPreviewPaper.breakdown.part2Items.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="text-xs font-semibold text-ink-secondary">Phần II (Đúng / Sai)</h4>
+                  <div className="grid grid-cols-2 gap-1.5 font-mono text-xs">
+                    {quickPreviewPaper.breakdown.part2Items.map((it) => {
+                      const seq = P2_SUBS.map((s) =>
+                        it.subResults[s].selected === 'D'
+                          ? 'Đ'
+                          : it.subResults[s].selected === 'S'
+                            ? 'S'
+                            : '·'
+                      ).join('');
+                      return (
+                        <div
+                          key={it.question}
+                          className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between ${
+                            it.correctSubCount === 4
+                              ? 'bg-success-soft text-success border-success/25'
+                              : 'bg-subtle text-ink border-border-subtle'
+                          }`}
+                        >
+                          <span className="font-semibold">Câu {it.question}: {seq}</span>
+                          <span className="text-[11px]">{it.correctSubCount}/4</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {quickPreviewPaper.breakdown.part3Items.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="text-xs font-semibold text-ink-secondary">Phần III (Điền số)</h4>
+                  <div className="grid grid-cols-3 gap-1.5 font-mono text-xs">
+                    {quickPreviewPaper.breakdown.part3Items.map((it) => (
+                      <div
+                        key={it.question}
+                        className={`px-2 py-1.5 rounded-lg border text-center ${
+                          it.isCorrect
+                            ? 'bg-success-soft text-success border-success/25'
+                            : 'bg-subtle text-ink border-border-subtle'
+                        }`}
+                      >
+                        <div className="text-[10px] text-ink-muted">C{it.question}</div>
+                        <div className="font-bold">{it.detected || '—'}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </ModalSheet>
+      )}
+
       {/* Graded Paper Detail & Post-Grading Re-Evaluation Sheet / Modal */}
       {selectedPaper && previewPaper && (
         <ModalSheet
@@ -1936,7 +2528,15 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                   className="w-full h-auto block"
                 />
               </div>
-            ) : null}
+            ) : (
+              <div className="p-4 rounded-xl bg-subtle/70 border border-border-subtle text-xs text-ink-secondary space-y-1">
+                <p className="font-semibold text-ink">Chưa có ảnh chụp phiếu trên thiết bị này</p>
+                <p className="text-ink-muted leading-relaxed">
+                  Nếu bài này được quét từ điện thoại trước bản cập nhật, hãy mở điện thoại và bấm{' '}
+                  <strong>Cài đặt → Đồng bộ ngay</strong> để tự động đẩy ảnh phiếu lên laptop. Bạn vẫn có thể xem và sửa toàn bộ đáp án ở ngay bên dưới.
+                </p>
+              </div>
+            )}
 
             {/* Interactive Per-Question Override Section (Part I, II, III) */}
             <div className="space-y-5 text-xs pt-3 border-t border-border-subtle">

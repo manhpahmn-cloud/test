@@ -477,11 +477,23 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
   ]);
 
   // Summary metrics, duplicates, and per-exam-code breakdown
+  // Note: Số phách on rọc phách sheets is shared for an entire room/bundle, never flagged as duplicate SBD.
+  const isItemPhach = useCallback(
+    (item: BatchRecord) => {
+      const tplId = item.detected?.templateIdUsed;
+      if (tplId === BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID || item.detected?.soPhach) return true;
+      const tpl = templates.find((t) => t.id === tplId);
+      return Boolean(tpl?.geometry.phachRegion);
+    },
+    [templates]
+  );
+
   const summary = useMemo(() => {
     const keyCodes = new Set(exam.answerKeys.map((k) => k.code));
     const sbdCounts = new Map<string, number>();
 
     for (const item of items) {
+      if (isItemPhach(item)) continue;
       const cleanSbd = normalizeSbd(item.sbd);
       if (cleanSbd && !cleanSbd.includes('?')) {
         sbdCounts.set(cleanSbd, (sbdCounts.get(cleanSbd) ?? 0) + 1);
@@ -508,7 +520,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
 
     for (const item of items) {
       const cleanSbd = normalizeSbd(item.sbd);
-      const isDup = Boolean(cleanSbd && duplicateSbdSet.has(cleanSbd));
+      const isDup = !isItemPhach(item) && Boolean(cleanSbd && duplicateSbdSet.has(cleanSbd));
       const needsReview = item.status !== 'ok' || isDup;
       if (needsReview) reviewCount++;
       else okCount++;
@@ -556,13 +568,13 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
       lowest: gradedCount > 0 ? roundScore(lowest) : 0,
       codeStats,
     };
-  }, [items, exam.answerKeys]);
+  }, [items, exam.answerKeys, isItemPhach]);
 
   const filteredItems = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
     return items.filter((item) => {
       const cleanSbd = normalizeSbd(item.sbd);
-      const isDup = Boolean(cleanSbd && summary.duplicateSbdSet.has(cleanSbd));
+      const isDup = !isItemPhach(item) && Boolean(cleanSbd && summary.duplicateSbdSet.has(cleanSbd));
       const needsReview = item.status !== 'ok' || isDup;
 
       if (filterMode === 'review' && !needsReview) return false;
@@ -580,7 +592,7 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
         item.sourceLabel.toLowerCase().includes(q)
       );
     });
-  }, [items, filterMode, deferredSearchQuery, summary.duplicateSbdSet]);
+  }, [items, filterMode, deferredSearchQuery, summary.duplicateSbdSet, isItemPhach]);
 
   const desktopVirtual = useVirtualList(filteredItems, {
     itemHeight: 74,
@@ -2084,7 +2096,8 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                       : filteredItems
                     ).map((item) => {
                       const cleanSbd = normalizeSbd(item.sbd);
-                      const isDup = Boolean(cleanSbd && summary.duplicateSbdSet.has(cleanSbd));
+                      const isDup =
+                        !isItemPhach(item) && Boolean(cleanSbd && summary.duplicateSbdSet.has(cleanSbd));
                       const hasKey = exam.answerKeys.some((k) => k.code === item.examCode);
                       const sourceHint = formatNameSourceLabel(item.studentNameSource);
 
@@ -2306,7 +2319,8 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
                   : filteredItems
                 ).map((item) => {
                   const cleanSbd = normalizeSbd(item.sbd);
-                  const isDup = Boolean(cleanSbd && summary.duplicateSbdSet.has(cleanSbd));
+                  const isDup =
+                    !isItemPhach(item) && Boolean(cleanSbd && summary.duplicateSbdSet.has(cleanSbd));
                   const hasKey = exam.answerKeys.some((k) => k.code === item.examCode);
                   const sourceHint = formatNameSourceLabel(item.studentNameSource);
 

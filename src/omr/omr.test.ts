@@ -3875,6 +3875,121 @@ test('Excel multi-sheet answer key import (MyLT 1201-1204) and unified quick pas
   assert.equal(subRowMatrix.keys[0].part3[1], '-2,5');
 });
 
+test('Shared Số phách across same exam room is never flagged as duplicate SBD and merges by (phách, STT)', async () => {
+  const { BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID } = await import('./standardTemplates');
+  const { auditExamPapers } = await import('../utils/rosterUtils');
+  const { summarizeBatchResults, mergeBatchIntoPapers } = await import('./batch');
+
+  const cfg: ExamConfig = {
+    part1Count: 12,
+    part1PointsPerQ: 0.25,
+    part2Count: 4,
+    part2MaxPointsPerQ: 1,
+    part3Count: 4,
+    part3PointsPerQ: 0.5,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const key = createEmptyAnswerKey('1201', cfg);
+
+  const makePhachPaper = (id: string, soPhach: string, soThuTu: string): GradedPaper => {
+    const det: GradedPaper['detected'] = {
+      sbd: soPhach,
+      sbdDigits: [],
+      examCode: '1201',
+      examCodeDigits: ['1', '2', '0', '1'],
+      soPhach,
+      soThuTu,
+      part1: {},
+      part2: {},
+      part3: {},
+      part3Columns: {},
+      warnings: [],
+      averageConfidence: 0.95,
+      templateIdUsed: BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID,
+    };
+    return {
+      id,
+      examId: 'exam-room-x07',
+      sbd: soPhach,
+      studentName: soThuTu ? `STT ${soThuTu}` : undefined,
+      studentNameSource: soThuTu ? 'ai' : 'none',
+      examCode: '1201',
+      scannedAt: new Date().toISOString(),
+      detected: det,
+      part4Score: 0,
+      breakdown: gradeSheet(det, key, cfg, 0),
+      templateIdUsed: BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID,
+    };
+  };
+
+  const p1 = makePhachPaper('p1', 'X07', '01');
+  const p2 = makePhachPaper('p2', 'X07', '02');
+  const p3 = makePhachPaper('p3', 'X07', '');
+
+  const exam: Exam = {
+    id: 'exam-room-x07',
+    name: 'Phòng X07',
+    subject: 'Toán',
+    date: '2025-05-01',
+    presetId: 'toan_2025',
+    config: cfg,
+    answerKeys: [key],
+    papers: [p1, p2, p3],
+  };
+
+  const audit = auditExamPapers(exam);
+  assert.equal(audit.countsByType.duplicate_sbd, 0, 'Shared Số phách must NOT count as duplicate_sbd');
+  assert.equal(audit.recordsByPaperId['p1'].duplicateGroupSize, 0);
+  assert.equal(audit.recordsByPaperId['p2'].duplicateGroupSize, 0);
+  assert.equal(audit.totalFlagged, 0);
+
+  const summary = summarizeBatchResults(
+    [
+      {
+        id: 'b1',
+        order: 1,
+        fileName: 'x07_01.jpg',
+        sbd: 'X07',
+        studentName: 'STT 01',
+        examCode: '1201',
+        status: 'ok',
+        detected: p1.detected,
+        breakdown: p1.breakdown,
+        cornerInfo: null,
+        scannedAt: p1.scannedAt,
+      },
+      {
+        id: 'b2',
+        order: 2,
+        fileName: 'x07_02.jpg',
+        sbd: 'X07',
+        studentName: 'STT 02',
+        examCode: '1201',
+        status: 'ok',
+        detected: p2.detected,
+        breakdown: p2.breakdown,
+        cornerInfo: null,
+        scannedAt: p2.scannedAt,
+      },
+    ],
+    [key]
+  );
+  assert.equal(summary.duplicateCount, 0);
+  assert.equal(summary.duplicateSbdSet.size, 0);
+
+  // Batch overwrite keeps all papers in the same room (X07 STT 01, 02, and blank STT)
+  const mergedRoom = mergeBatchIntoPapers([p1], [p2, p3], 'overwrite');
+  assert.equal(mergedRoom.length, 3);
+
+  // Re-scanning X07 STT 01 overwrites only STT 01, preserving STT 02
+  const p1Rescan = makePhachPaper('p1-new', 'X07', '01');
+  const mergedRescan = mergeBatchIntoPapers([p1, p2], [p1Rescan], 'overwrite');
+  assert.equal(mergedRescan.length, 2);
+  assert.ok(mergedRescan.some((p) => p.id === 'p1-new'));
+  assert.ok(mergedRescan.some((p) => p.id === 'p2'));
+});
+
 
 
 

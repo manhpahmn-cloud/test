@@ -581,8 +581,34 @@ export function useExamStore() {
           persistDeletedTombstones(tombstonesRef.current);
 
           const cloud = await fetchUserCloudWorkspace(uid);
+          // Cache any cross-device cloud thumbnails into local memory & IndexedDB so Laptop displays phone-scanned photos immediately
+          const incomingThumbSaves: Promise<void>[] = [];
+          for (const cEx of cloud.exams) {
+            for (const cPaper of cEx.papers) {
+              if (cPaper.thumbnailDataUrl) {
+                vaultThumbsRef.current[cPaper.id] = cPaper.thumbnailDataUrl;
+                incomingThumbSaves.push(savePaperThumbnailToVault(cPaper.id, cPaper.thumbnailDataUrl));
+              }
+            }
+          }
+          if (incomingThumbSaves.length > 0) {
+            void Promise.allSettled(incomingThumbSaves).then(refreshVaultStats);
+          }
+
           const cloudExamById = new Map(cloud.exams.map((e) => [sanitizeId(e.id), e]));
           const cloudTplIds = new Set(cloud.templates.map((t) => sanitizeId(t.id)));
+
+          const attachLocalThumb = async (paper: GradedPaper): Promise<GradedPaper> => {
+            const cached =
+              paper.thumbnailDataUrl ||
+              vaultThumbsRef.current[paper.id] ||
+              (await loadPaperThumbnailFromVault(paper.id));
+            if (cached) {
+              vaultThumbsRef.current[paper.id] = cached;
+              return { ...paper, thumbnailDataUrl: cached };
+            }
+            return paper;
+          };
 
           if (pushLocalChangesToCloud) {
             for (const localEx of examsRef.current) {
@@ -590,29 +616,38 @@ export function useExamStore() {
               if (tombstonesRef.current.exams[normExId]) continue;
               const existingCloudExam = cloudExamById.get(normExId);
               const isExamDirty = dirtyExamIdsRef.current.has(normExId);
+              const cloudPaperById = new Map(
+                (existingCloudExam?.papers ?? []).map((p) => [sanitizeId(p.id), p])
+              );
 
               if (!existingCloudExam || isExamDirty) {
                 await pushExamToCloud(localEx, uid);
-                const cloudPaperIds = new Set(
-                  (existingCloudExam?.papers ?? []).map((p) => sanitizeId(p.id))
-                );
-                const papersToPush = localEx.papers.filter((p) => {
+                const rawToPush = localEx.papers.filter((p) => {
                   const pNorm = sanitizeId(p.id);
                   if (tombstonesRef.current.papers[pNorm]) return false;
-                  return isExamDirty || !cloudPaperIds.has(pNorm);
+                  return isExamDirty || !cloudPaperById.has(pNorm);
                 });
+                const papersToPush = await Promise.all(rawToPush.map(attachLocalThumb));
                 if (papersToPush.length > 0) {
                   await pushPapersBatchToCloud(localEx, papersToPush, uid, { skipParentEnsure: true });
                 }
                 dirtyExamIdsRef.current.delete(normExId);
               } else {
-                const cloudPaperIds = new Set(
-                  existingCloudExam.papers.map((p) => sanitizeId(p.id))
-                );
-                const papersToPush = localEx.papers.filter((p) => {
+                // Also backfill thumbnails for existing cloud papers whose photo is only on this device
+                const papersToPush: GradedPaper[] = [];
+                for (const p of localEx.papers) {
                   const pNorm = sanitizeId(p.id);
-                  return !tombstonesRef.current.papers[pNorm] && !cloudPaperIds.has(pNorm);
-                });
+                  if (tombstonesRef.current.papers[pNorm]) continue;
+                  const cloudMatch = cloudPaperById.get(pNorm);
+                  if (!cloudMatch) {
+                    papersToPush.push(await attachLocalThumb(p));
+                  } else if (!cloudMatch.thumbnailDataUrl) {
+                    const withThumb = await attachLocalThumb(p);
+                    if (withThumb.thumbnailDataUrl) {
+                      papersToPush.push(withThumb);
+                    }
+                  }
+                }
                 if (papersToPush.length > 0) {
                   await pushPapersBatchToCloud(localEx, papersToPush, uid, { skipParentEnsure: true });
                 }
@@ -1119,9 +1154,12 @@ export function useExamStore() {
       if (!parentExam) return;
 
       const snapshotExam: Exam = parentExam;
+      const cloudPaper: GradedPaper = thumbToSave
+        ? { ...finalPaper, thumbnailDataUrl: thumbToSave }
+        : finalPaper;
       markExamDirty(examId);
       void runCloudTask(
-        (uid) => pushPaperToCloud(snapshotExam, finalPaper, uid),
+        (uid) => pushPaperToCloud(snapshotExam, cloudPaper, uid),
         () => clearExamDirty(examId)
       );
     },
@@ -1159,7 +1197,13 @@ export function useExamStore() {
       if (!parentExam) return;
 
       const batchIds = new Set(leanBatchPapers.map((p) => p.id));
-      const committedPapers = mergedPapers.filter((m) => batchIds.has(m.id));
+      const committedPapers = mergedPapers
+        .filter((m) => batchIds.has(m.id))
+        .map((m) =>
+          vaultThumbsRef.current[m.id]
+            ? { ...m, thumbnailDataUrl: vaultThumbsRef.current[m.id] }
+            : m
+        );
       for (const p of committedPapers) {
         delete tombstonesRef.current.papers[sanitizeId(p.id)];
       }

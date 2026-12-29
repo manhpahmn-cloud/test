@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 
@@ -49,7 +50,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
   const isDanger = tone === 'danger';
 
-  return (
+  const content = (
     <AnimatePresence>
       {open && (
         <motion.div
@@ -57,7 +58,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15 }}
-          className="no-print fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-forest-deep/55 dark:bg-black/70 backdrop-blur-sm p-0 sm:p-4"
+          className="no-print fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-forest-deep/65 dark:bg-black/75 backdrop-blur-sm p-0 sm:p-4"
           role="alertdialog"
           aria-modal="true"
           aria-labelledby={titleId}
@@ -71,7 +72,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             animate={{ y: 0, scale: 1, opacity: 1 }}
             exit={{ y: 16, scale: 0.98, opacity: 0 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full sm:max-w-md bg-surface rounded-t-2xl sm:rounded-card border border-border-subtle shadow-modal p-5 sm:p-6 pb-safe space-y-4"
+            className="w-full sm:max-w-md bg-[#FAF7EE] dark:bg-[#141F17] rounded-t-2xl sm:rounded-card border border-border-strong shadow-modal p-5 sm:p-6 pb-safe space-y-4"
           >
             <div className="w-10 h-1 bg-border-strong/80 rounded-sm mx-auto sm:hidden" />
             <div className="flex items-start justify-between gap-3">
@@ -131,4 +132,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(content, document.body);
+  }
+  return content;
 };

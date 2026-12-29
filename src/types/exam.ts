@@ -47,6 +47,8 @@ export interface DetectedSheetData {
   /** Optional AI-detected handwritten "Số phách" & "Số thứ tự" for cut-off ("rọc phách") sheets */
   soPhach?: string;
   soThuTu?: string;
+  /** Compact cross-device JPEG thumbnail stored inside Firestore detected map (stripped from localStorage) */
+  cloudThumb?: string;
 }
 
 export interface Part1ItemResult {

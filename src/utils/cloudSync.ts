@@ -82,6 +82,8 @@ function buildExamFirestoreFields(exam: Exam, ownerId: string) {
   });
 }
 
+const MAX_CLOUD_THUMB_CHARS = 220_000;
+
 function buildPaperFirestoreFields(paper: GradedPaper, examId: string, ownerId: string) {
   const validSource =
     paper.studentNameSource === 'roster' ||
@@ -90,6 +92,22 @@ function buildPaperFirestoreFields(paper: GradedPaper, examId: string, ownerId: 
     paper.studentNameSource === 'none'
       ? paper.studentNameSource
       : 'none';
+
+  const rawThumb =
+    typeof paper.thumbnailDataUrl === 'string' &&
+    paper.thumbnailDataUrl.startsWith('data:image/') &&
+    paper.thumbnailDataUrl.length <= MAX_CLOUD_THUMB_CHARS
+      ? paper.thumbnailDataUrl
+      : typeof paper.detected?.cloudThumb === 'string' &&
+          paper.detected.cloudThumb.startsWith('data:image/') &&
+          paper.detected.cloudThumb.length <= MAX_CLOUD_THUMB_CHARS
+        ? paper.detected.cloudThumb
+        : undefined;
+
+  const detectedPayload = {
+    ...(paper.detected ?? {}),
+    ...(rawThumb ? { cloudThumb: rawThumb } : {}),
+  };
 
   return stripUndefinedDeep({
     ownerId: sanitizeId(ownerId),
@@ -103,7 +121,7 @@ function buildPaperFirestoreFields(paper: GradedPaper, examId: string, ownerId: 
     ),
     scannedAt: (paper.scannedAt || new Date().toISOString()).slice(0, 64),
     part4Score: Math.max(0, Math.min(10, Number(paper.part4Score) || 0)),
-    detected: paper.detected ?? {},
+    detected: detectedPayload,
     breakdown: paper.breakdown ?? {},
   });
 }
@@ -601,6 +619,13 @@ export async function fetchUserCloudWorkspace(ownerIdRaw: string): Promise<{
         const papers: GradedPaper[] = paperSnaps.docs
           .map((pd) => {
             const pData = pd.data();
+            const rawDetected = (pData.detected ?? {}) as Record<string, unknown>;
+            const cloudThumb =
+              typeof rawDetected.cloudThumb === 'string' &&
+              rawDetected.cloudThumb.startsWith('data:image/')
+                ? rawDetected.cloudThumb
+                : undefined;
+            const { cloudThumb: _omitCloudThumb, ...cleanDetected } = rawDetected;
             return {
               id: pd.id,
               examId: d.id,
@@ -613,8 +638,9 @@ export async function fetchUserCloudWorkspace(ownerIdRaw: string): Promise<{
                 : BUILT_IN_CV1239_TEMPLATE_ID,
               scannedAt: String(pData.scannedAt ?? new Date().toISOString()),
               part4Score: Number(pData.part4Score ?? 0),
-              detected: pData.detected,
+              detected: cleanDetected as unknown as GradedPaper['detected'],
               breakdown: pData.breakdown,
+              ...(cloudThumb ? { thumbnailDataUrl: cloudThumb } : {}),
             } as GradedPaper;
           })
           .sort((a, b) => new Date(b.scannedAt).getTime() - new Date(a.scannedAt).getTime());
