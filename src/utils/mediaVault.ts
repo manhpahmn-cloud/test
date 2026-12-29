@@ -3,10 +3,25 @@
  * Eliminates the ~5MB localStorage quota limit on iPhone Safari so graded proof photos are never lost.
  */
 
+import type { CornerQuad } from '../types/exam';
+
 const DB_NAME = 'chamthi2025_media_vault_v1';
 const DB_VERSION = 1;
 const STORE_PAPERS = 'paper_images';
 const STORE_TEMPLATES = 'template_previews';
+const PAPER_SOURCE_PREFIX = 'src::';
+const PAPER_META_PREFIX = 'meta::';
+
+export interface PaperSourceMeta {
+  width: number;
+  height: number;
+  quad: CornerQuad;
+  verifiedInnerMarkers: number;
+  isAlreadyWarped: boolean;
+  templateIdUsed?: string;
+  sensitivity?: number;
+  autoCalibrated?: boolean;
+}
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
@@ -108,8 +123,6 @@ async function readAllFromStore(storeName: string): Promise<Record<string, strin
   });
 }
 
-const PAPER_SOURCE_PREFIX = 'src::';
-
 export async function savePaperThumbnailToVault(paperId: string, dataUrl: string): Promise<void> {
   if (!paperId || !dataUrl) return;
   await putInStore(STORE_PAPERS, paperId, dataUrl);
@@ -120,9 +133,71 @@ export async function savePaperSourceToVault(paperId: string, dataUrl: string): 
   await putInStore(STORE_PAPERS, `${PAPER_SOURCE_PREFIX}${paperId}`, dataUrl);
 }
 
+export async function savePaperSourceBundleToVault(
+  paperId: string,
+  dataUrl: string,
+  meta: PaperSourceMeta
+): Promise<void> {
+  if (!paperId || !dataUrl) return;
+  await Promise.all([
+    putInStore(STORE_PAPERS, `${PAPER_SOURCE_PREFIX}${paperId}`, dataUrl),
+    putInStore(STORE_PAPERS, `${PAPER_META_PREFIX}${paperId}`, JSON.stringify(meta)),
+  ]);
+}
+
+export async function savePaperSourceMetaToVault(
+  paperId: string,
+  meta: PaperSourceMeta
+): Promise<void> {
+  if (!paperId) return;
+  await putInStore(STORE_PAPERS, `${PAPER_META_PREFIX}${paperId}`, JSON.stringify(meta));
+}
+
 export async function loadPaperSourceFromVault(paperId: string): Promise<string | null> {
   if (!paperId) return null;
   return getFromStore(STORE_PAPERS, `${PAPER_SOURCE_PREFIX}${paperId}`);
+}
+
+export async function loadPaperSourceBundleFromVault(
+  paperId: string
+): Promise<{ dataUrl: string; meta: PaperSourceMeta | null } | null> {
+  if (!paperId) return null;
+  const [dataUrl, rawMeta] = await Promise.all([
+    getFromStore(STORE_PAPERS, `${PAPER_SOURCE_PREFIX}${paperId}`),
+    getFromStore(STORE_PAPERS, `${PAPER_META_PREFIX}${paperId}`),
+  ]);
+  if (!dataUrl) return null;
+  let meta: PaperSourceMeta | null = null;
+  if (rawMeta) {
+    try {
+      const parsed = JSON.parse(rawMeta) as Partial<PaperSourceMeta>;
+      if (
+        parsed &&
+        typeof parsed.width === 'number' &&
+        typeof parsed.height === 'number' &&
+        parsed.quad &&
+        parsed.quad.tl &&
+        parsed.quad.tr &&
+        parsed.quad.br &&
+        parsed.quad.bl
+      ) {
+        meta = {
+          width: parsed.width,
+          height: parsed.height,
+          quad: parsed.quad,
+          verifiedInnerMarkers: Number(parsed.verifiedInnerMarkers) || 0,
+          isAlreadyWarped: Boolean(parsed.isAlreadyWarped),
+          templateIdUsed: parsed.templateIdUsed,
+          sensitivity: typeof parsed.sensitivity === 'number' ? parsed.sensitivity : undefined,
+          autoCalibrated:
+            typeof parsed.autoCalibrated === 'boolean' ? parsed.autoCalibrated : undefined,
+        };
+      }
+    } catch {
+      meta = null;
+    }
+  }
+  return { dataUrl, meta };
 }
 
 export async function deletePaperThumbnailFromVault(paperId: string): Promise<void> {
@@ -130,6 +205,7 @@ export async function deletePaperThumbnailFromVault(paperId: string): Promise<vo
   await Promise.all([
     deleteFromStore(STORE_PAPERS, paperId),
     deleteFromStore(STORE_PAPERS, `${PAPER_SOURCE_PREFIX}${paperId}`),
+    deleteFromStore(STORE_PAPERS, `${PAPER_META_PREFIX}${paperId}`),
   ]);
 }
 
@@ -269,6 +345,7 @@ export async function cleanupOrphanedVaultMedia(
   for (const id of activePaperIds) {
     paperSet.add(id);
     paperSet.add(`${PAPER_SOURCE_PREFIX}${id}`);
+    paperSet.add(`${PAPER_META_PREFIX}${id}`);
   }
   const paperRes = await cleanupOrphansInStore(STORE_PAPERS, paperSet);
 

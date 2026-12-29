@@ -4,19 +4,21 @@ import {
   Check,
   Crop,
   Eye,
+  Lock,
   RefreshCw,
   RotateCw,
   Sparkles,
   Upload,
 } from 'lucide-react';
-import type {
-  CornerQuad,
-  DetectedSheetData,
-  Exam,
-  GradeBreakdown,
-  GradedPaper,
-  SheetTemplate,
-  StudentNameSource,
+import {
+  BUILT_IN_CV1239_TEMPLATE_ID,
+  type CornerQuad,
+  type DetectedSheetData,
+  type Exam,
+  type GradeBreakdown,
+  type GradedPaper,
+  type SheetTemplate,
+  type StudentNameSource,
 } from '../types/exam';
 import { buildDetectFiducialOptions } from '../omr/customTemplates';
 import { detectCornersAsync, warpAndScanAsync } from '../omr/omrWorkerClient';
@@ -24,9 +26,11 @@ import { gradeSheet } from '../omr/scoring';
 import { cropStudentNameStrip, drawGradingOverlay } from '../omr/sampleSheet';
 import { countAnswerDiffs } from '../utils/rosterUtils';
 import {
-  loadPaperSourceFromVault,
+  type PaperSourceMeta,
+  loadPaperSourceBundleFromVault,
   releaseCanvas,
-  savePaperSourceToVault,
+  savePaperSourceBundleToVault,
+  savePaperSourceMetaToVault,
 } from '../utils/mediaVault';
 import { recognizePhachInfoBatch } from '../utils/nameOcrClient';
 import { CornerAlignCanvas } from './CornerAlignCanvas';
@@ -43,20 +47,50 @@ interface RegradePaperModalProps {
   onCommitRegrade: (updatedPaper: GradedPaper) => void;
 }
 
-type SourceOrigin = 'clean_vault' | 'overlay_thumb' | 'uploaded' | 'none';
+type SourceOrigin = 'raw_vault' | 'warped_vault' | 'overlay_thumb' | 'uploaded' | 'none';
 
 /**
- * Loads a data URL / image URL into an offscreen HTMLCanvasElement scaled safely for OMR.
+ * Computes the exact inner fiducial rectangle for an already-warped sheet image,
+ * matching `warpRgbaPerspective` margins exactly:
+ *  - CV 1239: marginU = 0.045, marginV = 0.030  (outW = innerW * 1.09, outH = innerH * 1.06)
+ *  - Custom / Rọc Phách: marginU = 0.050, marginV = 0.035 (outW = innerW * 1.10, outH = innerH * 1.07)
  */
-function loadDataUrlToCanvas(dataUrl: string, maxDim = 1500): Promise<HTMLCanvasElement> {
+function buildExactWarpedInnerQuad(
+  width: number,
+  height: number,
+  templateIdUsed?: string
+): CornerQuad {
+  const isCv1239 = templateIdUsed === BUILT_IN_CV1239_TEMPLATE_ID;
+  const marginU = isCv1239 ? 0.045 : 0.05;
+  const marginV = isCv1239 ? 0.03 : 0.035;
+  const padX = (width * marginU) / (1 + marginU * 2);
+  const padY = (height * marginV) / (1 + marginV * 2);
+  return {
+    tl: { x: padX, y: padY },
+    tr: { x: width - padX, y: padY },
+    br: { x: width - padX, y: height - padY },
+    bl: { x: padX, y: height - padY },
+  };
+}
+
+/**
+ * Loads an image URL/dataUrl into a canvas preserving its EXACT original resolution
+ * (no lossy downscaling for stored vault sources; only caps huge fresh camera uploads > 3200px).
+ */
+function loadDataUrlToCanvasExact(
+  dataUrl: string,
+  maxDim?: number
+): Promise<HTMLCanvasElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      const ratio = Math.min(1, maxDim / Math.max(1, img.naturalWidth, img.naturalHeight));
+      const natW = Math.max(1, img.naturalWidth);
+      const natH = Math.max(1, img.naturalHeight);
+      const ratio = maxDim ? Math.min(1, maxDim / Math.max(natW, natH)) : 1;
       const c = document.createElement('canvas');
-      c.width = Math.max(1, Math.round(img.naturalWidth * ratio));
-      c.height = Math.max(1, Math.round(img.naturalHeight * ratio));
+      c.width = Math.max(1, Math.round(natW * ratio));
+      c.height = Math.max(1, Math.round(natH * ratio));
       const ctx = c.getContext('2d', { willReadFrequently: true });
       if (!ctx) {
         reject(new Error('Không khởi tạo được bộ xử lý ảnh.'));
@@ -73,23 +107,65 @@ function loadDataUrlToCanvas(dataUrl: string, maxDim = 1500): Promise<HTMLCanvas
 }
 
 /**
- * Reduces saturated colored overlay grading rings (emerald/red/amber) when re-grading
- * a legacy overlay thumbnail so drawn rings do not interfere with grayscale bubble sampling.
+ * Checks whether a pixel closely matches one of the 3 drawn grading overlay ring colors
+ * (#059669 emerald, #DC2626 red, #D97706 amber) so we only heal overlay strokes without
+ * damaging real pencil/pen marks or creating bright white halos on shadowed paper.
  */
-function neutralizeOverlayRings(rgba: Uint8ClampedArray): Uint8ClampedArray {
+function isOverlayRingPixel(r: number, g: number, b: number): boolean {
+  const distSq = (tr: number, tg: number, tb: number) =>
+    (r - tr) * (r - tr) + (g - tg) * (g - tg) + (b - tb) * (b - tb);
+  const sat = Math.max(r, g, b) - Math.min(r, g, b);
+  if (sat < 48) return false;
+  return (
+    distSq(5, 150, 105) < 5200 || // #059669 emerald
+    distSq(220, 38, 38) < 5600 || // #DC2626 red
+    distSq(217, 119, 6) < 5600 // #D97706 amber
+  );
+}
+
+/**
+ * Replaces drawn grading-overlay ring strokes with local neutral paper brightness
+ * when re-grading legacy overlay thumbnails that lack an un-annotated original image.
+ */
+function neutralizeOverlayRingsAdaptive(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number
+): Uint8ClampedArray {
   const out = new Uint8ClampedArray(rgba);
-  for (let i = 0; i < out.length; i += 4) {
-    const r = out[i];
-    const g = out[i + 1];
-    const b = out[i + 2];
-    const maxC = Math.max(r, g, b);
-    const minC = Math.min(r, g, b);
-    const sat = maxC - minC;
-    if (sat >= 42) {
-      // Push strongly chromatic ring pixels toward light paper tone
-      out[i] = 242;
-      out[i + 1] = 242;
-      out[i + 2] = 242;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (!isOverlayRingPixel(rgba[i], rgba[i + 1], rgba[i + 2])) continue;
+
+      // Sample nearest neutral pixels around a small ring (r=4) to match local paper illumination
+      let sum = 0;
+      let count = 0;
+      const step = 4;
+      for (const [dx, dy] of [
+        [-step, 0],
+        [step, 0],
+        [0, -step],
+        [0, step],
+        [-step, -step],
+        [step, -step],
+        [-step, step],
+        [step, step],
+      ]) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const ni = (ny * width + nx) * 4;
+        if (!isOverlayRingPixel(rgba[ni], rgba[ni + 1], rgba[ni + 2])) {
+          const lum = 0.299 * rgba[ni] + 0.587 * rgba[ni + 1] + 0.114 * rgba[ni + 2];
+          sum += lum;
+          count++;
+        }
+      }
+      const fillLum = count > 0 ? Math.round(sum / count) : 228;
+      out[i] = fillLum;
+      out[i + 1] = fillLum;
+      out[i + 2] = fillLum;
     }
   }
   return out;
@@ -105,10 +181,15 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const uploadedSourceUrlRef = useRef<string | null>(null);
+  const scanSeqRef = useRef(0);
+  const sliderDebounceRef = useRef<number | null>(null);
+  const savedMetaRef = useRef<PaperSourceMeta | null>(null);
 
   const [sourceCanvas, setSourceCanvas] = useState<HTMLCanvasElement | null>(null);
   const [sourceOrigin, setSourceOrigin] = useState<SourceOrigin>('none');
+  const [quadLockedFromOriginal, setQuadLockedFromOriginal] = useState(false);
   const [loadingSource, setLoadingSource] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -118,10 +199,9 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
   const [templateId, setTemplateId] = useState<string>(
     paper.templateIdUsed || paper.detected?.templateIdUsed || exam.templateId || 'auto'
   );
-  const [sensitivity, setSensitivity] = useState<number>(
-    paper.detected?.calibratedSensitivity ?? 0.24
-  );
-  const [autoCalibrate, setAutoCalibrate] = useState(true);
+  // IMPORTANT: Always start from base sensitivity (0.24), NEVER feed calibratedSensitivity back as input!
+  const [sensitivity, setSensitivity] = useState<number>(0.24);
+  const [autoCalibrate, setAutoCalibrate] = useState<boolean>(true);
   const [alignMode, setAlignMode] = useState(false);
 
   const [quad, setQuad] = useState<CornerQuad | null>(null);
@@ -139,46 +219,75 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
   const [newTemplateUsed, setNewTemplateUsed] = useState<SheetTemplate | null>(null);
   const [aiPhach, setAiPhach] = useState<{ soPhach: string; soThuTu: string } | null>(null);
 
+  // Keep sourceCanvasRef in sync and release backing memory cleanly on unmount
+  useEffect(() => {
+    sourceCanvasRef.current = sourceCanvas;
+  }, [sourceCanvas]);
+
+  useEffect(() => {
+    return () => {
+      if (sliderDebounceRef.current !== null) {
+        window.clearTimeout(sliderDebounceRef.current);
+      }
+      releaseCanvas(sourceCanvasRef.current);
+    };
+  }, []);
+
   const runScanOnCanvas = useCallback(
-    async (
-      canvas: HTMLCanvasElement,
-      origin: SourceOrigin,
-      customQuad: CornerQuad | null,
-      prefTemplateId: string,
-      sens: number,
-      autoCal: boolean
-    ) => {
+    async (params: {
+      canvas: HTMLCanvasElement;
+      origin: SourceOrigin;
+      explicitQuad: CornerQuad | null;
+      explicitInnerMarkers: number;
+      prefTemplateId: string;
+      sens: number;
+      autoCal: boolean;
+    }) => {
+      const {
+        canvas,
+        origin,
+        explicitQuad,
+        explicitInnerMarkers,
+        prefTemplateId,
+        sens,
+        autoCal,
+      } = params;
+      const seq = ++scanSeqRef.current;
       setScanning(true);
       setErrorMsg('');
+
       try {
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) throw new Error('Không đọc được dữ liệu ảnh.');
         const rawImg = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const workingRgba =
-          origin === 'overlay_thumb' ? neutralizeOverlayRings(rawImg.data) : new Uint8ClampedArray(rawImg.data);
+          origin === 'overlay_thumb'
+            ? neutralizeOverlayRingsAdaptive(rawImg.data, canvas.width, canvas.height)
+            : new Uint8ClampedArray(rawImg.data);
 
-        let useQuad = customQuad;
-        let innerMarkers = verifiedInnerMarkers;
+        let useQuad = explicitQuad;
+        let innerMarkers = explicitInnerMarkers;
 
         if (!useQuad) {
-          const detectOpts = buildDetectFiducialOptions(prefTemplateId, templates);
-          const cornerRes = await detectCornersAsync({
-            rgba: new Uint8ClampedArray(workingRgba),
-            width: canvas.width,
-            height: canvas.height,
-            options: detectOpts,
-            transferRgba: true,
-          });
-          if (origin === 'overlay_thumb' && !cornerRes.autoDetected) {
-            // Overlay thumbnails are already warped with small outer border margins
-            useQuad = {
-              tl: { x: canvas.width * 0.048, y: canvas.height * 0.034 },
-              tr: { x: canvas.width * 0.952, y: canvas.height * 0.034 },
-              br: { x: canvas.width * 0.952, y: canvas.height * 0.966 },
-              bl: { x: canvas.width * 0.048, y: canvas.height * 0.966 },
-            };
+          if (origin === 'warped_vault' || origin === 'overlay_thumb') {
+            useQuad = buildExactWarpedInnerQuad(
+              canvas.width,
+              canvas.height,
+              prefTemplateId !== 'auto'
+                ? prefTemplateId
+                : (paper.templateIdUsed ?? paper.detected?.templateIdUsed)
+            );
             innerMarkers = 0;
           } else {
+            const detectOpts = buildDetectFiducialOptions(prefTemplateId, templates);
+            const cornerRes = await detectCornersAsync({
+              rgba: new Uint8ClampedArray(workingRgba),
+              width: canvas.width,
+              height: canvas.height,
+              options: detectOpts,
+              transferRgba: true,
+            });
+            if (seq !== scanSeqRef.current) return;
             useQuad = cornerRes.quad;
             innerMarkers = cornerRes.verifiedInnerMarkers;
           }
@@ -200,6 +309,8 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
           transferRgba: true,
         });
 
+        if (seq !== scanSeqRef.current) return;
+
         setWarpedBuffer(scanRes.warped);
         setNewDetected(scanRes.detected);
         setNewTemplateUsed(scanRes.templateUsed);
@@ -207,54 +318,133 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
           setQuad(scanRes.effectiveQuad);
         }
       } catch (err: unknown) {
-        setErrorMsg(
-          err instanceof Error ? err.message : 'Không thể chấm lại từ ảnh này.'
-        );
+        if (seq === scanSeqRef.current) {
+          setErrorMsg(err instanceof Error ? err.message : 'Không thể chấm lại từ ảnh này.');
+        }
       } finally {
-        setScanning(false);
+        if (seq === scanSeqRef.current) {
+          setScanning(false);
+        }
       }
     },
-    [exam.config, templates, verifiedInnerMarkers]
+    [exam.config, paper.detected?.templateIdUsed, paper.templateIdUsed, templates]
   );
 
-  // Load best available image for this paper on mount
+  // Load EXACT original image, exact original resolution, and exact original 4 corners
   useEffect(() => {
     let active = true;
     const init = async () => {
       setLoadingSource(true);
       setErrorMsg('');
+      setQuadLockedFromOriginal(false);
+      savedMetaRef.current = null;
       try {
-        // Priority 1: Clean un-annotated source photo in IndexedDB
-        const cleanUrl = await loadPaperSourceFromVault(paper.id);
+        // Priority 1: Exact un-annotated image + exact 4-corner metadata from IndexedDB
+        const bundle = await loadPaperSourceBundleFromVault(paper.id);
         if (!active) return;
-        if (cleanUrl) {
-          const canvas = await loadDataUrlToCanvas(cleanUrl);
+
+        if (bundle?.dataUrl) {
+          const canvas = await loadDataUrlToCanvasExact(bundle.dataUrl);
           if (!active) {
             releaseCanvas(canvas);
             return;
           }
+
+          const meta = bundle.meta;
+          savedMetaRef.current = meta;
+          const initialTplId =
+            meta?.templateIdUsed ||
+            paper.templateIdUsed ||
+            paper.detected?.templateIdUsed ||
+            exam.templateId ||
+            'auto';
+          const initialSens =
+            typeof meta?.sensitivity === 'number' && Number.isFinite(meta.sensitivity)
+              ? meta.sensitivity
+              : 0.24;
+          const initialAutoCal =
+            typeof meta?.autoCalibrated === 'boolean' ? meta.autoCalibrated : true;
+
+          setTemplateId(initialTplId);
+          setSensitivity(initialSens);
+          setAutoCalibrate(initialAutoCal);
           setSourceCanvas(canvas);
-          setSourceOrigin('clean_vault');
+
+          if (meta && !meta.isAlreadyWarped) {
+            // Scale quad only if naturalWidth/naturalHeight ever differed from saved meta dimensions
+            const sx = meta.width > 0 ? canvas.width / meta.width : 1;
+            const sy = meta.height > 0 ? canvas.height / meta.height : 1;
+            const exactQuad: CornerQuad = {
+              tl: { x: meta.quad.tl.x * sx, y: meta.quad.tl.y * sy },
+              tr: { x: meta.quad.tr.x * sx, y: meta.quad.tr.y * sy },
+              br: { x: meta.quad.br.x * sx, y: meta.quad.br.y * sy },
+              bl: { x: meta.quad.bl.x * sx, y: meta.quad.bl.y * sy },
+            };
+            setSourceOrigin('raw_vault');
+            setQuadLockedFromOriginal(true);
+            setQuad(exactQuad);
+            setVerifiedInnerMarkers(meta.verifiedInnerMarkers);
+            setLoadingSource(false);
+            await runScanOnCanvas({
+              canvas,
+              origin: 'raw_vault',
+              explicitQuad: exactQuad,
+              explicitInnerMarkers: meta.verifiedInnerMarkers,
+              prefTemplateId: initialTplId,
+              sens: initialSens,
+              autoCal: initialAutoCal,
+            });
+            return;
+          }
+
+          // Legacy clean warped vault image: lock exact mathematical inner frame matching warpRgbaPerspective
+          const innerQuad = buildExactWarpedInnerQuad(canvas.width, canvas.height, initialTplId);
+          setSourceOrigin('warped_vault');
+          setQuadLockedFromOriginal(true);
+          setQuad(innerQuad);
+          setVerifiedInnerMarkers(0);
           setLoadingSource(false);
-          await runScanOnCanvas(canvas, 'clean_vault', null, templateId, sensitivity, autoCalibrate);
+          await runScanOnCanvas({
+            canvas,
+            origin: 'warped_vault',
+            explicitQuad: innerQuad,
+            explicitInnerMarkers: 0,
+            prefTemplateId: initialTplId,
+            sens: initialSens,
+            autoCal: initialAutoCal,
+          });
           return;
         }
 
-        // Priority 2: Existing overlay thumbnail (in memory, cloudThumb, or IndexedDB)
+        // Priority 2: Legacy overlay thumbnail (in memory, cloudThumb, or IndexedDB)
         const thumbUrl =
           paper.thumbnailDataUrl ||
           (onLoadPaperThumbnail ? await onLoadPaperThumbnail(paper.id) : null);
         if (!active) return;
+
         if (thumbUrl) {
-          const canvas = await loadDataUrlToCanvas(thumbUrl);
+          const canvas = await loadDataUrlToCanvasExact(thumbUrl);
           if (!active) {
             releaseCanvas(canvas);
             return;
           }
+          const tplUsed = paper.templateIdUsed || paper.detected?.templateIdUsed || 'auto';
+          const innerQuad = buildExactWarpedInnerQuad(canvas.width, canvas.height, tplUsed);
           setSourceCanvas(canvas);
           setSourceOrigin('overlay_thumb');
+          setQuadLockedFromOriginal(true);
+          setQuad(innerQuad);
+          setVerifiedInnerMarkers(0);
           setLoadingSource(false);
-          await runScanOnCanvas(canvas, 'overlay_thumb', null, templateId, sensitivity, autoCalibrate);
+          await runScanOnCanvas({
+            canvas,
+            origin: 'overlay_thumb',
+            explicitQuad: innerQuad,
+            explicitInnerMarkers: 0,
+            prefTemplateId: tplUsed,
+            sens: 0.24,
+            autoCal: true,
+          });
           return;
         }
 
@@ -275,14 +465,6 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paper.id]);
-
-  // Clean up offscreen canvas on unmount
-  useEffect(() => {
-    return () => {
-      releaseCanvas(sourceCanvas);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const nextExamCode = useMemo(() => {
     if (!newDetected) return paper.examCode;
@@ -309,7 +491,6 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
     newTemplateUsed?.geometry.phachRegion || paper.detected?.soPhach
   );
 
-  // Draw live grading overlay preview whenever scan result updates
   useEffect(() => {
     if (!overlayCanvasRef.current || !warpedBuffer || !newDetected || !newBreakdown || alignMode) {
       return;
@@ -338,19 +519,48 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
         reader.onerror = () => reject(new Error('Không đọc được tệp ảnh.'));
         reader.readAsDataURL(file);
       });
-      const canvas = await loadDataUrlToCanvas(dataUrl);
-      releaseCanvas(sourceCanvas);
-      uploadedSourceUrlRef.current = dataUrl;
+      const canvas = await loadDataUrlToCanvasExact(dataUrl, 2200);
+      releaseCanvas(sourceCanvasRef.current);
+      uploadedSourceUrlRef.current = canvas.toDataURL('image/jpeg', 0.92);
       setSourceCanvas(canvas);
       setSourceOrigin('uploaded');
+      setQuadLockedFromOriginal(false);
       setQuad(null);
       setAlignMode(false);
-      await runScanOnCanvas(canvas, 'uploaded', null, templateId, sensitivity, autoCalibrate);
+      await runScanOnCanvas({
+        canvas,
+        origin: 'uploaded',
+        explicitQuad: null,
+        explicitInnerMarkers: 0,
+        prefTemplateId: templateId,
+        sens: sensitivity,
+        autoCal: autoCalibrate,
+      });
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Không đọc được tệp ảnh.');
     } finally {
       setLoadingSource(false);
     }
+  };
+
+  const handleSensitivityChange = (nextSens: number) => {
+    setSensitivity(nextSens);
+    if (!sourceCanvas || !quad) return;
+    if (sliderDebounceRef.current !== null) {
+      window.clearTimeout(sliderDebounceRef.current);
+    }
+    sliderDebounceRef.current = window.setTimeout(() => {
+      sliderDebounceRef.current = null;
+      void runScanOnCanvas({
+        canvas: sourceCanvas,
+        origin: sourceOrigin,
+        explicitQuad: quad,
+        explicitInnerMarkers: verifiedInnerMarkers,
+        prefTemplateId: templateId,
+        sens: nextSens,
+        autoCal: autoCalibrate,
+      });
+    }, 160);
   };
 
   const handleRotate180 = () => {
@@ -362,7 +572,15 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
       bl: quad.tr,
     };
     setQuad(flipped);
-    void runScanOnCanvas(sourceCanvas, sourceOrigin, flipped, templateId, sensitivity, autoCalibrate);
+    void runScanOnCanvas({
+      canvas: sourceCanvas,
+      origin: sourceOrigin,
+      explicitQuad: flipped,
+      explicitInnerMarkers: verifiedInnerMarkers,
+      prefTemplateId: templateId,
+      sens: sensitivity,
+      autoCal: autoCalibrate,
+    });
   };
 
   const handleRunAiPhach = async () => {
@@ -419,16 +637,39 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
       releaseCanvas(thumb);
     }
 
-    if (sourceOrigin === 'uploaded' && uploadedSourceUrlRef.current) {
-      await savePaperSourceToVault(paper.id, uploadedSourceUrlRef.current);
+    // Persist exact source image + exact updated 4 corners & resolution in IndexedDB
+    if (sourceCanvas && quad) {
+      if (sourceOrigin === 'uploaded' && uploadedSourceUrlRef.current) {
+        await savePaperSourceBundleToVault(paper.id, uploadedSourceUrlRef.current, {
+          width: sourceCanvas.width,
+          height: sourceCanvas.height,
+          quad,
+          verifiedInnerMarkers,
+          isAlreadyWarped: false,
+          templateIdUsed: newTemplateUsed?.id ?? paper.templateIdUsed,
+          sensitivity,
+          autoCalibrated: autoCalibrate,
+        });
+      } else if (sourceOrigin === 'raw_vault') {
+        // Keep exact original raw bytes untouched — update only the corner/sensitivity metadata
+        await savePaperSourceMetaToVault(paper.id, {
+          width: sourceCanvas.width,
+          height: sourceCanvas.height,
+          quad,
+          verifiedInnerMarkers,
+          isAlreadyWarped: false,
+          templateIdUsed: newTemplateUsed?.id ?? paper.templateIdUsed,
+          sensitivity,
+          autoCalibrated: autoCalibrate,
+        });
+      }
     }
 
     const finalSbd = isPhachTemplate
       ? aiPhach?.soPhach || paper.sbd || newDetected.sbd
       : newDetected.sbd.replace(/\?/g, '') || paper.sbd;
-    const finalName = isPhachTemplate && aiPhach?.soThuTu
-      ? `STT ${aiPhach.soThuTu}`
-      : paper.studentName;
+    const finalName =
+      isPhachTemplate && aiPhach?.soThuTu ? `STT ${aiPhach.soThuTu}` : paper.studentName;
     const finalNameSource: StudentNameSource =
       isPhachTemplate && aiPhach?.soThuTu ? 'ai' : (paper.studentNameSource ?? 'none');
 
@@ -443,7 +684,11 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
         sbd: finalSbd,
         examCode: nextExamCode,
         ...(isPhachTemplate && finalSbd ? { soPhach: finalSbd } : {}),
-        ...(aiPhach?.soThuTu ? { soThuTu: aiPhach.soThuTu } : paper.detected?.soThuTu ? { soThuTu: paper.detected.soThuTu } : {}),
+        ...(aiPhach?.soThuTu
+          ? { soThuTu: aiPhach.soThuTu }
+          : paper.detected?.soThuTu
+            ? { soThuTu: paper.detected.soThuTu }
+            : {}),
       },
       breakdown: newBreakdown,
       thumbnailDataUrl: nextThumb,
@@ -523,7 +768,7 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
       {loadingSource ? (
         <div className="space-y-3 py-4">
           <SkeletonBlock className="h-64 rounded-xl" />
-          <p className="text-center text-xs text-ink-muted">Đang tải ảnh phiếu để chấm lại...</p>
+          <p className="text-center text-xs text-ink-muted">Đang tải ảnh gốc &amp; 4 góc cũ...</p>
         </div>
       ) : !sourceCanvas ? (
         <div className="p-8 rounded-card-sm bg-subtle/70 border border-dashed border-border-strong text-center space-y-3">
@@ -546,7 +791,7 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left: Live Overlay Preview OR 4-Corner Re-alignment */}
+          {/* Left: Live Overlay Preview OR Exact 4-Corner Re-alignment */}
           <div className="lg:col-span-7 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-subtle border border-border-subtle">
@@ -595,11 +840,22 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
               </div>
             </div>
 
-            {sourceOrigin === 'overlay_thumb' && (
-              <div className="px-3 py-2 rounded-lg bg-warning-soft/80 border border-warning/30 text-[11px] text-ink-secondary">
-                Đang dùng ảnh bản xem trước (bài cũ trước khi lưu ảnh gốc riêng). Hệ thống đã tự khử vòng màu cũ để chấm lại — bạn cũng có thể bấm <strong>Ảnh khác</strong> nếu có ảnh gốc nét hơn.
-              </div>
-            )}
+            {/* Source Fidelity Badge: Exact Resolution + Exact 4-Corner Lock Status */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-subtle/80 border border-border-subtle text-[11px] font-mono text-ink-secondary">
+              <span className="inline-flex items-center gap-1.5 font-sans font-semibold text-ink">
+                <Lock className="w-3.5 h-3.5 text-success shrink-0" aria-hidden="true" />
+                {sourceOrigin === 'raw_vault' && quadLockedFromOriginal
+                  ? 'Đang dùng ảnh gốc & đúng 4 góc cũ'
+                  : sourceOrigin === 'warped_vault'
+                    ? 'Ảnh phẳng sạch cũ · khóa đúng khung chuẩn'
+                    : sourceOrigin === 'overlay_thumb'
+                      ? 'Ảnh xem trước cũ · khử màu vòng chấm'
+                      : 'Ảnh mới tải lên'}
+              </span>
+              <span>
+                {sourceCanvas.width}×{sourceCanvas.height}px
+              </span>
+            </div>
 
             {errorMsg && (
               <div className="px-3 py-2 rounded-lg bg-danger-soft border border-danger/25 text-xs text-danger font-medium">
@@ -622,18 +878,19 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
                   loading={scanning}
                   onClick={() => {
                     setAlignMode(false);
-                    void runScanOnCanvas(
-                      sourceCanvas,
-                      sourceOrigin,
-                      quad,
-                      templateId,
-                      sensitivity,
-                      autoCalibrate
-                    );
+                    void runScanOnCanvas({
+                      canvas: sourceCanvas,
+                      origin: sourceOrigin,
+                      explicitQuad: quad,
+                      explicitInnerMarkers: verifiedInnerMarkers,
+                      prefTemplateId: templateId,
+                      sens: sensitivity,
+                      autoCal: autoCalibrate,
+                    });
                   }}
                   icon={<RefreshCw className="w-4 h-4" aria-hidden="true" />}
                 >
-                  Quét lại theo 4 góc mới
+                  Quét lại theo 4 góc này
                 </Button>
               </div>
             ) : (
@@ -656,7 +913,6 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
 
           {/* Right: Controls & Old vs New Score Comparison */}
           <div className="lg:col-span-5 space-y-4">
-            {/* Old vs New Score Comparison */}
             <div className="grid grid-cols-2 gap-3">
               <div className="p-3.5 rounded-xl bg-subtle border border-border-subtle">
                 <p className="text-[11px] font-medium text-ink-muted">Kết quả cũ</p>
@@ -694,7 +950,6 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
               </div>
             )}
 
-            {/* Scan Parameters */}
             <div className="p-4 rounded-xl bg-surface border border-border-subtle space-y-3.5">
               <div>
                 <label
@@ -709,14 +964,28 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
                   onChange={(e) => {
                     const nextTpl = e.target.value;
                     setTemplateId(nextTpl);
-                    void runScanOnCanvas(
-                      sourceCanvas,
-                      sourceOrigin,
-                      quad,
-                      nextTpl,
-                      sensitivity,
-                      autoCalibrate
-                    );
+                    // For legacy warped images, recompute exact margin quad for the selected template
+                    const nextQuad =
+                      (sourceOrigin === 'warped_vault' || sourceOrigin === 'overlay_thumb') &&
+                      sourceCanvas
+                        ? buildExactWarpedInnerQuad(
+                            sourceCanvas.width,
+                            sourceCanvas.height,
+                            nextTpl !== 'auto' ? nextTpl : paper.templateIdUsed
+                          )
+                        : quad;
+                    if (nextQuad && nextQuad !== quad) setQuad(nextQuad);
+                    if (sourceCanvas) {
+                      void runScanOnCanvas({
+                        canvas: sourceCanvas,
+                        origin: sourceOrigin,
+                        explicitQuad: nextQuad,
+                        explicitInnerMarkers: verifiedInnerMarkers,
+                        prefTemplateId: nextTpl,
+                        sens: sensitivity,
+                        autoCal: autoCalibrate,
+                      });
+                    }
                   }}
                   className="focus-ring w-full min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-subtle text-ink border border-border-strong rounded-lg"
                 >
@@ -732,10 +1001,13 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
               <div>
                 <div className="flex items-center justify-between text-xs mb-1">
                   <label htmlFor="regrade-sens-slider" className="font-medium text-ink-secondary">
-                    Độ nhạy ô tô
+                    Độ nhạy gốc
                   </label>
                   <span className="font-mono font-bold text-ink">
                     {sensitivity.toFixed(2)}
+                    {autoCalibrate && newDetected?.calibratedSensitivity !== undefined
+                      ? ` → ${newDetected.calibratedSensitivity.toFixed(2)}`
+                      : ''}
                   </span>
                 </div>
                 <input
@@ -745,17 +1017,7 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
                   max={0.45}
                   step={0.01}
                   value={sensitivity}
-                  onChange={(e) => setSensitivity(Number(e.target.value))}
-                  onPointerUp={() =>
-                    void runScanOnCanvas(
-                      sourceCanvas,
-                      sourceOrigin,
-                      quad,
-                      templateId,
-                      sensitivity,
-                      autoCalibrate
-                    )
-                  }
+                  onChange={(e) => handleSensitivityChange(Number(e.target.value))}
                   className="w-full accent-brand cursor-pointer"
                 />
                 <label className="mt-2 flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
@@ -765,14 +1027,17 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
                     onChange={(e) => {
                       const next = e.target.checked;
                       setAutoCalibrate(next);
-                      void runScanOnCanvas(
-                        sourceCanvas,
-                        sourceOrigin,
-                        quad,
-                        templateId,
-                        sensitivity,
-                        next
-                      );
+                      if (sourceCanvas) {
+                        void runScanOnCanvas({
+                          canvas: sourceCanvas,
+                          origin: sourceOrigin,
+                          explicitQuad: quad,
+                          explicitInnerMarkers: verifiedInnerMarkers,
+                          prefTemplateId: templateId,
+                          sens: sensitivity,
+                          autoCal: next,
+                        });
+                      }
                     }}
                     className="rounded border-border-strong accent-brand"
                   />
@@ -786,16 +1051,18 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
                 size="md"
                 fullWidth
                 loading={scanning}
-                onClick={() =>
-                  void runScanOnCanvas(
-                    sourceCanvas,
-                    sourceOrigin,
-                    quad,
-                    templateId,
-                    sensitivity,
-                    autoCalibrate
-                  )
-                }
+                onClick={() => {
+                  if (!sourceCanvas) return;
+                  void runScanOnCanvas({
+                    canvas: sourceCanvas,
+                    origin: sourceOrigin,
+                    explicitQuad: quad,
+                    explicitInnerMarkers: verifiedInnerMarkers,
+                    prefTemplateId: templateId,
+                    sens: sensitivity,
+                    autoCal: autoCalibrate,
+                  });
+                }}
                 icon={<RefreshCw className="w-4 h-4" aria-hidden="true" />}
               >
                 Chấm lại ngay
@@ -811,13 +1078,11 @@ export const RegradePaperModal: React.FC<RegradePaperModalProps> = ({
                   onClick={() => void handleRunAiPhach()}
                   icon={<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />}
                 >
-                  AI đọc lại Số phách & STT
+                  AI đọc lại Số phách &amp; STT
                 </Button>
               )}
 
-              {ocrNotice && (
-                <p className="text-[11px] text-warning">{ocrNotice}</p>
-              )}
+              {ocrNotice && <p className="text-[11px] text-warning">{ocrNotice}</p>}
               {aiPhach && (aiPhach.soPhach || aiPhach.soThuTu) && (
                 <p className="text-xs font-medium text-success">
                   AI đọc mới: {aiPhach.soPhach ? `Phách ${aiPhach.soPhach}` : ''}{' '}

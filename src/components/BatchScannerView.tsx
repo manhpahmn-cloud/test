@@ -68,7 +68,7 @@ import {
   saveBatchSessionDraft,
   saveBatchSourceBlob,
 } from '../utils/batchDraftVault';
-import { releaseCanvas, savePaperSourceToVault } from '../utils/mediaVault';
+import { releaseCanvas, savePaperSourceBundleToVault } from '../utils/mediaVault';
 import {
   type OcrNameRequestItem,
   recognizePhachInfoBatch,
@@ -748,19 +748,21 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
             );
             const thumbnailDataUrl = createCompactThumbnail(tempOverlay, 380);
             releaseCanvas(tempOverlay);
-            // Save clean un-annotated warped image for lossless re-grading from Statistics
-            const cleanWarped = document.createElement('canvas');
-            cleanWarped.width = warped.width;
-            cleanWarped.height = warped.height;
-            cleanWarped
-              .getContext('2d', { willReadFrequently: true })!
-              .putImageData(
-                new ImageData(new Uint8ClampedArray(warped.data), warped.width, warped.height),
-                0,
-                0
-              );
-            void savePaperSourceToVault(`paper-${recordId}`, cleanWarped.toDataURL('image/jpeg', 0.76));
-            releaseCanvas(cleanWarped);
+            // Save EXACT raw pre-warp photo + exact 4 corners & resolution for lossless re-grading from Statistics
+            void savePaperSourceBundleToVault(
+              `paper-${recordId}`,
+              canvas.toDataURL('image/jpeg', 0.92),
+              {
+                width: canvas.width,
+                height: canvas.height,
+                quad: effectiveQuad,
+                verifiedInnerMarkers: alignedCornerInfo.verifiedInnerMarkers ?? 0,
+                isAlreadyWarped: false,
+                templateIdUsed: templateUsed.id,
+                sensitivity,
+                autoCalibrated: true,
+              }
+            );
 
             // Priority 1: Exact roster match by SBD (skipped on cut-off rọc phách sheets)
             const isPhachSheet = Boolean(templateUsed.geometry.phachRegion);
@@ -1346,6 +1348,20 @@ export const BatchScannerView: React.FC<BatchScannerViewProps> = ({
     drawGradingOverlay(tempOverlay, warped, detected, matchedKey, exam.config, breakdown, templateUsed);
     const thumbnailDataUrl = createCompactThumbnail(tempOverlay, 380);
     releaseCanvas(tempOverlay);
+    void savePaperSourceBundleToVault(
+      `paper-${inspectedItem.id}`,
+      inspectSourceCanvas.toDataURL('image/jpeg', 0.92),
+      {
+        width: inspectSourceCanvas.width,
+        height: inspectSourceCanvas.height,
+        quad: effectiveQuad,
+        verifiedInnerMarkers: inspectedItem.cornerInfo?.verifiedInnerMarkers ?? 0,
+        isAlreadyWarped: false,
+        templateIdUsed: templateUsed.id,
+        sensitivity: nextSens,
+        autoCalibrated: autoCalibrate,
+      }
+    );
     const strip = cropStudentNameStrip(
       warped,
       templateUsed.geometry.phachRegion ?? templateUsed.geometry.nameStripRegion

@@ -66,7 +66,7 @@ import {
   detectCornersAsync,
   warpAndScanAsync,
 } from '../omr/omrWorkerClient';
-import { releaseCanvas, savePaperSourceToVault } from '../utils/mediaVault';
+import { releaseCanvas, savePaperSourceBundleToVault } from '../utils/mediaVault';
 import {
   cropStudentNameStrip,
   drawGradingOverlay,
@@ -913,7 +913,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           transferRgba: true,
         });
         const imgDataForWarp = ctx.getImageData(0, 0, working.width, working.height);
-        const { warped, detected: det, templateUsed } = await warpAndScanAsync({
+        const { warped, detected: det, templateUsed, effectiveQuad } = await warpAndScanAsync({
           rgba: imgDataForWarp.data,
           width: working.width,
           height: working.height,
@@ -980,7 +980,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           return;
         }
 
-        // Render compact thumbnail for IndexedDB vault + clean warped source for future re-grading
+        // Render compact thumbnail for IndexedDB vault + preserve EXACT raw source image & 4 corners for lossless re-grading
         const overlayCanvas = document.createElement('canvas');
         drawGradingOverlay(overlayCanvas, warped, det, matched, exam.config, bd, templateUsed);
         const thumb = document.createElement('canvas');
@@ -993,18 +993,17 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           .getContext('2d', { willReadFrequently: true })!
           .drawImage(overlayCanvas, 0, 0, thumb.width, thumb.height);
         const thumbnailDataUrl = thumb.toDataURL('image/jpeg', 0.72);
-        const cleanWarpedCanvas = document.createElement('canvas');
-        cleanWarpedCanvas.width = warped.width;
-        cleanWarpedCanvas.height = warped.height;
-        cleanWarpedCanvas
-          .getContext('2d', { willReadFrequently: true })!
-          .putImageData(
-            new ImageData(new Uint8ClampedArray(warped.data), warped.width, warped.height),
-            0,
-            0
-          );
-        const cleanSourceDataUrl = cleanWarpedCanvas.toDataURL('image/jpeg', 0.76);
-        releaseCanvas(cleanWarpedCanvas);
+        const cleanSourceDataUrl = working.toDataURL('image/jpeg', 0.92);
+        const cleanSourceMeta = {
+          width: working.width,
+          height: working.height,
+          quad: effectiveQuad,
+          verifiedInnerMarkers: cornerRes.verifiedInnerMarkers,
+          isAlreadyWarped: false,
+          templateIdUsed: templateUsed.id,
+          sensitivity,
+          autoCalibrated: autoCalibrate,
+        };
         releaseCanvas(thumb);
         releaseCanvas(overlayCanvas);
         releaseCanvas(working);
@@ -1042,7 +1041,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         }
 
         const paperId = `paper-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        void savePaperSourceToVault(paperId, cleanSourceDataUrl);
+        void savePaperSourceBundleToVault(paperId, cleanSourceDataUrl, cleanSourceMeta);
         const paper: GradedPaper = {
           id: paperId,
           examId: exam.id,
@@ -1983,19 +1982,17 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     const finalCode = examCodeInput.trim() || detected.examCode;
     const effectiveReplaceId = options?.replaceId ?? savedPaperId ?? undefined;
     const paperId = effectiveReplaceId ?? `paper-${Date.now()}`;
-    if (warpedBuffer) {
-      const cleanCanvas = document.createElement('canvas');
-      cleanCanvas.width = warpedBuffer.width;
-      cleanCanvas.height = warpedBuffer.height;
-      cleanCanvas
-        .getContext('2d', { willReadFrequently: true })!
-        .putImageData(
-          new ImageData(new Uint8ClampedArray(warpedBuffer.data), warpedBuffer.width, warpedBuffer.height),
-          0,
-          0
-        );
-      void savePaperSourceToVault(paperId, cleanCanvas.toDataURL('image/jpeg', 0.76));
-      releaseCanvas(cleanCanvas);
+    if (sourceCanvas && quad) {
+      void savePaperSourceBundleToVault(paperId, sourceCanvas.toDataURL('image/jpeg', 0.92), {
+        width: sourceCanvas.width,
+        height: sourceCanvas.height,
+        quad,
+        verifiedInnerMarkers: cornerInfo?.verifiedInnerMarkers ?? 0,
+        isAlreadyWarped: false,
+        templateIdUsed: detected.templateIdUsed,
+        sensitivity,
+        autoCalibrated: autoCalibrate,
+      });
     }
     const trimmedStt = studentName.trim().replace(/^STT\s*/i, '').trim();
 
