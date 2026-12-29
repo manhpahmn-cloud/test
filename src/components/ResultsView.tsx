@@ -20,6 +20,7 @@ import {
   Loader2,
   Pencil,
   Printer,
+  RefreshCw,
   RotateCcw,
   Search,
   Trash2,
@@ -35,6 +36,7 @@ import type {
   Part2Choice,
   Part2SubKey,
   SavedClassRoster,
+  SheetTemplate,
 } from '../types/exam';
 import { BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID } from '../omr/standardTemplates';
 import {
@@ -64,15 +66,18 @@ import { SegmentedTabs } from './ui/SegmentedTabs';
 import { SkeletonBlock } from './ui/SkeletonBlock';
 import { StatusBadge } from './ui/StatusBadge';
 import { Button } from './ui/Button';
+import { RegradePaperModal } from './RegradePaperModal';
 
 interface ResultsViewProps {
   exam: Exam;
   allExams?: Exam[];
+  templates?: SheetTemplate[];
   savedClassRosters?: SavedClassRoster[];
   linkedClassIds?: string[];
   dismissedAnomalies?: string[];
   onDeletePaper: (paperId: string) => void;
   onUpdatePaperDetails: (paperId: string, patch: PaperQuickEditPatch) => GradedPaper | null;
+  onSavePaper?: (paper: GradedPaper, replacePaperId?: string) => void;
   onFixAnomaly: (anomaly: AnswerKeyAnomaly) => boolean;
   onDismissAnomaly?: (anomalyKey: string) => void;
   onRestoreAnomalies?: () => void;
@@ -96,11 +101,13 @@ function cyclePart2Choice(current: Part2Choice | 'MULTI' | null | undefined): Pa
 export const ResultsView: React.FC<ResultsViewProps> = ({
   exam,
   allExams = [],
+  templates = [],
   savedClassRosters = [],
   linkedClassIds = [],
   dismissedAnomalies = [],
   onDeletePaper,
   onUpdatePaperDetails,
+  onSavePaper,
   onFixAnomaly,
   onDismissAnomaly,
   onRestoreAnomalies,
@@ -112,6 +119,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const [displayMode, setDisplayMode] = useState<'list' | 'gallery'>('list');
   const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string | null>>({});
   const [quickPreviewIndex, setQuickPreviewIndex] = useState<number | null>(null);
+  const [regradePaperId, setRegradePaperId] = useState<string | null>(null);
   const [reviewFilter, setReviewFilter] = useState<ReviewFilterType>('all');
   const [codeFilter, setCodeFilter] = useState<string>('all');
   const [scoreRangeFilter, setScoreRangeFilter] = useState<'all' | 'lt5' | '5to8' | 'gte8'>('all');
@@ -157,6 +165,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const selectedPaper = useMemo(
     () => exam.papers.find((p) => p.id === selectedPaperId) ?? null,
     [exam.papers, selectedPaperId]
+  );
+
+  const regradePaper = useMemo(
+    () => exam.papers.find((p) => p.id === regradePaperId) ?? null,
+    [exam.papers, regradePaperId]
   );
 
   const classComparisonRows = useMemo(() => {
@@ -1351,15 +1364,26 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setQuickPreviewIndex(idx)}
-                            className="focus-ring flex-1 min-h-[34px] px-2.5 py-1 rounded-lg bg-subtle hover:bg-mint text-xs font-semibold text-ink-secondary hover:text-ink inline-flex items-center justify-center gap-1 transition cursor-pointer"
+                            className="focus-ring flex-1 min-h-[34px] px-2 py-1 rounded-lg bg-subtle hover:bg-mint text-xs font-semibold text-ink-secondary hover:text-ink inline-flex items-center justify-center gap-1 transition cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Xem nhanh</span>
+                            <span>Xem</span>
                           </button>
+                          {onSavePaper && (
+                            <button
+                              type="button"
+                              onClick={() => setRegradePaperId(paper.id)}
+                              title="Chấm lại trực tiếp từ ảnh bài này"
+                              className="focus-ring flex-1 min-h-[34px] px-2 py-1 rounded-lg bg-mint hover:bg-mint-strong text-xs font-semibold text-brand-text inline-flex items-center justify-center gap-1 transition cursor-pointer"
+                            >
+                              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                              <span>Chấm lại</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setSelectedPaperId(paper.id)}
-                            className="focus-ring flex-1 min-h-[34px] px-2.5 py-1 rounded-lg bg-ochre-soft hover:bg-ochre/20 border border-border-ochre text-xs font-semibold text-ochre inline-flex items-center justify-center gap-1 transition cursor-pointer"
+                            className="focus-ring flex-1 min-h-[34px] px-2 py-1 rounded-lg bg-ochre-soft hover:bg-ochre/20 border border-border-ochre text-xs font-semibold text-ochre inline-flex items-center justify-center gap-1 transition cursor-pointer"
                           >
                             <Pencil className="w-3 h-3" aria-hidden="true" />
                             <span>Sửa</span>
@@ -2050,6 +2074,21 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               </div>
 
               <div className="flex items-center gap-2 ml-auto">
+                {onSavePaper && (
+                  <Button
+                    type="button"
+                    variant="ochre"
+                    size="sm"
+                    onClick={() => {
+                      const targetId = quickPreviewPaper.id;
+                      setQuickPreviewIndex(null);
+                      setRegradePaperId(targetId);
+                    }}
+                    icon={<RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />}
+                  >
+                    Chấm lại từ ảnh
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="mint"
@@ -2221,6 +2260,27 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         </ModalSheet>
       )}
 
+      {regradePaper && onSavePaper && (
+        <RegradePaperModal
+          paper={regradePaper}
+          exam={exam}
+          templates={templates}
+          onLoadPaperThumbnail={onLoadPaperThumbnail}
+          onClose={() => setRegradePaperId(null)}
+          onCommitRegrade={(updatedPaper) => {
+            onSavePaper(updatedPaper, regradePaper.id);
+            setGalleryThumbs((prev) =>
+              updatedPaper.thumbnailDataUrl
+                ? { ...prev, [updatedPaper.id]: updatedPaper.thumbnailDataUrl }
+                : prev
+            );
+            setExportNotice(
+              `Đã chấm lại bài ${updatedPaper.sbd || '—'} · Điểm mới ${updatedPaper.breakdown.totalScore.toFixed(2)}/${updatedPaper.breakdown.totalMax.toFixed(2)}đ.`
+            );
+          }}
+        />
+      )}
+
       {/* Graded Paper Detail & Post-Grading Re-Evaluation Sheet / Modal */}
       {selectedPaper && previewPaper && (
         <ModalSheet
@@ -2233,15 +2293,33 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           closeLabel="Đóng chi tiết bài chấm"
           footer={
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button
-                type="button"
-                variant="mint"
-                size="md"
-                onClick={() => void handleDownloadSingleSlip(selectedPaper)}
-                icon={<ImageDown className="w-4 h-4" aria-hidden="true" />}
-              >
-                Tải ảnh (.png)
-              </Button>
+              <div className="flex items-center gap-2 flex-wrap">
+                {onSavePaper && (
+                  <Button
+                    type="button"
+                    variant="ochre"
+                    size="md"
+                    data-testid="detail-regrade-from-image-btn"
+                    onClick={() => {
+                      const targetId = selectedPaper.id;
+                      setSelectedPaperId(null);
+                      setRegradePaperId(targetId);
+                    }}
+                    icon={<RefreshCw className="w-4 h-4" aria-hidden="true" />}
+                  >
+                    Chấm lại từ ảnh
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="mint"
+                  size="md"
+                  onClick={() => void handleDownloadSingleSlip(selectedPaper)}
+                  icon={<ImageDown className="w-4 h-4" aria-hidden="true" />}
+                >
+                  Tải ảnh (.png)
+                </Button>
+              </div>
 
               <div className="flex items-center gap-2 ml-auto">
                 {hasQuickEditChanges && (

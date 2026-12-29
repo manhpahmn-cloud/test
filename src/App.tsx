@@ -404,12 +404,16 @@ export default function App() {
             <ResultsView
               exam={activeExam}
               allExams={store.exams}
+              templates={store.allTemplates}
               savedClassRosters={store.savedClassRosters}
               linkedClassIds={store.examClassIdsMap[activeExam.id] ?? []}
               dismissedAnomalies={store.dismissedAnomalies[activeExam.id] ?? []}
               onDeletePaper={(paperId) => store.deleteGradedPaper(activeExam.id, paperId)}
               onUpdatePaperDetails={(paperId, patch) =>
                 store.updatePaperDetails(activeExam.id, paperId, patch)
+              }
+              onSavePaper={(paper, replacePaperId) =>
+                store.saveGradedPaper(activeExam.id, paper, replacePaperId)
               }
               onFixAnomaly={(anomaly) => store.applyAnomalyFix(activeExam.id, anomaly)}
               onDismissAnomaly={(anomalyKey) =>

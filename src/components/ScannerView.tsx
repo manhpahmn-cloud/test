@@ -66,7 +66,7 @@ import {
   detectCornersAsync,
   warpAndScanAsync,
 } from '../omr/omrWorkerClient';
-import { releaseCanvas } from '../utils/mediaVault';
+import { releaseCanvas, savePaperSourceToVault } from '../utils/mediaVault';
 import {
   cropStudentNameStrip,
   drawGradingOverlay,
@@ -980,7 +980,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           return;
         }
 
-        // Render compact thumbnail for IndexedDB vault
+        // Render compact thumbnail for IndexedDB vault + clean warped source for future re-grading
         const overlayCanvas = document.createElement('canvas');
         drawGradingOverlay(overlayCanvas, warped, det, matched, exam.config, bd, templateUsed);
         const thumb = document.createElement('canvas');
@@ -993,6 +993,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           .getContext('2d', { willReadFrequently: true })!
           .drawImage(overlayCanvas, 0, 0, thumb.width, thumb.height);
         const thumbnailDataUrl = thumb.toDataURL('image/jpeg', 0.72);
+        const cleanWarpedCanvas = document.createElement('canvas');
+        cleanWarpedCanvas.width = warped.width;
+        cleanWarpedCanvas.height = warped.height;
+        cleanWarpedCanvas
+          .getContext('2d', { willReadFrequently: true })!
+          .putImageData(
+            new ImageData(new Uint8ClampedArray(warped.data), warped.width, warped.height),
+            0,
+            0
+          );
+        const cleanSourceDataUrl = cleanWarpedCanvas.toDataURL('image/jpeg', 0.76);
+        releaseCanvas(cleanWarpedCanvas);
         releaseCanvas(thumb);
         releaseCanvas(overlayCanvas);
         releaseCanvas(working);
@@ -1030,6 +1042,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         }
 
         const paperId = `paper-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        void savePaperSourceToVault(paperId, cleanSourceDataUrl);
         const paper: GradedPaper = {
           id: paperId,
           examId: exam.id,
@@ -1970,6 +1983,20 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     const finalCode = examCodeInput.trim() || detected.examCode;
     const effectiveReplaceId = options?.replaceId ?? savedPaperId ?? undefined;
     const paperId = effectiveReplaceId ?? `paper-${Date.now()}`;
+    if (warpedBuffer) {
+      const cleanCanvas = document.createElement('canvas');
+      cleanCanvas.width = warpedBuffer.width;
+      cleanCanvas.height = warpedBuffer.height;
+      cleanCanvas
+        .getContext('2d', { willReadFrequently: true })!
+        .putImageData(
+          new ImageData(new Uint8ClampedArray(warpedBuffer.data), warpedBuffer.width, warpedBuffer.height),
+          0,
+          0
+        );
+      void savePaperSourceToVault(paperId, cleanCanvas.toDataURL('image/jpeg', 0.76));
+      releaseCanvas(cleanCanvas);
+    }
     const trimmedStt = studentName.trim().replace(/^STT\s*/i, '').trim();
 
     const paper: GradedPaper = {

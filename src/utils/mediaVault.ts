@@ -108,14 +108,29 @@ async function readAllFromStore(storeName: string): Promise<Record<string, strin
   });
 }
 
+const PAPER_SOURCE_PREFIX = 'src::';
+
 export async function savePaperThumbnailToVault(paperId: string, dataUrl: string): Promise<void> {
   if (!paperId || !dataUrl) return;
   await putInStore(STORE_PAPERS, paperId, dataUrl);
 }
 
+export async function savePaperSourceToVault(paperId: string, dataUrl: string): Promise<void> {
+  if (!paperId || !dataUrl) return;
+  await putInStore(STORE_PAPERS, `${PAPER_SOURCE_PREFIX}${paperId}`, dataUrl);
+}
+
+export async function loadPaperSourceFromVault(paperId: string): Promise<string | null> {
+  if (!paperId) return null;
+  return getFromStore(STORE_PAPERS, `${PAPER_SOURCE_PREFIX}${paperId}`);
+}
+
 export async function deletePaperThumbnailFromVault(paperId: string): Promise<void> {
   if (!paperId) return;
-  await deleteFromStore(STORE_PAPERS, paperId);
+  await Promise.all([
+    deleteFromStore(STORE_PAPERS, paperId),
+    deleteFromStore(STORE_PAPERS, `${PAPER_SOURCE_PREFIX}${paperId}`),
+  ]);
 }
 
 export async function loadPaperThumbnailFromVault(paperId: string): Promise<string | null> {
@@ -250,7 +265,11 @@ export async function cleanupOrphanedVaultMedia(
   activePaperIds: Iterable<string>,
   activeTemplateIds?: Iterable<string>
 ): Promise<{ deletedCount: number; freedApproxMb: number }> {
-  const paperSet = new Set(activePaperIds);
+  const paperSet = new Set<string>();
+  for (const id of activePaperIds) {
+    paperSet.add(id);
+    paperSet.add(`${PAPER_SOURCE_PREFIX}${id}`);
+  }
   const paperRes = await cleanupOrphansInStore(STORE_PAPERS, paperSet);
 
   let tplRes = { deletedCount: 0, freedBytes: 0 };
