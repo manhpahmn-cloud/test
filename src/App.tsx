@@ -428,6 +428,7 @@ export default function App() {
               }
               onRestoreAnomalies={() => store.restoreExamAnomalies(activeExam.id)}
               onLoadPaperThumbnail={store.loadPaperThumbnail}
+              vaultThumbRevision={store.vaultThumbRevision}
               onOpenRoster={() => setShowRosterModal(true)}
               onStartScan={() => openScanner('grade')}
             />

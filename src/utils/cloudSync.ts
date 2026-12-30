@@ -83,7 +83,69 @@ function buildExamFirestoreFields(exam: Exam, ownerId: string) {
 }
 
 // Keep cloud thumbnails compact (opt-in only) to protect Firestore free-tier egress & write limits
-const MAX_CLOUD_THUMB_CHARS = 45_000;
+export const MAX_CLOUD_THUMB_CHARS = 72_000;
+
+const CLOUD_THUMB_STEPS: ReadonlyArray<{ maxW: number; quality: number }> = [
+  { maxW: 360, quality: 0.6 },
+  { maxW: 320, quality: 0.52 },
+  { maxW: 280, quality: 0.46 },
+  { maxW: 240, quality: 0.4 },
+  { maxW: 200, quality: 0.34 },
+];
+
+/**
+ * Downscales & re-compresses a local JPEG/PNG thumbnail data URL so it always fits inside
+ * `MAX_CLOUD_THUMB_CHARS` for Firestore cross-device sync (local IndexedDB keeps the sharper copy).
+ */
+export async function compressThumbnailForCloud(
+  dataUrl: string | undefined,
+  maxChars = MAX_CLOUD_THUMB_CHARS
+): Promise<string | undefined> {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+    return undefined;
+  }
+  if (dataUrl.length <= maxChars) {
+    return dataUrl;
+  }
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return undefined;
+  }
+
+  return new Promise<string | undefined>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const srcW = Math.max(1, img.naturalWidth || img.width);
+      const srcH = Math.max(1, img.naturalHeight || img.height);
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(undefined);
+        return;
+      }
+
+      let best: string | undefined;
+      for (const step of CLOUD_THUMB_STEPS) {
+        const scale = Math.min(1, step.maxW / srcW);
+        canvas.width = Math.max(1, Math.round(srcW * scale));
+        canvas.height = Math.max(1, Math.round(srcH * scale));
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const candidate = canvas.toDataURL('image/jpeg', step.quality);
+        if (candidate.length <= maxChars) {
+          best = candidate;
+          break;
+        }
+      }
+
+      canvas.width = 0;
+      canvas.height = 0;
+      resolve(best);
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = dataUrl;
+  });
+}
 
 function buildPaperFirestoreFields(
   paper: GradedPaper,

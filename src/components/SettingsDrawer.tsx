@@ -299,8 +299,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       if (res.ok) {
                         setThumbSyncNotice(
                           res.uploadedCount > 0
-                            ? `Đã gửi ${res.uploadedCount} ảnh thu nhỏ nén lên đám mây.`
-                            : 'Không có ảnh cục bộ nào cần gửi.'
+                            ? `Đã nén và gửi ${res.uploadedCount} ảnh thu nhỏ lên đám mây. Trên thiết bị còn lại bấm "Đồng bộ ngay" để hiện ảnh.`
+                            : 'Không có ảnh cục bộ nào có thể gửi lên đám mây.'
                         );
                       } else if (res.error) {
                         setThumbSyncNotice(res.error);

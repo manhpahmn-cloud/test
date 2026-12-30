@@ -16,6 +16,7 @@ import { type BatchDuplicatePolicy, mergeBatchIntoPapers } from '../omr/batch';
 import { ALL_BUILT_IN_TEMPLATES } from '../omr/customTemplates';
 import { auth, googleProvider } from '../firebase';
 import {
+  compressThumbnailForCloud,
   deleteExamFromCloud,
   deletePaperFromCloud,
   deleteTemplateFromCloud,
@@ -403,6 +404,7 @@ export function useExamStore() {
     imageCount: 0,
     approxMb: 0,
   });
+  const [vaultThumbRevision, setVaultThumbRevision] = useState(0);
   const vaultThumbsRef = useRef<Record<string, string>>({});
 
   // Firebase Auth + Firestore cloud sync state
@@ -601,13 +603,48 @@ export function useExamStore() {
     void estimateVaultUsageInfo().then(setVaultInfo);
   }, []);
 
+  const bumpVaultThumbRevision = useCallback(() => {
+    setVaultThumbRevision((r) => r + 1);
+  }, []);
+
   const loadPaperThumbnail = useCallback(async (paperId: string): Promise<string | null> => {
     if (!paperId) return null;
+    const normId = sanitizeId(paperId);
     if (vaultThumbsRef.current[paperId]) {
       return vaultThumbsRef.current[paperId];
     }
-    return loadPaperThumbnailFromVault(paperId);
+    if (normId !== paperId && vaultThumbsRef.current[normId]) {
+      return vaultThumbsRef.current[normId];
+    }
+    const fromVault =
+      (await loadPaperThumbnailFromVault(paperId)) ??
+      (normId !== paperId ? await loadPaperThumbnailFromVault(normId) : null);
+    if (fromVault) {
+      vaultThumbsRef.current[paperId] = fromVault;
+      if (normId !== paperId) vaultThumbsRef.current[normId] = fromVault;
+    }
+    return fromVault;
   }, []);
+
+  const attachCompressedCloudThumb = useCallback(
+    async (paper: GradedPaper, includeThumbs: boolean): Promise<GradedPaper> => {
+      if (!includeThumbs) return paper;
+      const normId = sanitizeId(paper.id);
+      const cached =
+        paper.thumbnailDataUrl ||
+        vaultThumbsRef.current[paper.id] ||
+        vaultThumbsRef.current[normId] ||
+        (await loadPaperThumbnailFromVault(paper.id)) ||
+        (normId !== paper.id ? await loadPaperThumbnailFromVault(normId) : null);
+      if (!cached) return paper;
+      vaultThumbsRef.current[paper.id] = cached;
+      if (normId !== paper.id) vaultThumbsRef.current[normId] = cached;
+      const compressed = await compressThumbnailForCloud(cached);
+      if (!compressed) return paper;
+      return { ...paper, thumbnailDataUrl: compressed };
+    },
+    []
+  );
 
   // 1. Hydrate custom template previews from IndexedDB on boot (paper thumbnails load lazily on demand!)
   useEffect(() => {
@@ -829,31 +866,26 @@ export function useExamStore() {
             if (!cloud.fetchedExamPaperIds.has(sanitizeId(cEx.id))) continue;
             for (const cPaper of cEx.papers) {
               if (cPaper.thumbnailDataUrl) {
+                const normPId = sanitizeId(cPaper.id);
                 vaultThumbsRef.current[cPaper.id] = cPaper.thumbnailDataUrl;
+                if (normPId !== cPaper.id) {
+                  vaultThumbsRef.current[normPId] = cPaper.thumbnailDataUrl;
+                }
                 incomingThumbSaves.push(savePaperThumbnailToVault(cPaper.id, cPaper.thumbnailDataUrl));
               }
             }
           }
           if (incomingThumbSaves.length > 0) {
-            void Promise.allSettled(incomingThumbSaves).then(refreshVaultStats);
+            bumpVaultThumbRevision();
+            void Promise.allSettled(incomingThumbSaves).then(() => {
+              refreshVaultStats();
+              bumpVaultThumbRevision();
+            });
           }
 
           const cloudExamById = new Map(cloud.exams.map((e) => [sanitizeId(e.id), e]));
           const cloudTplIds = new Set(cloud.templates.map((t) => sanitizeId(t.id)));
           const includeThumbs = syncPrefsRef.current.syncThumbnailsToCloud;
-
-          const attachLocalThumbIfEnabled = async (paper: GradedPaper): Promise<GradedPaper> => {
-            if (!includeThumbs) return paper;
-            const cached =
-              paper.thumbnailDataUrl ||
-              vaultThumbsRef.current[paper.id] ||
-              (await loadPaperThumbnailFromVault(paper.id));
-            if (cached) {
-              vaultThumbsRef.current[paper.id] = cached;
-              return { ...paper, thumbnailDataUrl: cached };
-            }
-            return paper;
-          };
 
           if (pushLocalChangesToCloud) {
             for (const localEx of examsRef.current) {
@@ -870,26 +902,43 @@ export function useExamStore() {
                 await pushExamToCloud(localEx, uid);
               }
 
-              // ONLY push papers that are missing on cloud OR explicitly marked dirty (never re-push unchanged papers!)
-              const rawToPush = localEx.papers.filter((p) => {
+              // Push papers that are missing on cloud OR explicitly dirty.
+              // When the user explicitly opted into `syncThumbnailsToCloud`, also include local papers
+              // that have a local thumbnail while their cloud copy still has none.
+              const papersToPush: GradedPaper[] = [];
+              const pushedDirtyIds: string[] = [];
+              for (const p of localEx.papers) {
                 const pNorm = sanitizeId(p.id);
-                if (tombstonesRef.current.papers[pNorm]) return false;
+                if (tombstonesRef.current.papers[pNorm]) continue;
                 const isPaperDirty = dirtyPaperIdsRef.current.has(pNorm);
+                const cloudMatch = cloudPaperById.get(pNorm);
                 const missingOnCloud =
                   cloud.fetchedExamPaperIds.has(normExId) || !existingCloudExam
-                    ? !cloudPaperById.has(pNorm)
+                    ? !cloudMatch
                     : false;
-                return isPaperDirty || missingOnCloud;
-              });
+                const needsOptInThumb =
+                  includeThumbs &&
+                  Boolean(cloudMatch) &&
+                  !cloudMatch?.thumbnailDataUrl;
 
-              if (rawToPush.length > 0) {
-                const papersToPush = await Promise.all(rawToPush.map(attachLocalThumbIfEnabled));
+                if (isPaperDirty || missingOnCloud) {
+                  papersToPush.push(await attachCompressedCloudThumb(p, includeThumbs));
+                  pushedDirtyIds.push(pNorm);
+                } else if (needsOptInThumb) {
+                  const withCompactThumb = await attachCompressedCloudThumb(p, true);
+                  if (withCompactThumb.thumbnailDataUrl) {
+                    papersToPush.push(withCompactThumb);
+                  }
+                }
+              }
+
+              if (papersToPush.length > 0) {
                 await pushPapersBatchToCloud(localEx, papersToPush, uid, {
                   skipParentEnsure: true,
                   includeThumbnails: includeThumbs,
                 });
-                for (const p of rawToPush) {
-                  dirtyPaperIdsRef.current.delete(sanitizeId(p.id));
+                for (const pNorm of pushedDirtyIds) {
+                  dirtyPaperIdsRef.current.delete(pNorm);
                 }
               }
 
@@ -950,6 +999,8 @@ export function useExamStore() {
     },
     [
       activateQuotaPause,
+      attachCompressedCloudThumb,
+      bumpVaultThumbRevision,
       clearQuotaPause,
       describeCloudError,
       enqueueCloudOp,
@@ -1063,7 +1114,7 @@ export function useExamStore() {
     await pullAndMergeCloud(u.uid, true, { forceAllPapers: true, bypassQuotaPause: true });
   }, [pullAndMergeCloud]);
 
-  // Opt-in manual push for compact paper thumbnails (no automatic backfill burning Firestore quota!)
+  // Opt-in manual push for compact paper thumbnails (compresses oversized 480px local thumbs so Firestore accepts them)
   const syncMissingThumbnailsToCloud = useCallback(async (): Promise<{
     ok: boolean;
     uploadedCount: number;
@@ -1083,16 +1134,14 @@ export function useExamStore() {
           const withThumbs: GradedPaper[] = [];
           for (const p of localEx.papers) {
             if (tombstonesRef.current.papers[sanitizeId(p.id)]) continue;
-            const cached =
-              p.thumbnailDataUrl ||
-              vaultThumbsRef.current[p.id] ||
-              (await loadPaperThumbnailFromVault(p.id));
-            if (cached) {
-              vaultThumbsRef.current[p.id] = cached;
-              withThumbs.push({ ...p, thumbnailDataUrl: cached });
+            const prepared = await attachCompressedCloudThumb(p, true);
+            if (prepared.thumbnailDataUrl) {
+              withThumbs.push(prepared);
             }
           }
           if (withThumbs.length > 0) {
+            // Ensure parent exam exists & bump updatedAt so other devices see updated papers cleanly
+            await pushExamToCloud(localEx, u.uid);
             await pushPapersBatchToCloud(localEx, withThumbs, u.uid, {
               skipParentEnsure: true,
               includeThumbnails: true,
@@ -1114,7 +1163,13 @@ export function useExamStore() {
       setSyncError(msg);
       return { ok: false, uploadedCount, error: msg };
     }
-  }, [activateQuotaPause, clearQuotaPause, describeCloudError, enqueueCloudOp]);
+  }, [
+    activateQuotaPause,
+    attachCompressedCloudThumb,
+    clearQuotaPause,
+    describeCloudError,
+    enqueueCloudOp,
+  ]);
 
   const signInWithGoogle = useCallback(async () => {
     if (signingIn) return;
@@ -1528,6 +1583,7 @@ export function useExamStore() {
 
       if (thumbToSave) {
         vaultThumbsRef.current[targetId] = thumbToSave;
+        bumpVaultThumbRevision();
         void savePaperThumbnailToVault(targetId, thumbToSave).then(refreshVaultStats);
       }
 
@@ -1552,14 +1608,24 @@ export function useExamStore() {
         : finalPaper;
       markPaperDirty(targetId);
       void runCloudTask(
-        (uid) =>
-          pushPaperToCloud(snapshotExam, cloudPaper, uid, {
-            includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
-          }),
+        async (uid) => {
+          const includeThumbs = syncPrefsRef.current.syncThumbnailsToCloud;
+          const prepared = await attachCompressedCloudThumb(cloudPaper, includeThumbs);
+          await pushPaperToCloud(snapshotExam, prepared, uid, {
+            includeThumbnails: includeThumbs,
+          });
+        },
         () => clearPaperDirty(targetId)
       );
     },
-    [clearPaperDirty, markPaperDirty, refreshVaultStats, runCloudTask]
+    [
+      attachCompressedCloudThumb,
+      bumpVaultThumbRevision,
+      clearPaperDirty,
+      markPaperDirty,
+      refreshVaultStats,
+      runCloudTask,
+    ]
   );
 
   const saveGradedPapersBatch = useCallback(
@@ -1576,6 +1642,7 @@ export function useExamStore() {
         return rest;
       });
       if (vaultSaves.length > 0) {
+        bumpVaultThumbRevision();
         void Promise.allSettled(vaultSaves).then(refreshVaultStats);
       }
 
@@ -1610,14 +1677,27 @@ export function useExamStore() {
       markPapersDirty(committedIds);
       void runCloudTask(
         async (uid) => {
-          await pushPapersBatchToCloud(snapshotExam, committedPapers, uid, {
-            includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
+          const includeThumbs = syncPrefsRef.current.syncThumbnailsToCloud;
+          const prepared = includeThumbs
+            ? await Promise.all(
+                committedPapers.map((p) => attachCompressedCloudThumb(p, true))
+              )
+            : committedPapers;
+          await pushPapersBatchToCloud(snapshotExam, prepared, uid, {
+            includeThumbnails: includeThumbs,
           });
         },
         () => clearPapersDirty(committedIds)
       );
     },
-    [clearPapersDirty, markPapersDirty, refreshVaultStats, runCloudTask]
+    [
+      attachCompressedCloudThumb,
+      bumpVaultThumbRevision,
+      clearPapersDirty,
+      markPapersDirty,
+      refreshVaultStats,
+      runCloudTask,
+    ]
   );
 
   const deleteGradedPaper = useCallback(
@@ -1680,15 +1760,18 @@ export function useExamStore() {
       const snapshotPaper: GradedPaper = updatedPaper;
       markPaperDirty(paperId);
       void runCloudTask(
-        (uid) =>
-          pushPaperToCloud(snapshotExam, snapshotPaper, uid, {
-            includeThumbnails: syncPrefsRef.current.syncThumbnailsToCloud,
-          }),
+        async (uid) => {
+          const includeThumbs = syncPrefsRef.current.syncThumbnailsToCloud;
+          const prepared = await attachCompressedCloudThumb(snapshotPaper, includeThumbs);
+          await pushPaperToCloud(snapshotExam, prepared, uid, {
+            includeThumbnails: includeThumbs,
+          });
+        },
         () => clearPaperDirty(paperId)
       );
       return snapshotPaper;
     },
-    [clearPaperDirty, markPaperDirty, runCloudTask]
+    [attachCompressedCloudThumb, clearPaperDirty, markPaperDirty, runCloudTask]
   );
 
   const updateExamRoster = useCallback(
@@ -2072,6 +2155,7 @@ export function useExamStore() {
       deleteSavedClassRoster,
       setExamClassRosterIds,
       vaultInfo,
+      vaultThumbRevision,
       loadPaperThumbnail,
       cleanupVaultOrphans,
       dismissedAnomalies,
@@ -2122,6 +2206,7 @@ export function useExamStore() {
       deleteSavedClassRoster,
       setExamClassRosterIds,
       vaultInfo,
+      vaultThumbRevision,
       loadPaperThumbnail,
       cleanupVaultOrphans,
       dismissedAnomalies,

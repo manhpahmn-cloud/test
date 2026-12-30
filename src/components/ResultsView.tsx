@@ -82,6 +82,7 @@ interface ResultsViewProps {
   onDismissAnomaly?: (anomalyKey: string) => void;
   onRestoreAnomalies?: () => void;
   onLoadPaperThumbnail?: (paperId: string) => Promise<string | null>;
+  vaultThumbRevision?: number;
   onOpenRoster: () => void;
   onStartScan: () => void;
 }
@@ -112,6 +113,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   onDismissAnomaly,
   onRestoreAnomalies,
   onLoadPaperThumbnail,
+  vaultThumbRevision = 0,
   onOpenRoster,
   onStartScan,
 }) => {
@@ -271,7 +273,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedPaper?.id, selectedPaper?.thumbnailDataUrl, onLoadPaperThumbnail]);
+  }, [selectedPaper?.id, selectedPaper?.thumbnailDataUrl, onLoadPaperThumbnail, vaultThumbRevision]);
 
   useEffect(() => {
     if (!showMoreExport) return;
@@ -363,6 +365,20 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const galleryThumbsRef = useRef(galleryThumbs);
   galleryThumbsRef.current = galleryThumbs;
 
+  // Purge stale `null` thumbnail entries whenever cloud sync brings in new thumbnails
+  useEffect(() => {
+    if (vaultThumbRevision === 0) return;
+    setGalleryThumbs((prev) => {
+      let removedNull = false;
+      const next: Record<string, string | null> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (v !== null) next[k] = v;
+        else removedNull = true;
+      }
+      return removedNull ? next : prev;
+    });
+  }, [vaultThumbRevision]);
+
   useEffect(() => {
     if (
       !onLoadPaperThumbnail ||
@@ -373,9 +389,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     }
     const missingIds = filteredPapers
       .filter(
-        (p) =>
-          !p.thumbnailDataUrl &&
-          !Object.prototype.hasOwnProperty.call(galleryThumbsRef.current, p.id)
+        (p) => !p.thumbnailDataUrl && !galleryThumbsRef.current[p.id]
       )
       .map((p) => p.id);
     if (missingIds.length === 0) return;
@@ -410,7 +424,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [displayMode, filteredPapers, onLoadPaperThumbnail, quickPreviewIndex]);
+  }, [displayMode, filteredPapers, onLoadPaperThumbnail, quickPreviewIndex, vaultThumbRevision]);
 
   // Clamp & keyboard-navigate Quick Flip Lightbox (ArrowLeft / ArrowRight)
   const quickPreviewPaper =
