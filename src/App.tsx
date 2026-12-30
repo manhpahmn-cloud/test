@@ -514,7 +514,8 @@ export default function App() {
             onSignInGoogle={() => void store.signInWithGoogle()}
             onSignOutCloud={() => void store.signOutCloud()}
             onSyncNow={() => void store.syncNow()}
-            onSyncThumbnailsNow={store.syncMissingThumbnailsToCloud}
+            onForceFullSync={() => void store.syncNow({ forceFullRefresh: true })}
+            onSyncThumbnailsNow={() => store.syncMissingThumbnailsToCloud()}
             onExportBackup={store.exportBackupJson}
             onImportBackup={store.importBackupJson}
             onCleanupVaultOrphans={store.cleanupVaultOrphans}

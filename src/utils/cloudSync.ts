@@ -83,7 +83,9 @@ function buildExamFirestoreFields(exam: Exam, ownerId: string) {
 }
 
 // Keep cloud thumbnails compact (opt-in only) to protect Firestore free-tier egress & write limits
-export const MAX_CLOUD_THUMB_CHARS = 72_000;
+export const MAX_CLOUD_THUMB_CHARS = 64_000;
+const TARGET_CLOUD_THUMB_CHARS = 48_000;
+const STORAGE_KEY_CLOUD_META = 'chamthi2025_cloud_meta_v1';
 
 /**
  * Fast deterministic fingerprint for a thumbnail data URL (`<length>:<fnv1a32>`).
@@ -108,16 +110,17 @@ export function computeThumbSignature(dataUrl: string | undefined): string {
 }
 
 const CLOUD_THUMB_STEPS: ReadonlyArray<{ maxW: number; quality: number }> = [
-  { maxW: 360, quality: 0.6 },
-  { maxW: 320, quality: 0.52 },
-  { maxW: 280, quality: 0.46 },
-  { maxW: 240, quality: 0.4 },
-  { maxW: 200, quality: 0.34 },
+  { maxW: 340, quality: 0.56 },
+  { maxW: 300, quality: 0.5 },
+  { maxW: 260, quality: 0.44 },
+  { maxW: 220, quality: 0.38 },
+  { maxW: 190, quality: 0.32 },
 ];
 
 /**
- * Downscales & re-compresses a local JPEG/PNG thumbnail data URL so it always fits inside
- * `MAX_CLOUD_THUMB_CHARS` for Firestore cross-device sync (local IndexedDB keeps the sharper copy).
+ * Downscales & re-compresses a local JPEG/PNG thumbnail data URL so it fits tightly inside
+ * `TARGET_CLOUD_THUMB_CHARS` / `MAX_CLOUD_THUMB_CHARS` for minimal Firestore egress
+ * (local IndexedDB keeps the sharper original copy).
  */
 export async function compressThumbnailForCloud(
   dataUrl: string | undefined,
@@ -126,11 +129,12 @@ export async function compressThumbnailForCloud(
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
     return undefined;
   }
-  if (dataUrl.length <= maxChars) {
+  const targetChars = Math.min(TARGET_CLOUD_THUMB_CHARS, maxChars);
+  if (dataUrl.length <= targetChars) {
     return dataUrl;
   }
   if (typeof document === 'undefined' || typeof Image === 'undefined') {
-    return undefined;
+    return dataUrl.length <= maxChars ? dataUrl : undefined;
   }
 
   return new Promise<string | undefined>((resolve) => {
@@ -141,7 +145,7 @@ export async function compressThumbnailForCloud(
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
       if (!ctx) {
-        resolve(undefined);
+        resolve(dataUrl.length <= maxChars ? dataUrl : undefined);
         return;
       }
 
@@ -156,15 +160,17 @@ export async function compressThumbnailForCloud(
         const candidate = canvas.toDataURL('image/jpeg', step.quality);
         if (candidate.length <= maxChars) {
           best = candidate;
-          break;
+          if (candidate.length <= targetChars) {
+            break;
+          }
         }
       }
 
       canvas.width = 0;
       canvas.height = 0;
-      resolve(best);
+      resolve(best ?? (dataUrl.length <= maxChars ? dataUrl : undefined));
     };
-    img.onerror = () => resolve(undefined);
+    img.onerror = () => resolve(dataUrl.length <= maxChars ? dataUrl : undefined);
     img.src = dataUrl;
   });
 }
@@ -241,13 +247,79 @@ function buildTemplateFirestoreFields(tpl: SheetTemplate, ownerId: string) {
 const FIRESTORE_BATCH_SIZE = 450;
 const FETCH_PAPERS_CONCURRENCY = 6;
 
-// Session-scoped cloud existence & updatedAt caches (populated by fetchUserCloudWorkspace and maintained on writes/deletes)
+// Session + localStorage-persisted cloud existence & updatedAt caches.
+// Persisting `exam.updatedAt` across page reloads avoids re-downloading unchanged exams' papers & thumbnails!
 let cachedOwnerId: string | null = null;
 const knownCloudExamIds = new Set<string>();
 const knownCloudPaperIds = new Set<string>();
 const knownCloudTemplateIds = new Set<string>();
 const knownCloudExamUpdatedAt = new Map<string, string>();
-let hasFullCloudSnapshot = false;
+let hasCloudMetaBaseline = false;
+
+interface PersistedCloudMeta {
+  ownerId: string;
+  examIds: string[];
+  paperIds: string[];
+  templateIds: string[];
+  examUpdatedAt: Record<string, string>;
+}
+
+function hydratePersistedCloudMeta(ownerId: string): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_CLOUD_META);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Partial<PersistedCloudMeta>;
+    if (!parsed || parsed.ownerId !== ownerId) return false;
+
+    cachedOwnerId = ownerId;
+    knownCloudExamIds.clear();
+    knownCloudPaperIds.clear();
+    knownCloudTemplateIds.clear();
+    knownCloudExamUpdatedAt.clear();
+
+    if (Array.isArray(parsed.examIds)) {
+      for (const id of parsed.examIds) knownCloudExamIds.add(String(id));
+    }
+    if (Array.isArray(parsed.paperIds)) {
+      for (const id of parsed.paperIds) knownCloudPaperIds.add(String(id));
+    }
+    if (Array.isArray(parsed.templateIds)) {
+      for (const id of parsed.templateIds) knownCloudTemplateIds.add(String(id));
+    }
+    if (parsed.examUpdatedAt && typeof parsed.examUpdatedAt === 'object') {
+      for (const [k, v] of Object.entries(parsed.examUpdatedAt)) {
+        if (typeof v === 'string' && v.length > 0) {
+          knownCloudExamUpdatedAt.set(k, v);
+        }
+      }
+    }
+    hasCloudMetaBaseline = knownCloudExamUpdatedAt.size > 0 || knownCloudExamIds.size > 0;
+    return hasCloudMetaBaseline;
+  } catch {
+    return false;
+  }
+}
+
+function persistCloudMetaSnapshot(ownerId: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const examUpdatedAt: Record<string, string> = {};
+    for (const [k, v] of knownCloudExamUpdatedAt.entries()) {
+      examUpdatedAt[k] = v;
+    }
+    const payload: PersistedCloudMeta = {
+      ownerId,
+      examIds: Array.from(knownCloudExamIds),
+      paperIds: Array.from(knownCloudPaperIds),
+      templateIds: Array.from(knownCloudTemplateIds),
+      examUpdatedAt,
+    };
+    localStorage.setItem(STORAGE_KEY_CLOUD_META, JSON.stringify(payload));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 function extractDocTimestampToken(raw: unknown): string {
   if (!raw) return '';
@@ -271,16 +343,19 @@ function extractDocTimestampToken(raw: unknown): string {
 }
 
 function ensureCacheOwner(ownerId: string): boolean {
-  if (cachedOwnerId !== ownerId) {
-    cachedOwnerId = ownerId;
-    knownCloudExamIds.clear();
-    knownCloudPaperIds.clear();
-    knownCloudTemplateIds.clear();
-    knownCloudExamUpdatedAt.clear();
-    hasFullCloudSnapshot = false;
-    return false;
+  if (cachedOwnerId === ownerId) {
+    return true;
   }
-  return true;
+  if (hydratePersistedCloudMeta(ownerId)) {
+    return true;
+  }
+  cachedOwnerId = ownerId;
+  knownCloudExamIds.clear();
+  knownCloudPaperIds.clear();
+  knownCloudTemplateIds.clear();
+  knownCloudExamUpdatedAt.clear();
+  hasCloudMetaBaseline = false;
+  return false;
 }
 
 function examKey(ownerId: string, examId: string): string {
@@ -301,7 +376,14 @@ export function resetCloudSyncSessionCache(): void {
   knownCloudPaperIds.clear();
   knownCloudTemplateIds.clear();
   knownCloudExamUpdatedAt.clear();
-  hasFullCloudSnapshot = false;
+  hasCloudMetaBaseline = false;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(STORAGE_KEY_CLOUD_META);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function isFirestoreQuotaError(error: unknown): boolean {
@@ -402,8 +484,35 @@ export async function pushExamToCloud(exam: Exam, ownerIdRaw: string): Promise<v
       }
     }
     knownCloudExamIds.add(key);
+    persistCloudMetaSnapshot(ownerId);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Lightweight 1-field touch (`updatedAt: serverTimestamp()`) on an exam document so other devices'
+ * incremental `exam.updatedAt` check immediately detects paper additions/edits/deletes/thumbnails
+ * without re-sending answerKeys/roster or forcing a full workspace download.
+ */
+export async function touchExamUpdatedAt(exam: Exam, ownerIdRaw: string): Promise<void> {
+  const ownerId = sanitizeId(ownerIdRaw);
+  const examId = sanitizeId(exam.id);
+  const path = `users/${ownerId}/exams/${examId}`;
+  const ref = doc(db, 'users', ownerId, 'exams', examId);
+  const key = examKey(ownerId, examId);
+  ensureCacheOwner(ownerId);
+
+  try {
+    await updateDoc(ref, { updatedAt: serverTimestamp() });
+    knownCloudExamIds.add(key);
+    persistCloudMetaSnapshot(ownerId);
+  } catch (err) {
+    if (isFirestoreNotFound(err)) {
+      await pushExamToCloud(exam, ownerId);
+      return;
+    }
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
@@ -458,6 +567,7 @@ export async function deleteExamFromCloud(examIdRaw: string, ownerIdRaw: string)
         knownCloudPaperIds.delete(pk);
       }
     }
+    persistCloudMetaSnapshot(ownerId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -528,6 +638,7 @@ export async function pushPaperToCloud(
       }
     }
     knownCloudPaperIds.add(pKey);
+    persistCloudMetaSnapshot(ownerId);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -592,6 +703,7 @@ export async function pushPapersBatchToCloud(
       for (const pk of chunkKeys) {
         knownCloudPaperIds.add(pk);
       }
+      persistCloudMetaSnapshot(ownerId);
       options?.onChunkCommitted?.(chunk);
     } catch (err) {
       // If cache was stale on any item in the batch (not-found or existing doc), fall back per-paper cleanly
@@ -637,6 +749,7 @@ export async function deletePaperFromCloud(
       if (snap?.exists()) throw err;
     }
     knownCloudPaperIds.delete(pKey);
+    persistCloudMetaSnapshot(ownerId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -741,10 +854,11 @@ export async function fetchUserCloudWorkspace(
   exams: Exam[];
   templates: SheetTemplate[];
   fetchedExamPaperIds: Set<string>;
+  skippedExamCount: number;
 }> {
   const ownerId = sanitizeId(ownerIdRaw);
-  const sameOwner = cachedOwnerId === ownerId;
-  const forceAllPapers = Boolean(options?.forceAllPapers) || !sameOwner || !hasFullCloudSnapshot;
+  const cacheReady = ensureCacheOwner(ownerId);
+  const forceAllPapers = Boolean(options?.forceAllPapers) || !cacheReady || !hasCloudMetaBaseline;
 
   const localPapersByExamId = new Map<string, GradedPaper[]>();
   if (options?.localExams) {
@@ -774,6 +888,7 @@ export async function fetchUserCloudWorkspace(
   const fetchedExamPaperIds = new Set<string>();
   const docsToFetchPapers: typeof examSnaps.docs = [];
   const reusedExams = new Map<string, Exam>();
+  let skippedExamCount = 0;
 
   for (const d of examSnaps.docs) {
     const data = d.data();
@@ -782,7 +897,7 @@ export async function fetchUserCloudWorkspace(
     const tsToken = extractDocTimestampToken(data.updatedAt);
     nextExamUpdatedAt.set(eKey, tsToken);
 
-    const prevToken = sameOwner ? knownCloudExamUpdatedAt.get(eKey) : undefined;
+    const prevToken = knownCloudExamUpdatedAt.get(eKey);
     const cachedPapers = localPapersByExamId.get(normExId);
     const canReusePapers =
       !forceAllPapers &&
@@ -791,6 +906,7 @@ export async function fetchUserCloudWorkspace(
       cachedPapers !== undefined;
 
     if (canReusePapers) {
+      skippedExamCount += 1;
       reusedExams.set(normExId, {
         id: d.id,
         name: String(data.name ?? ''),
@@ -926,9 +1042,10 @@ export async function fetchUserCloudWorkspace(
   for (const tpl of templates) {
     knownCloudTemplateIds.add(templateKey(ownerId, sanitizeId(tpl.id)));
   }
-  hasFullCloudSnapshot = true;
+  hasCloudMetaBaseline = true;
+  persistCloudMetaSnapshot(ownerId);
 
-  return { exams, templates, fetchedExamPaperIds };
+  return { exams, templates, fetchedExamPaperIds, skippedExamCount };
 }
 
 /**

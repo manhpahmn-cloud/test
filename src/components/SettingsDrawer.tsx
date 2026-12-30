@@ -44,11 +44,13 @@ interface SettingsDrawerProps {
   onSignInGoogle: () => void;
   onSignOutCloud: () => void;
   onSyncNow: () => void;
+  onForceFullSync?: () => void;
   onSyncThumbnailsNow?: () => Promise<{
     ok: boolean;
     uploadedCount: number;
     downloadedCount: number;
     skippedCount: number;
+    skippedExams?: number;
     error?: string;
   }>;
   onExportBackup: () => string;
@@ -81,6 +83,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onSignInGoogle,
   onSignOutCloud,
   onSyncNow,
+  onForceFullSync,
   onSyncThumbnailsNow,
   onExportBackup,
   onImportBackup,
@@ -373,6 +376,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                         const parts: string[] = [];
                         if (res.uploadedCount > 0) parts.push(`đẩy ${res.uploadedCount} ảnh mới`);
                         if (res.downloadedCount > 0) parts.push(`tải ${res.downloadedCount} ảnh từ máy khác`);
+                        if ((res.skippedExams ?? 0) > 0) parts.push(`bỏ qua ${res.skippedExams} kỳ thi không đổi`);
                         if (res.skippedCount > 0) parts.push(`bỏ qua ${res.skippedCount} ảnh đã đồng bộ`);
                         setThumbSyncNotice(
                           parts.length > 0
@@ -396,6 +400,17 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   <p role="status" className="text-[11px] text-ink-secondary leading-snug">
                     {thumbSyncNotice}
                   </p>
+                )}
+                {onForceFullSync && (
+                  <button
+                    type="button"
+                    data-testid="force-full-sync-btn"
+                    disabled={thumbSyncBusy || syncStatus === 'syncing'}
+                    onClick={onForceFullSync}
+                    className="focus-ring w-full text-center py-1 text-[11px] font-medium text-ink-muted hover:text-ink underline underline-offset-2 disabled:opacity-50 transition cursor-pointer"
+                  >
+                    Tải lại toàn bộ kỳ thi từ đám mây (chỉ dùng khi nghi lệch dữ liệu)
+                  </button>
                 )}
               </div>
             )}

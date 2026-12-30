@@ -30,6 +30,7 @@ import {
   pushTemplateToCloud,
   resetCloudSyncSessionCache,
   subscribeUserCloudChanges,
+  touchExamUpdatedAt,
 } from '../utils/cloudSync';
 import {
   mergeExamsLocalAndCloud,
@@ -1057,7 +1058,7 @@ export function useExamStore() {
                   items.push({ paper: p, localRawSig, withThumb: includeThumbs });
                   dirtyPaperIdsToClear.add(pNorm);
                 } else if (includeThumbs && cloudMatch) {
-                  // Only push opt-in thumbnail if missing on cloud OR local thumbnail changed since last sync
+                  // Only push opt-in thumbnail if missing on cloud (when fetched) OR local thumbnail changed since last sync
                   const localThumb =
                     p.thumbnailDataUrl ||
                     vaultThumbsRef.current[p.id] ||
@@ -1066,9 +1067,10 @@ export function useExamStore() {
                   if (localThumb) {
                     const localRawSig = computeThumbSignature(localThumb);
                     const prevRec = syncedThumbHashesRef.current[pNorm];
-                    const cloudHasThumb = Boolean(cloudMatch.thumbnailDataUrl);
+                    const fetchedThisExam = cloud.fetchedExamPaperIds.has(normExId);
                     const changedLocally = !prevRec || prevRec.localSig !== localRawSig;
-                    if (!cloudHasThumb || changedLocally) {
+                    const missingCloudThumb = fetchedThisExam && !cloudMatch.thumbnailDataUrl;
+                    if (missingCloudThumb || changedLocally) {
                       items.push({ paper: p, localRawSig, withThumb: true });
                     } else {
                       skippedThumbs += 1;
@@ -1162,6 +1164,11 @@ export function useExamStore() {
                     },
                   });
                 }
+
+                // Touch parent exam updatedAt once so other devices' incremental check picks up new/edited papers
+                if (!plan.needExamPush) {
+                  await touchExamUpdatedAt(plan.localEx, uid);
+                }
               }
 
               if (plan.needExamPush) {
@@ -1213,6 +1220,9 @@ export function useExamStore() {
           const doneParts: string[] = [];
           if (totalUploadedPapers > 0) doneParts.push(`đẩy ${totalUploadedPapers}`);
           if (downloadedThumbs > 0) doneParts.push(`tải ${downloadedThumbs} ảnh mới`);
+          if (cloud.skippedExamCount > 0) {
+            doneParts.push(`bỏ qua ${cloud.skippedExamCount} kỳ thi không đổi`);
+          }
           if (skippedThumbs > 0) doneParts.push(`bỏ qua ${skippedThumbs} ảnh cũ`);
           updateSyncProgress(
             {
@@ -1298,9 +1308,9 @@ export function useExamStore() {
           return;
         }
 
-        // Initial session sync fetches full snapshot once; subsequent onSnapshot updates are incremental & throttled
+        // Initial session sync uses persisted exam.updatedAt cache (fetches full once on a fresh device, skips unchanged exams on reloads)
         lastAutoPullAtRef.current = Date.now();
-        void pullAndMergeCloud(u.uid, true, { forceAllPapers: true });
+        void pullAndMergeCloud(u.uid, true, { forceAllPapers: false });
 
         unsubCloud = subscribeUserCloudChanges(
           u.uid,
@@ -1352,29 +1362,39 @@ export function useExamStore() {
     quotaPausedUntil,
   ]);
 
-  const syncNow = useCallback(async () => {
-    const u = auth.currentUser ?? cloudUserRef.current;
-    if (!u) {
-      setSyncError('Vui lòng đăng nhập tài khoản Google trước khi đồng bộ.');
-      return;
-    }
-    if (!u.emailVerified) {
-      setSyncError('Tài khoản Google chưa xác minh email nên không thể đồng bộ.');
-      return;
-    }
-    lastAutoPullAtRef.current = Date.now();
-    await pullAndMergeCloud(u.uid, true, { forceAllPapers: true, bypassQuotaPause: true });
-  }, [pullAndMergeCloud]);
+  const syncNow = useCallback(
+    async (options?: { forceFullRefresh?: boolean }) => {
+      const u = auth.currentUser ?? cloudUserRef.current;
+      if (!u) {
+        setSyncError('Vui lòng đăng nhập tài khoản Google trước khi đồng bộ.');
+        return;
+      }
+      if (!u.emailVerified) {
+        setSyncError('Tài khoản Google chưa xác minh email nên không thể đồng bộ.');
+        return;
+      }
+      lastAutoPullAtRef.current = Date.now();
+      await pullAndMergeCloud(u.uid, true, {
+        forceAllPapers: Boolean(options?.forceFullRefresh),
+        bypassQuotaPause: true,
+      });
+    },
+    [pullAndMergeCloud]
+  );
 
-  // 2-way delta thumbnail sync with chunked checkpointing (5 photos/chunk) & live progress bar:
+  // 2-way delta thumbnail sync with persisted exam.updatedAt skipping, chunked checkpointing (5 photos/chunk) & live progress bar:
+  // - Skips reading papers of unchanged exams (saves ~95% Firestore egress!)
   // - Downloads ONLY new/changed thumbnails from the other device into IndexedDB
   // - Compresses & uploads ONLY new/changed local thumbnails missing/changed on Firestore
   // - Skips all already-synced identical photos & resumes cleanly if interrupted midway
-  const syncMissingThumbnailsToCloud = useCallback(async (): Promise<{
+  const syncMissingThumbnailsToCloud = useCallback(async (options?: {
+    forceFullRefresh?: boolean;
+  }): Promise<{
     ok: boolean;
     uploadedCount: number;
     downloadedCount: number;
     skippedCount: number;
+    skippedExams: number;
     error?: string;
   }> => {
     const u = auth.currentUser ?? cloudUserRef.current;
@@ -1384,6 +1404,7 @@ export function useExamStore() {
         uploadedCount: 0,
         downloadedCount: 0,
         skippedCount: 0,
+        skippedExams: 0,
         error: 'Vui lòng đăng nhập Google trước.',
       };
     }
@@ -1391,6 +1412,7 @@ export function useExamStore() {
     let uploadedCount = 0;
     let downloadedCount = 0;
     let skippedCount = 0;
+    let skippedExams = 0;
 
     try {
       await enqueueCloudOp(async () => {
@@ -1398,27 +1420,30 @@ export function useExamStore() {
         setSyncError('');
         updateSyncProgress({
           phase: 'checking',
-          label: 'Đang đối chiếu ảnh giữa 2 thiết bị...',
+          label: 'Đang đối chiếu kỳ thi & ảnh thay đổi...',
           current: 0,
           total: 0,
         });
 
-        // 1. Fetch cloud snapshot to see exact cloud thumbnail state on both devices
+        // 1. Incremental cloud fetch: only reads `papers` subcollections of exams whose `updatedAt` changed!
         const cloud = await fetchUserCloudWorkspace(u.uid, {
-          forceAllPapers: true,
+          forceAllPapers: Boolean(options?.forceFullRefresh),
           localExams: examsRef.current,
         });
+        skippedExams = cloud.skippedExamCount;
 
         const cloudPaperMap = new Map<string, GradedPaper>();
         for (const cEx of cloud.exams) {
+          if (!cloud.fetchedExamPaperIds.has(sanitizeId(cEx.id))) continue;
           for (const cPaper of cEx.papers) {
             cloudPaperMap.set(sanitizeId(cPaper.id), cPaper);
           }
         }
 
-        // 2. Download ONLY new or changed thumbnails from the other device
+        // 2. Download ONLY new or changed thumbnails from the other device (only from exams that changed!)
         const incomingDownloads: Array<{ id: string; normId: string; dataUrl: string; cloudSig: string }> = [];
         for (const cEx of cloud.exams) {
+          if (!cloud.fetchedExamPaperIds.has(sanitizeId(cEx.id))) continue;
           for (const cPaper of cEx.papers) {
             if (!cPaper.thumbnailDataUrl) continue;
             const pNorm = sanitizeId(cPaper.id);
@@ -1487,7 +1512,9 @@ export function useExamStore() {
         let totalToUpload = 0;
 
         for (const localEx of examsRef.current) {
-          if (tombstonesRef.current.exams[sanitizeId(localEx.id)]) continue;
+          const normExId = sanitizeId(localEx.id);
+          if (tombstonesRef.current.exams[normExId]) continue;
+          const fetchedThisExam = cloud.fetchedExamPaperIds.has(normExId);
           const items: UploadGroup['items'] = [];
 
           for (const p of localEx.papers) {
@@ -1501,23 +1528,36 @@ export function useExamStore() {
             if (!localThumb) continue;
 
             const localRawSig = computeThumbSignature(localThumb);
-            const cloudMatch = cloudPaperMap.get(pNorm);
-            const cloudThumbSig = computeThumbSignature(cloudMatch?.thumbnailDataUrl);
             const prevRec = syncedThumbHashesRef.current[pNorm];
 
-            // Already synced on both ends? -> Skip!
-            if (cloudThumbSig && prevRec && prevRec.localSig === localRawSig && prevRec.cloudSig === cloudThumbSig) {
-              skippedCount += 1;
-              continue;
-            }
-            // Exact same bytes already on cloud (e.g. from previous session without local hash cache)? -> Record & skip!
-            if (cloudThumbSig && cloudThumbSig === localRawSig) {
-              syncedThumbHashesRef.current[pNorm] = {
-                localSig: localRawSig,
-                cloudSig: cloudThumbSig,
-              };
-              skippedCount += 1;
-              continue;
+            if (!fetchedThisExam) {
+              // Exam untouched on cloud -> trust our persisted local delta signature (0 cloud reads!)
+              if (prevRec && prevRec.localSig === localRawSig) {
+                skippedCount += 1;
+                continue;
+              }
+            } else {
+              const cloudMatch = cloudPaperMap.get(pNorm);
+              const cloudThumbSig = computeThumbSignature(cloudMatch?.thumbnailDataUrl);
+              // Already synced on both ends? -> Skip!
+              if (
+                cloudThumbSig &&
+                prevRec &&
+                prevRec.localSig === localRawSig &&
+                prevRec.cloudSig === cloudThumbSig
+              ) {
+                skippedCount += 1;
+                continue;
+              }
+              // Exact same bytes already on cloud (e.g. from previous session without local hash cache)? -> Record & skip!
+              if (cloudThumbSig && cloudThumbSig === localRawSig) {
+                syncedThumbHashesRef.current[pNorm] = {
+                  localSig: localRawSig,
+                  cloudSig: cloudThumbSig,
+                };
+                skippedCount += 1;
+                continue;
+              }
             }
 
             items.push({ paper: p, localRawThumb: localThumb, localRawSig });
@@ -1542,7 +1582,7 @@ export function useExamStore() {
           });
 
           for (const group of uploadGroups) {
-            let bumpedParentExam = false;
+            let uploadedAnyForExam = false;
             for (let i = 0; i < group.items.length; i += THUMB_UPLOAD_CHUNK_SIZE) {
               const slice = group.items.slice(i, i + THUMB_UPLOAD_CHUNK_SIZE);
               const compressedBatch: GradedPaper[] = [];
@@ -1561,16 +1601,11 @@ export function useExamStore() {
 
               if (compressedBatch.length === 0) continue;
 
-              if (!bumpedParentExam) {
-                await pushExamToCloud(group.exam, u.uid);
-                bumpedParentExam = true;
-              }
-
               await pushPapersBatchToCloud(group.exam, compressedBatch, u.uid, {
-                skipParentEnsure: true,
                 includeThumbnails: true,
                 chunkSize: THUMB_UPLOAD_CHUNK_SIZE,
                 onChunkCommitted: (committed) => {
+                  uploadedAnyForExam = true;
                   for (const cp of committed) {
                     const pNorm = sanitizeId(cp.id);
                     const meta = sigMeta.get(pNorm);
@@ -1593,6 +1628,11 @@ export function useExamStore() {
                 },
               });
             }
+
+            // Lightweight 1-field touch on parent exam so other devices detect updated thumbnails cleanly
+            if (uploadedAnyForExam) {
+              await touchExamUpdatedAt(group.exam, u.uid);
+            }
           }
         }
 
@@ -1603,7 +1643,8 @@ export function useExamStore() {
         const summaryParts: string[] = [];
         if (uploadedCount > 0) summaryParts.push(`đẩy ${uploadedCount} ảnh`);
         if (downloadedCount > 0) summaryParts.push(`tải ${downloadedCount} ảnh`);
-        if (skippedCount > 0) summaryParts.push(`bỏ qua ${skippedCount} ảnh không đổi`);
+        if (skippedExams > 0) summaryParts.push(`bỏ qua ${skippedExams} kỳ thi không đổi`);
+        if (skippedCount > 0) summaryParts.push(`bỏ qua ${skippedCount} ảnh cũ`);
 
         updateSyncProgress(
           {
@@ -1620,7 +1661,7 @@ export function useExamStore() {
           6000
         );
       });
-      return { ok: true, uploadedCount, downloadedCount, skippedCount };
+      return { ok: true, uploadedCount, downloadedCount, skippedCount, skippedExams };
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
         activateQuotaPause();
@@ -1642,7 +1683,7 @@ export function useExamStore() {
         },
         8000
       );
-      return { ok: false, uploadedCount, downloadedCount, skippedCount, error: msg };
+      return { ok: false, uploadedCount, downloadedCount, skippedCount, skippedExams, error: msg };
     }
   }, [
     activateQuotaPause,
@@ -2099,6 +2140,7 @@ export function useExamStore() {
           await pushPaperToCloud(snapshotExam, prepared, uid, {
             includeThumbnails: includeThumbs,
           });
+          await touchExamUpdatedAt(snapshotExam, uid);
           if (includeThumbs && localRawSig && prepared.thumbnailDataUrl) {
             syncedThumbHashesRef.current[sanitizeId(targetId)] = {
               localSig: localRawSig,
@@ -2200,6 +2242,7 @@ export function useExamStore() {
               if (changed) persistSyncedThumbHashes(syncedThumbHashesRef.current);
             },
           });
+          await touchExamUpdatedAt(snapshotExam, uid);
         },
         () => clearPapersDirty(committedIds)
       );
@@ -2239,8 +2282,14 @@ export function useExamStore() {
       });
       examsRef.current = nextExams;
       setExams(nextExams);
+      const parentExamSnapshot = examsRef.current.find((ex) => ex.id === examId) ?? null;
       void runCloudTask(
-        (uid) => deletePaperFromCloud(examId, paperId, uid),
+        async (uid) => {
+          await deletePaperFromCloud(examId, paperId, uid);
+          if (parentExamSnapshot) {
+            await touchExamUpdatedAt(parentExamSnapshot, uid);
+          }
+        },
         () => {
           delete tombstonesRef.current.papers[normPaperId];
           persistDeletedTombstones(tombstonesRef.current);
@@ -2282,6 +2331,7 @@ export function useExamStore() {
           await pushPaperToCloud(snapshotExam, prepared, uid, {
             includeThumbnails: includeThumbs,
           });
+          await touchExamUpdatedAt(snapshotExam, uid);
         },
         () => clearPaperDirty(paperId)
       );
