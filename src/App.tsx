@@ -145,9 +145,17 @@ export default function App() {
   };
 
   const isQuotaPaused = store.quotaPausedUntil > Date.now();
+  const activeSyncPct =
+    store.syncProgress &&
+    (store.syncProgress.phase === 'pushing' || store.syncProgress.phase === 'pulling') &&
+    store.syncProgress.total > 0
+      ? Math.min(100, Math.round((store.syncProgress.current / store.syncProgress.total) * 100))
+      : null;
   const syncPillLabel =
     store.syncStatus === 'syncing'
-      ? 'Đang đồng bộ'
+      ? activeSyncPct !== null
+        ? `Đang đồng bộ ${activeSyncPct}%`
+        : 'Đang đồng bộ'
       : store.cloudUser
         ? isQuotaPaused
           ? 'Chạm hạn mức'
@@ -494,6 +502,7 @@ export default function App() {
             syncStatus={store.syncStatus}
             syncError={store.syncError}
             lastSyncedAt={store.lastSyncedAt}
+            syncProgress={store.syncProgress}
             pendingSyncCount={store.pendingSyncCount}
             autoSyncEnabled={store.autoSyncEnabled}
             syncThumbnailsToCloud={store.syncThumbnailsToCloud}

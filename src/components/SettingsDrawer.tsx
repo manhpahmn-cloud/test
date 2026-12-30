@@ -14,7 +14,7 @@ import {
   Sun,
   Upload,
 } from 'lucide-react';
-import type { CloudSyncStatus } from '../types/exam';
+import type { CloudSyncStatus, SyncProgressState } from '../types/exam';
 import type { BackupRestoreMode } from '../utils/backupRestore';
 import type { ThemeMode } from '../hooks/useThemeMode';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -32,6 +32,7 @@ interface SettingsDrawerProps {
   syncStatus: CloudSyncStatus;
   syncError: string;
   lastSyncedAt: string | null;
+  syncProgress?: SyncProgressState | null;
   pendingSyncCount?: number;
   autoSyncEnabled?: boolean;
   syncThumbnailsToCloud?: boolean;
@@ -43,7 +44,13 @@ interface SettingsDrawerProps {
   onSignInGoogle: () => void;
   onSignOutCloud: () => void;
   onSyncNow: () => void;
-  onSyncThumbnailsNow?: () => Promise<{ ok: boolean; uploadedCount: number; error?: string }>;
+  onSyncThumbnailsNow?: () => Promise<{
+    ok: boolean;
+    uploadedCount: number;
+    downloadedCount: number;
+    skippedCount: number;
+    error?: string;
+  }>;
   onExportBackup: () => string;
   onImportBackup: (
     rawText: string,
@@ -62,6 +69,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   syncStatus,
   syncError,
   lastSyncedAt,
+  syncProgress = null,
   pendingSyncCount = 0,
   autoSyncEnabled = true,
   syncThumbnailsToCloud = false,
@@ -285,6 +293,71 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               </Button>
             </div>
 
+            {syncProgress && syncProgress.phase !== 'idle' && (() => {
+              const hasTotal = syncProgress.total > 0;
+              const pct =
+                syncProgress.phase === 'done'
+                  ? 100
+                  : hasTotal
+                    ? Math.min(100, Math.round((syncProgress.current / syncProgress.total) * 100))
+                    : 0;
+              const isIndeterminate =
+                (syncProgress.phase === 'checking' ||
+                  syncProgress.phase === 'pulling' ||
+                  syncProgress.phase === 'pushing') &&
+                !hasTotal;
+              return (
+                <div
+                  data-testid="sync-progress-box"
+                  role="status"
+                  aria-live="polite"
+                  className="rounded-xl bg-subtle/90 border border-border-subtle p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-ink truncate">
+                      {syncProgress.label}
+                    </span>
+                    <span
+                      className={`font-mono tabular-nums font-bold shrink-0 ${
+                        syncProgress.phase === 'error'
+                          ? 'text-danger'
+                          : syncProgress.phase === 'done'
+                            ? 'text-success'
+                            : 'text-brand-text'
+                      }`}
+                    >
+                      {isIndeterminate
+                        ? '...'
+                        : hasTotal && syncProgress.phase !== 'done'
+                          ? `${pct}% (${syncProgress.current}/${syncProgress.total})`
+                          : `${pct}%`}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-canvas/80 overflow-hidden border border-border-subtle/70">
+                    {isIndeterminate ? (
+                      <div className="h-full w-full scanning-bar-beam rounded-full" />
+                    ) : (
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          syncProgress.phase === 'error'
+                            ? 'bg-danger'
+                            : syncProgress.phase === 'done'
+                              ? 'bg-success'
+                              : 'bg-lime'
+                        }`}
+                        style={{ width: `${Math.max(pct, syncProgress.phase === 'pushing' || syncProgress.phase === 'pulling' ? 4 : 0)}%` }}
+                      />
+                    )}
+                  </div>
+                  {(syncProgress.skipped || 0) > 0 && (
+                    <p className="text-[11px] text-ink-muted">
+                      Đã bỏ qua <span className="font-mono font-semibold text-ink-secondary">{syncProgress.skipped}</span> ảnh không thay đổi để đồng bộ nhanh hơn.
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
             {onSyncThumbnailsNow && (
               <div className="space-y-1.5">
                 <button
@@ -297,10 +370,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     try {
                       const res = await onSyncThumbnailsNow();
                       if (res.ok) {
+                        const parts: string[] = [];
+                        if (res.uploadedCount > 0) parts.push(`đẩy ${res.uploadedCount} ảnh mới`);
+                        if (res.downloadedCount > 0) parts.push(`tải ${res.downloadedCount} ảnh từ máy khác`);
+                        if (res.skippedCount > 0) parts.push(`bỏ qua ${res.skippedCount} ảnh đã đồng bộ`);
                         setThumbSyncNotice(
-                          res.uploadedCount > 0
-                            ? `Đã nén và gửi ${res.uploadedCount} ảnh thu nhỏ lên đám mây. Trên thiết bị còn lại bấm "Đồng bộ ngay" để hiện ảnh.`
-                            : 'Không có ảnh cục bộ nào có thể gửi lên đám mây.'
+                          parts.length > 0
+                            ? `Xong: ${parts.join(' · ')}.`
+                            : 'Tất cả ảnh giữa 2 thiết bị đã khớp, không có ảnh mới.'
                         );
                       } else if (res.error) {
                         setThumbSyncNotice(res.error);
@@ -311,7 +388,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   }}
                   className="focus-ring w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 text-[11px] font-semibold text-ink-secondary hover:text-ink bg-subtle hover:bg-mint border border-border-subtle disabled:opacity-50 rounded-xl transition cursor-pointer"
                 >
-                  {thumbSyncBusy ? 'Đang gửi ảnh thu nhỏ...' : 'Gửi ảnh thu nhỏ lên mây (tùy chọn)'}
+                  {thumbSyncBusy
+                    ? 'Đang đồng bộ ảnh mới...'
+                    : 'Đồng bộ ảnh mới / thay đổi (2 chiều)'}
                 </button>
                 {thumbSyncNotice && (
                   <p role="status" className="text-[11px] text-ink-secondary leading-snug">

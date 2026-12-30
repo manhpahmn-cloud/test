@@ -9,6 +9,7 @@ import type {
   GradedPaper,
   SavedClassRoster,
   SheetTemplate,
+  SyncProgressState,
 } from '../types/exam';
 import { createInitialSeedExams } from '../data/presets';
 import { applyAnswerKeyAnomalyFix, gradeSheet } from '../omr/scoring';
@@ -17,6 +18,7 @@ import { ALL_BUILT_IN_TEMPLATES } from '../omr/customTemplates';
 import { auth, googleProvider } from '../firebase';
 import {
   compressThumbnailForCloud,
+  computeThumbSignature,
   deleteExamFromCloud,
   deletePaperFromCloud,
   deleteTemplateFromCloud,
@@ -66,9 +68,50 @@ const STORAGE_KEY_CLASS_ROSTERS = 'chamthi2025_class_rosters_v1';
 const STORAGE_KEY_EXAM_CLASS_IDS = 'chamthi2025_exam_classes_v1';
 const STORAGE_KEY_SYNC_PREFS = 'chamthi2025_sync_prefs_v1';
 const STORAGE_KEY_QUOTA_PAUSE = 'chamthi2025_quota_pause_v1';
+const STORAGE_KEY_THUMB_SYNC_HASHES = 'chamthi2025_thumb_sync_hashes_v1';
 
 const AUTO_PULL_COOLDOWN_MS = 20_000;
 const QUOTA_BACKOFF_MS = 15 * 60 * 1000;
+const THUMB_UPLOAD_CHUNK_SIZE = 5;
+
+interface SyncedThumbRecord {
+  localSig: string;
+  cloudSig: string;
+}
+
+function loadSyncedThumbHashes(): Record<string, SyncedThumbRecord> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_THUMB_SYNC_HASHES);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, SyncedThumbRecord> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (
+        v &&
+        typeof v === 'object' &&
+        typeof (v as SyncedThumbRecord).localSig === 'string' &&
+        typeof (v as SyncedThumbRecord).cloudSig === 'string'
+      ) {
+        out[sanitizeId(k)] = {
+          localSig: (v as SyncedThumbRecord).localSig,
+          cloudSig: (v as SyncedThumbRecord).cloudSig,
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistSyncedThumbHashes(map: Record<string, SyncedThumbRecord>): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_THUMB_SYNC_HASHES, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
 
 interface SyncPrefs {
   autoSyncEnabled: boolean;
@@ -414,8 +457,34 @@ export function useExamStore() {
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('offline');
   const [syncError, setSyncError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncProgress, setSyncProgress] = useState<SyncProgressState | null>(null);
   const [syncPrefs, setSyncPrefs] = useState<SyncPrefs>(() => loadSyncPrefs());
   const [quotaPausedUntil, setQuotaPausedUntil] = useState<number>(() => loadQuotaPausedUntil());
+
+  const syncProgressClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncedThumbHashesRef = useRef<Record<string, SyncedThumbRecord>>(loadSyncedThumbHashes());
+
+  const updateSyncProgress = useCallback((next: SyncProgressState | null, autoClearMs = 0) => {
+    if (syncProgressClearTimerRef.current) {
+      clearTimeout(syncProgressClearTimerRef.current);
+      syncProgressClearTimerRef.current = null;
+    }
+    setSyncProgress(next);
+    if (next && autoClearMs > 0) {
+      syncProgressClearTimerRef.current = setTimeout(() => {
+        syncProgressClearTimerRef.current = null;
+        setSyncProgress((cur) => (cur === next ? null : cur));
+      }, autoClearMs);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (syncProgressClearTimerRef.current) {
+        clearTimeout(syncProgressClearTimerRef.current);
+      }
+    };
+  }, []);
 
   const syncPrefsRef = useRef<SyncPrefs>(syncPrefs);
   syncPrefsRef.current = syncPrefs;
@@ -832,6 +901,12 @@ export function useExamStore() {
         if (!options?.bypassQuotaPause && isQuotaPausedNow()) return;
         setSyncStatus('syncing');
         setSyncError('');
+        updateSyncProgress({
+          phase: 'checking',
+          label: 'Đang kiểm tra thay đổi trên đám mây...',
+          current: 0,
+          total: 0,
+        });
         try {
           // 1. Flush offline deletion tombstones to cloud BEFORE pulling/merging so deleted records never resurrect
           const pendingExamTombstones = Object.keys(tombstonesRef.current.exams);
@@ -853,6 +928,7 @@ export function useExamStore() {
             }
             await deletePaperFromCloud(entry.examId, entry.paperId, uid);
             delete tombstonesRef.current.papers[normPaperId];
+            delete syncedThumbHashesRef.current[normPaperId];
           }
           persistDeletedTombstones(tombstonesRef.current);
 
@@ -860,34 +936,92 @@ export function useExamStore() {
             forceAllPapers: Boolean(options?.forceAllPapers),
             localExams: examsRef.current,
           });
-          // Cache any cross-device cloud thumbnails that already arrived into local memory & IndexedDB
-          const incomingThumbSaves: Promise<void>[] = [];
+
+          // 2. Delta-cache incoming cloud thumbnails (only save new or changed photos from the other device)
+          const incomingToSave: Array<{ id: string; normId: string; dataUrl: string; cloudSig: string }> = [];
           for (const cEx of cloud.exams) {
             if (!cloud.fetchedExamPaperIds.has(sanitizeId(cEx.id))) continue;
             for (const cPaper of cEx.papers) {
-              if (cPaper.thumbnailDataUrl) {
-                const normPId = sanitizeId(cPaper.id);
-                vaultThumbsRef.current[cPaper.id] = cPaper.thumbnailDataUrl;
-                if (normPId !== cPaper.id) {
-                  vaultThumbsRef.current[normPId] = cPaper.thumbnailDataUrl;
-                }
-                incomingThumbSaves.push(savePaperThumbnailToVault(cPaper.id, cPaper.thumbnailDataUrl));
+              if (!cPaper.thumbnailDataUrl) continue;
+              const normPId = sanitizeId(cPaper.id);
+              const cloudSig = computeThumbSignature(cPaper.thumbnailDataUrl);
+              const prevRecord = syncedThumbHashesRef.current[normPId];
+              const localCached =
+                vaultThumbsRef.current[cPaper.id] ||
+                vaultThumbsRef.current[normPId] ||
+                (await loadPaperThumbnailFromVault(cPaper.id));
+              const localSig = computeThumbSignature(localCached ?? undefined);
+              const localModifiedUnsynced = Boolean(
+                localCached && prevRecord && localSig !== prevRecord.localSig
+              );
+              const cloudChangedOrMissingLocal =
+                !localCached || !prevRecord || cloudSig !== prevRecord.cloudSig;
+
+              if (cloudChangedOrMissingLocal && !localModifiedUnsynced) {
+                incomingToSave.push({
+                  id: cPaper.id,
+                  normId: normPId,
+                  dataUrl: cPaper.thumbnailDataUrl,
+                  cloudSig,
+                });
               }
             }
           }
-          if (incomingThumbSaves.length > 0) {
-            bumpVaultThumbRevision();
-            void Promise.allSettled(incomingThumbSaves).then(() => {
-              refreshVaultStats();
-              bumpVaultThumbRevision();
+
+          let downloadedThumbs = 0;
+          if (incomingToSave.length > 0) {
+            updateSyncProgress({
+              phase: 'pulling',
+              label: `Đang lưu ${incomingToSave.length} ảnh mới từ thiết bị khác...`,
+              current: 0,
+              total: incomingToSave.length,
+              downloaded: 0,
             });
+            for (const item of incomingToSave) {
+              vaultThumbsRef.current[item.id] = item.dataUrl;
+              if (item.normId !== item.id) {
+                vaultThumbsRef.current[item.normId] = item.dataUrl;
+              }
+              await savePaperThumbnailToVault(item.id, item.dataUrl);
+              syncedThumbHashesRef.current[item.normId] = {
+                localSig: item.cloudSig,
+                cloudSig: item.cloudSig,
+              };
+              downloadedThumbs += 1;
+              if (downloadedThumbs % 4 === 0 || downloadedThumbs === incomingToSave.length) {
+                updateSyncProgress({
+                  phase: 'pulling',
+                  label: `Đang lưu ảnh mới (${downloadedThumbs}/${incomingToSave.length})...`,
+                  current: downloadedThumbs,
+                  total: incomingToSave.length,
+                  downloaded: downloadedThumbs,
+                });
+              }
+            }
+            persistSyncedThumbHashes(syncedThumbHashesRef.current);
+            bumpVaultThumbRevision();
+            refreshVaultStats();
           }
 
           const cloudExamById = new Map(cloud.exams.map((e) => [sanitizeId(e.id), e]));
           const cloudTplIds = new Set(cloud.templates.map((t) => sanitizeId(t.id)));
           const includeThumbs = syncPrefsRef.current.syncThumbnailsToCloud;
 
+          let totalUploadedPapers = 0;
+          let skippedThumbs = 0;
+
           if (pushLocalChangesToCloud) {
+            // Pre-plan per-exam delta push list so progress bar shows exact current/total
+            interface ExamPushPlan {
+              localEx: Exam;
+              normExId: string;
+              needExamPush: boolean;
+              dirtyPaperIdsToClear: Set<string>;
+              items: Array<{ paper: GradedPaper; localRawSig: string; withThumb: boolean }>;
+            }
+            const plans: ExamPushPlan[] = [];
+            let plannedPaperCount = 0;
+
             for (const localEx of examsRef.current) {
               const normExId = sanitizeId(localEx.id);
               if (tombstonesRef.current.exams[normExId]) continue;
@@ -897,16 +1031,9 @@ export function useExamStore() {
                 (existingCloudExam?.papers ?? []).map((p) => [sanitizeId(p.id), p])
               );
 
-              // Only push exam metadata when missing on cloud or actually dirty
-              if (!existingCloudExam || isExamDirty) {
-                await pushExamToCloud(localEx, uid);
-              }
+              const items: ExamPushPlan['items'] = [];
+              const dirtyPaperIdsToClear = new Set<string>();
 
-              // Push papers that are missing on cloud OR explicitly dirty.
-              // When the user explicitly opted into `syncThumbnailsToCloud`, also include local papers
-              // that have a local thumbnail while their cloud copy still has none.
-              const papersToPush: GradedPaper[] = [];
-              const pushedDirtyIds: string[] = [];
               for (const p of localEx.papers) {
                 const pNorm = sanitizeId(p.id);
                 if (tombstonesRef.current.papers[pNorm]) continue;
@@ -916,34 +1043,129 @@ export function useExamStore() {
                   cloud.fetchedExamPaperIds.has(normExId) || !existingCloudExam
                     ? !cloudMatch
                     : false;
-                const needsOptInThumb =
-                  includeThumbs &&
-                  Boolean(cloudMatch) &&
-                  !cloudMatch?.thumbnailDataUrl;
 
                 if (isPaperDirty || missingOnCloud) {
-                  papersToPush.push(await attachCompressedCloudThumb(p, includeThumbs));
-                  pushedDirtyIds.push(pNorm);
-                } else if (needsOptInThumb) {
-                  const withCompactThumb = await attachCompressedCloudThumb(p, true);
-                  if (withCompactThumb.thumbnailDataUrl) {
-                    papersToPush.push(withCompactThumb);
+                  let localRawSig = '';
+                  if (includeThumbs) {
+                    const localThumb =
+                      p.thumbnailDataUrl ||
+                      vaultThumbsRef.current[p.id] ||
+                      vaultThumbsRef.current[pNorm] ||
+                      (await loadPaperThumbnailFromVault(p.id));
+                    localRawSig = computeThumbSignature(localThumb ?? undefined);
+                  }
+                  items.push({ paper: p, localRawSig, withThumb: includeThumbs });
+                  dirtyPaperIdsToClear.add(pNorm);
+                } else if (includeThumbs && cloudMatch) {
+                  // Only push opt-in thumbnail if missing on cloud OR local thumbnail changed since last sync
+                  const localThumb =
+                    p.thumbnailDataUrl ||
+                    vaultThumbsRef.current[p.id] ||
+                    vaultThumbsRef.current[pNorm] ||
+                    (await loadPaperThumbnailFromVault(p.id));
+                  if (localThumb) {
+                    const localRawSig = computeThumbSignature(localThumb);
+                    const prevRec = syncedThumbHashesRef.current[pNorm];
+                    const cloudHasThumb = Boolean(cloudMatch.thumbnailDataUrl);
+                    const changedLocally = !prevRec || prevRec.localSig !== localRawSig;
+                    if (!cloudHasThumb || changedLocally) {
+                      items.push({ paper: p, localRawSig, withThumb: true });
+                    } else {
+                      skippedThumbs += 1;
+                    }
                   }
                 }
               }
 
-              if (papersToPush.length > 0) {
-                await pushPapersBatchToCloud(localEx, papersToPush, uid, {
-                  skipParentEnsure: true,
-                  includeThumbnails: includeThumbs,
-                });
-                for (const pNorm of pushedDirtyIds) {
-                  dirtyPaperIdsRef.current.delete(pNorm);
+              plannedPaperCount += items.length;
+              plans.push({
+                localEx,
+                normExId,
+                needExamPush: !existingCloudExam || isExamDirty,
+                dirtyPaperIdsToClear,
+                items,
+              });
+            }
+
+            let pushedSoFar = 0;
+            if (plannedPaperCount > 0) {
+              updateSyncProgress({
+                phase: 'pushing',
+                label: includeThumbs
+                  ? `Đang nén & đẩy ${plannedPaperCount} bài thay đổi...`
+                  : `Đang đẩy ${plannedPaperCount} bài thay đổi...`,
+                current: 0,
+                total: plannedPaperCount,
+                skipped: skippedThumbs,
+                downloaded: downloadedThumbs,
+              });
+            }
+
+            for (const plan of plans) {
+              if (plan.needExamPush) {
+                await pushExamToCloud(plan.localEx, uid);
+              }
+
+              if (plan.items.length > 0) {
+                const chunkSize = includeThumbs ? THUMB_UPLOAD_CHUNK_SIZE : 100;
+                for (let i = 0; i < plan.items.length; i += chunkSize) {
+                  const slice = plan.items.slice(i, i + chunkSize);
+                  const preparedChunk: GradedPaper[] = [];
+                  const localSigByNormId = new Map<string, string>();
+                  const cloudSigByNormId = new Map<string, string>();
+
+                  for (const entry of slice) {
+                    const prepared = await attachCompressedCloudThumb(entry.paper, entry.withThumb);
+                    const pNorm = sanitizeId(prepared.id);
+                    if (entry.withThumb && prepared.thumbnailDataUrl && entry.localRawSig) {
+                      localSigByNormId.set(pNorm, entry.localRawSig);
+                      cloudSigByNormId.set(pNorm, computeThumbSignature(prepared.thumbnailDataUrl));
+                    }
+                    preparedChunk.push(prepared);
+                  }
+
+                  await pushPapersBatchToCloud(plan.localEx, preparedChunk, uid, {
+                    skipParentEnsure: true,
+                    includeThumbnails: includeThumbs,
+                    chunkSize,
+                    onChunkCommitted: (committed) => {
+                      let hashesDirty = false;
+                      for (const cp of committed) {
+                        const pNorm = sanitizeId(cp.id);
+                        if (plan.dirtyPaperIdsToClear.has(pNorm)) {
+                          dirtyPaperIdsRef.current.delete(pNorm);
+                        }
+                        const lSig = localSigByNormId.get(pNorm);
+                        const cSig = cloudSigByNormId.get(pNorm);
+                        if (lSig && cSig) {
+                          syncedThumbHashesRef.current[pNorm] = {
+                            localSig: lSig,
+                            cloudSig: cSig,
+                          };
+                          hashesDirty = true;
+                        }
+                      }
+                      if (hashesDirty) {
+                        persistSyncedThumbHashes(syncedThumbHashesRef.current);
+                      }
+                      flushDirtyIds();
+                      pushedSoFar += committed.length;
+                      totalUploadedPapers += committed.length;
+                      updateSyncProgress({
+                        phase: 'pushing',
+                        label: `Đang đồng bộ lên mây (${pushedSoFar}/${plannedPaperCount})...`,
+                        current: pushedSoFar,
+                        total: plannedPaperCount,
+                        skipped: skippedThumbs,
+                        downloaded: downloadedThumbs,
+                      });
+                    },
+                  });
                 }
               }
 
-              if (!existingCloudExam || isExamDirty) {
-                dirtyExamIdsRef.current.delete(normExId);
+              if (plan.needExamPush) {
+                dirtyExamIdsRef.current.delete(plan.normExId);
               }
             }
 
@@ -987,13 +1209,42 @@ export function useExamStore() {
           refreshPendingSyncCount();
           setSyncStatus('synced');
           setLastSyncedAt(new Date().toISOString());
+
+          const doneParts: string[] = [];
+          if (totalUploadedPapers > 0) doneParts.push(`đẩy ${totalUploadedPapers}`);
+          if (downloadedThumbs > 0) doneParts.push(`tải ${downloadedThumbs} ảnh mới`);
+          if (skippedThumbs > 0) doneParts.push(`bỏ qua ${skippedThumbs} ảnh cũ`);
+          updateSyncProgress(
+            {
+              phase: 'done',
+              label:
+                doneParts.length > 0
+                  ? `Hoàn tất (${doneParts.join(' · ')})`
+                  : 'Đã đồng bộ xong — không có thay đổi mới',
+              current: Math.max(totalUploadedPapers, downloadedThumbs, 1),
+              total: Math.max(totalUploadedPapers, downloadedThumbs, 1),
+              skipped: skippedThumbs,
+              downloaded: downloadedThumbs,
+            },
+            5000
+          );
         } catch (err) {
           console.error('[CloudSync] Pull/merge failed:', err);
           if (isFirestoreQuotaError(err)) {
             activateQuotaPause();
           }
+          const errMsg = describeCloudError(err);
           setSyncStatus('error');
-          setSyncError(describeCloudError(err));
+          setSyncError(errMsg);
+          updateSyncProgress(
+            {
+              phase: 'error',
+              label: 'Đồng bộ tạm dừng giữa chừng — các phần xong đã được lưu, bấm lại để tiếp tục.',
+              current: 0,
+              total: 0,
+            },
+            8000
+          );
         }
       });
     },
@@ -1008,6 +1259,7 @@ export function useExamStore() {
       isQuotaPausedNow,
       refreshPendingSyncCount,
       refreshVaultStats,
+      updateSyncProgress,
     ]
   );
 
@@ -1114,46 +1366,261 @@ export function useExamStore() {
     await pullAndMergeCloud(u.uid, true, { forceAllPapers: true, bypassQuotaPause: true });
   }, [pullAndMergeCloud]);
 
-  // Opt-in manual push for compact paper thumbnails (compresses oversized 480px local thumbs so Firestore accepts them)
+  // 2-way delta thumbnail sync with chunked checkpointing (5 photos/chunk) & live progress bar:
+  // - Downloads ONLY new/changed thumbnails from the other device into IndexedDB
+  // - Compresses & uploads ONLY new/changed local thumbnails missing/changed on Firestore
+  // - Skips all already-synced identical photos & resumes cleanly if interrupted midway
   const syncMissingThumbnailsToCloud = useCallback(async (): Promise<{
     ok: boolean;
     uploadedCount: number;
+    downloadedCount: number;
+    skippedCount: number;
     error?: string;
   }> => {
     const u = auth.currentUser ?? cloudUserRef.current;
     if (!u || !u.emailVerified) {
-      return { ok: false, uploadedCount: 0, error: 'Vui lòng đăng nhập Google trước.' };
+      return {
+        ok: false,
+        uploadedCount: 0,
+        downloadedCount: 0,
+        skippedCount: 0,
+        error: 'Vui lòng đăng nhập Google trước.',
+      };
     }
+
     let uploadedCount = 0;
+    let downloadedCount = 0;
+    let skippedCount = 0;
+
     try {
       await enqueueCloudOp(async () => {
         setSyncStatus('syncing');
         setSyncError('');
-        for (const localEx of examsRef.current) {
-          if (tombstonesRef.current.exams[sanitizeId(localEx.id)]) continue;
-          const withThumbs: GradedPaper[] = [];
-          for (const p of localEx.papers) {
-            if (tombstonesRef.current.papers[sanitizeId(p.id)]) continue;
-            const prepared = await attachCompressedCloudThumb(p, true);
-            if (prepared.thumbnailDataUrl) {
-              withThumbs.push(prepared);
-            }
-          }
-          if (withThumbs.length > 0) {
-            // Ensure parent exam exists & bump updatedAt so other devices see updated papers cleanly
-            await pushExamToCloud(localEx, u.uid);
-            await pushPapersBatchToCloud(localEx, withThumbs, u.uid, {
-              skipParentEnsure: true,
-              includeThumbnails: true,
-            });
-            uploadedCount += withThumbs.length;
+        updateSyncProgress({
+          phase: 'checking',
+          label: 'Đang đối chiếu ảnh giữa 2 thiết bị...',
+          current: 0,
+          total: 0,
+        });
+
+        // 1. Fetch cloud snapshot to see exact cloud thumbnail state on both devices
+        const cloud = await fetchUserCloudWorkspace(u.uid, {
+          forceAllPapers: true,
+          localExams: examsRef.current,
+        });
+
+        const cloudPaperMap = new Map<string, GradedPaper>();
+        for (const cEx of cloud.exams) {
+          for (const cPaper of cEx.papers) {
+            cloudPaperMap.set(sanitizeId(cPaper.id), cPaper);
           }
         }
+
+        // 2. Download ONLY new or changed thumbnails from the other device
+        const incomingDownloads: Array<{ id: string; normId: string; dataUrl: string; cloudSig: string }> = [];
+        for (const cEx of cloud.exams) {
+          for (const cPaper of cEx.papers) {
+            if (!cPaper.thumbnailDataUrl) continue;
+            const pNorm = sanitizeId(cPaper.id);
+            const cloudSig = computeThumbSignature(cPaper.thumbnailDataUrl);
+            const prevRec = syncedThumbHashesRef.current[pNorm];
+            const localCached =
+              vaultThumbsRef.current[cPaper.id] ||
+              vaultThumbsRef.current[pNorm] ||
+              (await loadPaperThumbnailFromVault(cPaper.id));
+            const localSig = computeThumbSignature(localCached ?? undefined);
+            const localChangedUnsynced = Boolean(
+              localCached && prevRec && localSig !== prevRec.localSig
+            );
+            const shouldDownload =
+              (!localCached || !prevRec || cloudSig !== prevRec.cloudSig) && !localChangedUnsynced;
+
+            if (shouldDownload) {
+              incomingDownloads.push({
+                id: cPaper.id,
+                normId: pNorm,
+                dataUrl: cPaper.thumbnailDataUrl,
+                cloudSig,
+              });
+            }
+          }
+        }
+
+        if (incomingDownloads.length > 0) {
+          updateSyncProgress({
+            phase: 'pulling',
+            label: `Đang tải về ${incomingDownloads.length} ảnh mới...`,
+            current: 0,
+            total: incomingDownloads.length,
+            downloaded: 0,
+          });
+          for (const item of incomingDownloads) {
+            vaultThumbsRef.current[item.id] = item.dataUrl;
+            if (item.normId !== item.id) {
+              vaultThumbsRef.current[item.normId] = item.dataUrl;
+            }
+            await savePaperThumbnailToVault(item.id, item.dataUrl);
+            syncedThumbHashesRef.current[item.normId] = {
+              localSig: item.cloudSig,
+              cloudSig: item.cloudSig,
+            };
+            downloadedCount += 1;
+            updateSyncProgress({
+              phase: 'pulling',
+              label: `Đang tải về ảnh mới (${downloadedCount}/${incomingDownloads.length})...`,
+              current: downloadedCount,
+              total: incomingDownloads.length,
+              downloaded: downloadedCount,
+            });
+          }
+          persistSyncedThumbHashes(syncedThumbHashesRef.current);
+          bumpVaultThumbRevision();
+          refreshVaultStats();
+        }
+
+        // 3. Identify ONLY local papers with NEW or CHANGED thumbnails not yet synced to cloud
+        interface UploadGroup {
+          exam: Exam;
+          items: Array<{ paper: GradedPaper; localRawThumb: string; localRawSig: string }>;
+        }
+        const uploadGroups: UploadGroup[] = [];
+        let totalToUpload = 0;
+
+        for (const localEx of examsRef.current) {
+          if (tombstonesRef.current.exams[sanitizeId(localEx.id)]) continue;
+          const items: UploadGroup['items'] = [];
+
+          for (const p of localEx.papers) {
+            const pNorm = sanitizeId(p.id);
+            if (tombstonesRef.current.papers[pNorm]) continue;
+            const localThumb =
+              p.thumbnailDataUrl ||
+              vaultThumbsRef.current[p.id] ||
+              vaultThumbsRef.current[pNorm] ||
+              (await loadPaperThumbnailFromVault(p.id));
+            if (!localThumb) continue;
+
+            const localRawSig = computeThumbSignature(localThumb);
+            const cloudMatch = cloudPaperMap.get(pNorm);
+            const cloudThumbSig = computeThumbSignature(cloudMatch?.thumbnailDataUrl);
+            const prevRec = syncedThumbHashesRef.current[pNorm];
+
+            // Already synced on both ends? -> Skip!
+            if (cloudThumbSig && prevRec && prevRec.localSig === localRawSig && prevRec.cloudSig === cloudThumbSig) {
+              skippedCount += 1;
+              continue;
+            }
+            // Exact same bytes already on cloud (e.g. from previous session without local hash cache)? -> Record & skip!
+            if (cloudThumbSig && cloudThumbSig === localRawSig) {
+              syncedThumbHashesRef.current[pNorm] = {
+                localSig: localRawSig,
+                cloudSig: cloudThumbSig,
+              };
+              skippedCount += 1;
+              continue;
+            }
+
+            items.push({ paper: p, localRawThumb: localThumb, localRawSig });
+          }
+
+          if (items.length > 0) {
+            totalToUpload += items.length;
+            uploadGroups.push({ exam: localEx, items });
+          }
+        }
+        persistSyncedThumbHashes(syncedThumbHashesRef.current);
+
+        // 4. Upload in small chunks (5 photos/chunk) with instant per-chunk checkpointing & progress updates
+        if (totalToUpload > 0) {
+          updateSyncProgress({
+            phase: 'pushing',
+            label: `Đang nén & đẩy ảnh mới (0/${totalToUpload})...`,
+            current: 0,
+            total: totalToUpload,
+            skipped: skippedCount,
+            downloaded: downloadedCount,
+          });
+
+          for (const group of uploadGroups) {
+            let bumpedParentExam = false;
+            for (let i = 0; i < group.items.length; i += THUMB_UPLOAD_CHUNK_SIZE) {
+              const slice = group.items.slice(i, i + THUMB_UPLOAD_CHUNK_SIZE);
+              const compressedBatch: GradedPaper[] = [];
+              const sigMeta = new Map<string, { localSig: string; cloudSig: string }>();
+
+              for (const entry of slice) {
+                const compressed = await compressThumbnailForCloud(entry.localRawThumb);
+                if (!compressed) continue;
+                const pNorm = sanitizeId(entry.paper.id);
+                sigMeta.set(pNorm, {
+                  localSig: entry.localRawSig,
+                  cloudSig: computeThumbSignature(compressed),
+                });
+                compressedBatch.push({ ...entry.paper, thumbnailDataUrl: compressed });
+              }
+
+              if (compressedBatch.length === 0) continue;
+
+              if (!bumpedParentExam) {
+                await pushExamToCloud(group.exam, u.uid);
+                bumpedParentExam = true;
+              }
+
+              await pushPapersBatchToCloud(group.exam, compressedBatch, u.uid, {
+                skipParentEnsure: true,
+                includeThumbnails: true,
+                chunkSize: THUMB_UPLOAD_CHUNK_SIZE,
+                onChunkCommitted: (committed) => {
+                  for (const cp of committed) {
+                    const pNorm = sanitizeId(cp.id);
+                    const meta = sigMeta.get(pNorm);
+                    if (meta) {
+                      syncedThumbHashesRef.current[pNorm] = meta;
+                    }
+                    dirtyPaperIdsRef.current.delete(pNorm);
+                  }
+                  persistSyncedThumbHashes(syncedThumbHashesRef.current);
+                  flushDirtyIds();
+                  uploadedCount += committed.length;
+                  updateSyncProgress({
+                    phase: 'pushing',
+                    label: `Đang nén & đẩy ảnh mới (${uploadedCount}/${totalToUpload})...`,
+                    current: uploadedCount,
+                    total: totalToUpload,
+                    skipped: skippedCount,
+                    downloaded: downloadedCount,
+                  });
+                },
+              });
+            }
+          }
+        }
+
         clearQuotaPause();
         setSyncStatus('synced');
         setLastSyncedAt(new Date().toISOString());
+
+        const summaryParts: string[] = [];
+        if (uploadedCount > 0) summaryParts.push(`đẩy ${uploadedCount} ảnh`);
+        if (downloadedCount > 0) summaryParts.push(`tải ${downloadedCount} ảnh`);
+        if (skippedCount > 0) summaryParts.push(`bỏ qua ${skippedCount} ảnh không đổi`);
+
+        updateSyncProgress(
+          {
+            phase: 'done',
+            label:
+              summaryParts.length > 0
+                ? `Hoàn tất: ${summaryParts.join(' · ')}`
+                : 'Tất cả ảnh đã đồng bộ sẵn (không có ảnh mới)',
+            current: Math.max(totalToUpload, downloadedCount, 1),
+            total: Math.max(totalToUpload, downloadedCount, 1),
+            skipped: skippedCount,
+            downloaded: downloadedCount,
+          },
+          6000
+        );
       });
-      return { ok: true, uploadedCount };
+      return { ok: true, uploadedCount, downloadedCount, skippedCount };
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
         activateQuotaPause();
@@ -1161,14 +1628,31 @@ export function useExamStore() {
       const msg = describeCloudError(err);
       setSyncStatus('error');
       setSyncError(msg);
-      return { ok: false, uploadedCount, error: msg };
+      updateSyncProgress(
+        {
+          phase: 'error',
+          label:
+            uploadedCount > 0
+              ? `Tạm dừng ở ${uploadedCount} ảnh (đã lưu tiến độ — bấm lại để đẩy tiếp phần còn lại)`
+              : 'Không thể hoàn tất đồng bộ ảnh — bấm lại để thử tiếp.',
+          current: uploadedCount,
+          total: Math.max(uploadedCount, 1),
+          skipped: skippedCount,
+          downloaded: downloadedCount,
+        },
+        8000
+      );
+      return { ok: false, uploadedCount, downloadedCount, skippedCount, error: msg };
     }
   }, [
     activateQuotaPause,
-    attachCompressedCloudThumb,
+    bumpVaultThumbRevision,
     clearQuotaPause,
     describeCloudError,
     enqueueCloudOp,
+    flushDirtyIds,
+    refreshVaultStats,
+    updateSyncProgress,
   ]);
 
   const signInWithGoogle = useCallback(async () => {
@@ -1610,10 +2094,18 @@ export function useExamStore() {
       void runCloudTask(
         async (uid) => {
           const includeThumbs = syncPrefsRef.current.syncThumbnailsToCloud;
+          const localRawSig = includeThumbs ? computeThumbSignature(thumbToSave) : '';
           const prepared = await attachCompressedCloudThumb(cloudPaper, includeThumbs);
           await pushPaperToCloud(snapshotExam, prepared, uid, {
             includeThumbnails: includeThumbs,
           });
+          if (includeThumbs && localRawSig && prepared.thumbnailDataUrl) {
+            syncedThumbHashesRef.current[sanitizeId(targetId)] = {
+              localSig: localRawSig,
+              cloudSig: computeThumbSignature(prepared.thumbnailDataUrl),
+            };
+            persistSyncedThumbHashes(syncedThumbHashesRef.current);
+          }
         },
         () => clearPaperDirty(targetId)
       );
@@ -1678,13 +2170,35 @@ export function useExamStore() {
       void runCloudTask(
         async (uid) => {
           const includeThumbs = syncPrefsRef.current.syncThumbnailsToCloud;
+          const localSigs = new Map<string, string>();
           const prepared = includeThumbs
             ? await Promise.all(
-                committedPapers.map((p) => attachCompressedCloudThumb(p, true))
+                committedPapers.map(async (p) => {
+                  const rawSig = computeThumbSignature(p.thumbnailDataUrl);
+                  if (rawSig) localSigs.set(sanitizeId(p.id), rawSig);
+                  return attachCompressedCloudThumb(p, true);
+                })
               )
             : committedPapers;
           await pushPapersBatchToCloud(snapshotExam, prepared, uid, {
             includeThumbnails: includeThumbs,
+            chunkSize: includeThumbs ? THUMB_UPLOAD_CHUNK_SIZE : undefined,
+            onChunkCommitted: (chunk) => {
+              if (!includeThumbs) return;
+              let changed = false;
+              for (const cp of chunk) {
+                const pNorm = sanitizeId(cp.id);
+                const lSig = localSigs.get(pNorm);
+                if (lSig && cp.thumbnailDataUrl) {
+                  syncedThumbHashesRef.current[pNorm] = {
+                    localSig: lSig,
+                    cloudSig: computeThumbSignature(cp.thumbnailDataUrl),
+                  };
+                  changed = true;
+                }
+              }
+              if (changed) persistSyncedThumbHashes(syncedThumbHashesRef.current);
+            },
           });
         },
         () => clearPapersDirty(committedIds)
@@ -1713,6 +2227,8 @@ export function useExamStore() {
       clearPaperDirty(paperId);
 
       delete vaultThumbsRef.current[paperId];
+      delete syncedThumbHashesRef.current[normPaperId];
+      persistSyncedThumbHashes(syncedThumbHashesRef.current);
       void deletePaperThumbnailFromVault(paperId).then(refreshVaultStats);
       const nextExams = examsRef.current.map((ex) => {
         if (ex.id !== examId) return ex;
@@ -2167,6 +2683,7 @@ export function useExamStore() {
       syncStatus,
       syncError,
       lastSyncedAt,
+      syncProgress,
       pendingSyncCount,
       autoSyncEnabled: syncPrefs.autoSyncEnabled,
       setAutoSyncEnabled,
@@ -2218,6 +2735,7 @@ export function useExamStore() {
       syncStatus,
       syncError,
       lastSyncedAt,
+      syncProgress,
       pendingSyncCount,
       syncPrefs.autoSyncEnabled,
       setAutoSyncEnabled,

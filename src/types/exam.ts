@@ -246,5 +246,14 @@ export interface AnswerKeyAnomaly {
 
 export type CloudSyncStatus = 'offline' | 'idle' | 'syncing' | 'synced' | 'error';
 
+export interface SyncProgressState {
+  phase: 'idle' | 'checking' | 'pulling' | 'pushing' | 'done' | 'error';
+  label: string;
+  current: number;
+  total: number;
+  skipped?: number;
+  downloaded?: number;
+}
+
 export type AppTab = 'exams' | 'keys' | 'scan' | 'results';
 export type ScanMode = 'grade' | 'batch' | 'masterKey';

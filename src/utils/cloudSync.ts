@@ -85,6 +85,28 @@ function buildExamFirestoreFields(exam: Exam, ownerId: string) {
 // Keep cloud thumbnails compact (opt-in only) to protect Firestore free-tier egress & write limits
 export const MAX_CLOUD_THUMB_CHARS = 72_000;
 
+/**
+ * Fast deterministic fingerprint for a thumbnail data URL (`<length>:<fnv1a32>`).
+ * Used for 2-way delta thumbnail sync so unchanged photos are never re-compressed or re-uploaded.
+ */
+export function computeThumbSignature(dataUrl: string | undefined): string {
+  if (typeof dataUrl !== 'string' || dataUrl.length === 0) return '';
+  let hash = 0x811c9dc5;
+  const len = dataUrl.length;
+  // Sample every char for small strings, or ~512 evenly spaced points + head/tail for large strings
+  const step = len > 2048 ? Math.max(1, Math.floor(len / 512)) : 1;
+  for (let i = 0; i < len; i += step) {
+    hash ^= dataUrl.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const tailStart = Math.max(0, len - 64);
+  for (let i = tailStart; i < len; i++) {
+    hash ^= dataUrl.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${len}:${(hash >>> 0).toString(36)}`;
+}
+
 const CLOUD_THUMB_STEPS: ReadonlyArray<{ maxW: number; quality: number }> = [
   { maxW: 360, quality: 0.6 },
   { maxW: 320, quality: 0.52 },
@@ -519,20 +541,29 @@ export async function pushPapersBatchToCloud(
   exam: Exam,
   papers: GradedPaper[],
   ownerIdRaw: string,
-  options?: { skipParentEnsure?: boolean; includeThumbnails?: boolean }
+  options?: {
+    skipParentEnsure?: boolean;
+    includeThumbnails?: boolean;
+    chunkSize?: number;
+    onChunkCommitted?: (chunkPapers: GradedPaper[]) => void;
+  }
 ): Promise<void> {
   if (papers.length === 0) return;
   const ownerId = sanitizeId(ownerIdRaw);
   const examId = sanitizeId(exam.id);
   const eKey = examKey(ownerId, examId);
   const cacheReady = ensureCacheOwner(ownerId);
+  const effectiveBatchSize = Math.max(
+    1,
+    Math.min(FIRESTORE_BATCH_SIZE, options?.chunkSize ?? FIRESTORE_BATCH_SIZE)
+  );
 
   if (!options?.skipParentEnsure || !knownCloudExamIds.has(eKey)) {
     await pushExamToCloud(exam, ownerId);
   }
 
-  for (let i = 0; i < papers.length; i += FIRESTORE_BATCH_SIZE) {
-    const chunk = papers.slice(i, i + FIRESTORE_BATCH_SIZE);
+  for (let i = 0; i < papers.length; i += effectiveBatchSize) {
+    const chunk = papers.slice(i, i + effectiveBatchSize);
     const batch = writeBatch(db);
     const chunkKeys: string[] = [];
 
@@ -561,6 +592,7 @@ export async function pushPapersBatchToCloud(
       for (const pk of chunkKeys) {
         knownCloudPaperIds.add(pk);
       }
+      options?.onChunkCommitted?.(chunk);
     } catch (err) {
       // If cache was stale on any item in the batch (not-found or existing doc), fall back per-paper cleanly
       if (cacheReady && !isFirestoreNotFound(err) && !isFirestorePermissionDenied(err)) {
@@ -571,6 +603,7 @@ export async function pushPapersBatchToCloud(
           skipParentCheck: true,
           includeThumbnails: options?.includeThumbnails,
         });
+        options?.onChunkCommitted?.([paper]);
       }
     }
   }
