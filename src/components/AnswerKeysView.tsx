@@ -9,6 +9,7 @@ import { PdfAnswerImportModal } from './PdfAnswerImportModal';
 import { ExcelAnswerImportModal } from './ExcelAnswerImportModal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Button } from './ui/Button';
+import { ForestMascot } from './ui/ForestMascot';
 
 interface AnswerKeysViewProps {
   exam: Exam;
@@ -474,6 +475,18 @@ export const AnswerKeysView: React.FC<AnswerKeysViewProps> = ({
                 <span className="px-2 py-0.5 rounded-lg bg-ochre-soft text-ochre border border-border-ochre text-xs font-sans font-bold">
                   {keyCompletionPct}%
                 </span>
+                <ForestMascot
+                  size="sm"
+                  interactive
+                  mood={
+                    keyCompletionPct === 100
+                      ? 'celebrating'
+                      : keyCompletionPct === 0
+                        ? 'thinking'
+                        : 'idle'
+                  }
+                  className="-my-2"
+                />
               </div>
 
               <div className="flex items-center gap-1.5">

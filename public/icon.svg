@@ -1,16 +1,48 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#0D5C63"/>
-  <rect x="86" y="86" width="38" height="38" rx="4" fill="#FFFFFF"/>
-  <rect x="388" y="86" width="38" height="38" rx="4" fill="#FFFFFF"/>
-  <rect x="86" y="388" width="38" height="38" rx="4" fill="#FFFFFF"/>
-  <rect x="388" y="388" width="38" height="38" rx="4" fill="#FFFFFF"/>
-  <circle cx="176" cy="184" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
-  <circle cx="256" cy="184" r="28" fill="#FFFFFF"/>
-  <circle cx="336" cy="184" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
-  <circle cx="176" cy="256" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
-  <circle cx="256" cy="256" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
-  <circle cx="336" cy="256" r="28" fill="#FFFFFF"/>
-  <circle cx="176" cy="328" r="28" fill="#FFFFFF"/>
-  <circle cx="256" cy="328" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
-  <circle cx="336" cy="328" r="28" fill="none" stroke="#B8E0DD" stroke-width="10"/>
+  <defs>
+    <linearGradient id="lacquer" x1="44" y1="20" x2="468" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3824"/>
+      <stop offset="55%" stop-color="#132317"/>
+      <stop offset="100%" stop-color="#0B150E"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="360" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F2EFE9" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#F2EFE9" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="brass" x1="72" y1="72" x2="440" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F0CB85"/>
+      <stop offset="100%" stop-color="#B6802C"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="116" fill="url(#lacquer)"/>
+  <path d="M0 116 C0 52 52 0 116 0 H396 C460 0 512 52 512 116 V192 C330 228 164 274 0 338 Z" fill="url(#sheen)"/>
+  <rect x="88" y="88" width="336" height="336" rx="46" fill="none" stroke="#F2EFE9" stroke-opacity="0.14" stroke-width="10"/>
+
+  <!-- 4 Optical Viewfinder L-Brackets -->
+  <g fill="none" stroke="url(#brass)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M76 140 V88 C76 81 81 76 88 76 H140"/>
+    <path d="M372 76 H424 C431 76 436 81 436 88 V140"/>
+    <path d="M76 372 V424 C76 431 81 436 88 436 H140"/>
+    <path d="M372 436 H424 C431 436 436 431 436 424 V372"/>
+  </g>
+
+  <!-- Row 1 -->
+  <circle cx="168" cy="168" r="27" fill="none" stroke="#F2EFE9" stroke-opacity="0.5" stroke-width="14"/>
+  <circle cx="256" cy="168" r="29" fill="#E2B15B"/>
+  <circle cx="344" cy="168" r="27" fill="none" stroke="#F2EFE9" stroke-opacity="0.5" stroke-width="14"/>
+
+  <!-- Row 2 -->
+  <circle cx="168" cy="256" r="29" fill="#F2EFE9" fill-opacity="0.9"/>
+  <circle cx="256" cy="256" r="27" fill="none" stroke="#F2EFE9" stroke-opacity="0.46" stroke-width="14"/>
+  <circle cx="344" cy="256" r="27" fill="none" stroke="#F2EFE9" stroke-opacity="0.46" stroke-width="14"/>
+
+  <!-- Row 3 -->
+  <circle cx="168" cy="344" r="27" fill="none" stroke="#F2EFE9" stroke-opacity="0.44" stroke-width="14"/>
+  <circle cx="256" cy="344" r="27" fill="none" stroke="#F2EFE9" stroke-opacity="0.3" stroke-width="14"/>
+
+  <!-- Hero Luminous Lime Checkmark Seal -->
+  <circle cx="344" cy="344" r="76" fill="#132317"/>
+  <circle cx="344" cy="344" r="62" fill="#88E55E"/>
+  <path d="M315 345 L335 365 L376 322" fill="none" stroke="#0D1C11" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

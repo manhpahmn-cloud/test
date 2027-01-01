@@ -66,6 +66,7 @@ import { SegmentedTabs } from './ui/SegmentedTabs';
 import { SkeletonBlock } from './ui/SkeletonBlock';
 import { StatusBadge } from './ui/StatusBadge';
 import { Button } from './ui/Button';
+import { ForestMascot } from './ui/ForestMascot';
 import { RegradePaperModal } from './RegradePaperModal';
 
 interface ResultsViewProps {
@@ -1175,6 +1176,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           {listView === 'graded' ? (
             exam.papers.length === 0 ? (
               <div className="p-10 text-center space-y-3">
+                <div className="flex justify-center">
+                  <ForestMascot mood="sleeping" size="md" interactive />
+                </div>
                 <p className="text-base font-bold text-ink">Chưa có bài chấm</p>
                 <p className="text-sm text-ink-muted max-w-sm mx-auto">
                   Quét phiếu bằng camera hoặc chấm hàng loạt để xem bảng điểm.

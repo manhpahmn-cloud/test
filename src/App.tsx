@@ -22,6 +22,7 @@ import { ToastProvider } from './components/ui/ToastProvider';
 import { SkeletonBlock } from './components/ui/SkeletonBlock';
 import { AmbientFireflies } from './components/ui/AmbientFireflies';
 import { ForestBackdrop } from './components/ui/ForestBackdrop';
+import { BrandLockup } from './components/ui/BrandLogo';
 
 const loadAnswerKeysView = () =>
   import('./components/AnswerKeysView').then((m) => ({ default: m.AnswerKeysView }));
@@ -186,12 +187,9 @@ export default function App() {
                   e.preventDefault();
                   navigateTab('exams');
                 }}
-                className="focus-ring inline-flex items-center gap-2.5 rounded-xl pr-2 text-lg font-display font-semibold tracking-tight text-ink whitespace-nowrap shrink-0"
+                className="focus-ring inline-flex items-center rounded-xl pr-2 whitespace-nowrap shrink-0"
               >
-                <span className="w-9 h-9 rounded-xl bg-forest text-[#88E55E] border border-border-mint/60 flex items-center justify-center shadow-card shrink-0">
-                  <ClipboardList className="w-4 h-4" aria-hidden="true" />
-                </span>
-                <span>Chấm Thi 2025</span>
+                <BrandLockup variant="desktop" />
               </a>
 
               <LayoutGroup id="desktop-nav">
@@ -286,21 +284,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateTab('exams')}
-              className="focus-ring inline-flex items-center gap-2 rounded-xl min-h-[44px] text-left min-w-0 cursor-pointer"
+              className="focus-ring inline-flex items-center rounded-xl min-h-[44px] text-left min-w-0 cursor-pointer"
             >
-              <span className="w-8 h-8 rounded-lg bg-forest text-[#88E55E] border border-border-mint/60 flex items-center justify-center shrink-0">
-                <ClipboardList className="w-4 h-4" aria-hidden="true" />
-              </span>
-              <span className="min-w-0">
-                <span className="block text-[15px] font-display font-semibold tracking-tight text-ink leading-tight whitespace-nowrap">
-                  Chấm Thi 2025
-                </span>
-                {activeExam && (
-                  <span className="block text-[11px] font-medium text-ink-muted truncate max-w-[165px]">
-                    {activeExam.name}
-                  </span>
-                )}
-              </span>
+              <BrandLockup variant="mobile" subtitle={activeExam?.name} />
             </button>
 
             <div className="flex items-center gap-2 shrink-0">

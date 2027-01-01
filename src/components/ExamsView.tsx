@@ -343,10 +343,11 @@ export const ExamsView: React.FC<ExamsViewProps> = ({
               </div>
             </div>
 
-            {/* Key Stats Banner with Number Ticker + Perched Monochrome Companion */}
+            {/* Key Stats Banner with Number Ticker + Interactive Perched Monochrome Companion */}
             <div className="relative pt-2">
-              <div className="pointer-events-none absolute -top-[34px] right-4 sm:right-6 z-20">
+              <div className="absolute -top-[34px] right-4 sm:right-6 z-20">
                 <ForestMascot
+                  interactive
                   mood={
                     (celebrating
                       ? 'celebrating'

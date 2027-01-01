@@ -78,6 +78,7 @@ import {
   recognizePhachInfoBatch,
   recognizeStudentNamesBatch,
 } from '../utils/nameOcrClient';
+import { ForestMascot } from './ui/ForestMascot';
 import { playScanSuccessTone } from '../utils/feedback';
 import {
   acquireVerifiedCameraStream,
@@ -3114,19 +3115,27 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 className="bg-mint border border-border-mint rounded-card p-5 space-y-4"
               >
                 <div className="flex items-baseline justify-between gap-4">
-                  <div>
-                    <p className="text-xs font-semibold text-brand-text">Tổng điểm bài thi</p>
-                    <div className="mt-1 flex items-baseline gap-1.5">
-                      <span
-                        data-testid="detected-total-score"
-                        className="text-4xl font-extrabold font-mono tabular-nums text-ink"
-                      >
-                        {breakdown.totalScore.toFixed(2)}
-                      </span>
-                      <span className="text-base font-mono tabular-nums text-ink-secondary">
-                        / {breakdown.totalMax.toFixed(2)}
-                      </span>
+                  <div className="flex items-end gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-brand-text">Tổng điểm bài thi</p>
+                      <div className="mt-1 flex items-baseline gap-1.5">
+                        <span
+                          data-testid="detected-total-score"
+                          className="text-4xl font-extrabold font-mono tabular-nums text-ink"
+                        >
+                          {breakdown.totalScore.toFixed(2)}
+                        </span>
+                        <span className="text-base font-mono tabular-nums text-ink-secondary">
+                          / {breakdown.totalMax.toFixed(2)}
+                        </span>
+                      </div>
                     </div>
+                    <ForestMascot
+                      size="sm"
+                      interactive
+                      mood={matchedKey ? 'celebrating' : 'thinking'}
+                      className="mb-1 shrink-0"
+                    />
                   </div>
                   <div className="text-right text-xs text-ink-secondary font-mono tabular-nums space-y-1">
                     <div>
