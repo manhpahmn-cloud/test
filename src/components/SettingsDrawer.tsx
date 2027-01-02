@@ -26,7 +26,12 @@ const TEMPLATE_PDF_URL = '/assets/aistudio/Bo___GD_2025_-_CV1239____en_tra__ng_T
 
 interface SettingsDrawerProps {
   templateCount: number;
-  vaultInfo: { imageCount: number; approxMb: number };
+  vaultInfo: {
+    imageCount: number;
+    sourceCount?: number;
+    approxMb: number;
+    sourceApproxMb?: number;
+  };
   cloudUserEmail: string | null;
   signingIn?: boolean;
   syncStatus: CloudSyncStatus;
@@ -59,6 +64,9 @@ interface SettingsDrawerProps {
     mode?: BackupRestoreMode
   ) => Promise<{ ok: true; examCount: number; templateCount: number } | { ok: false; error: string }>;
   onCleanupVaultOrphans?: () => Promise<{ deletedCount: number; freedApproxMb: number }>;
+  onCleanupVaultHighResSources?: (
+    keepActiveExamOnly?: boolean
+  ) => Promise<{ deletedCount: number; freedApproxMb: number }>;
   onOpenTemplateStudio: () => void;
   onClose: () => void;
 }
@@ -88,6 +96,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onExportBackup,
   onImportBackup,
   onCleanupVaultOrphans,
+  onCleanupVaultHighResSources,
   onOpenTemplateStudio,
   onClose,
 }) => {
@@ -477,15 +486,27 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
       {/* 3. Local Backup & Offline Storage */}
       <section className="p-6 space-y-3.5">
-        <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
-          <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
-            <HardDrive className="w-4 h-4 text-ink-muted" aria-hidden="true" />
-            <span>Kho ảnh ngoại tuyến</span>
-          </span>
-          <div className="flex items-center gap-2">
-            <span className="font-mono tabular-nums text-ink-secondary">
-              {vaultInfo.imageCount} ảnh ({vaultInfo.approxMb.toFixed(2)} MB)
+        <div className="space-y-2 text-xs text-ink-muted">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
+              <HardDrive className="w-4 h-4 text-ink-muted" aria-hidden="true" />
+              <span>Kho ảnh ngoại tuyến</span>
             </span>
+            <span className="font-mono tabular-nums text-ink-secondary">
+              {vaultInfo.imageCount} bài ({vaultInfo.approxMb.toFixed(2)} MB)
+            </span>
+          </div>
+          {(vaultInfo.sourceCount ?? 0) > 0 && (
+            <p className="text-[11px] text-ink-muted">
+              Gồm{' '}
+              <span className="font-mono font-semibold text-ink-secondary">
+                {vaultInfo.sourceCount}
+              </span>{' '}
+              ảnh gốc độ phân giải cao dùng để chấm lại (
+              <span className="font-mono">{(vaultInfo.sourceApproxMb ?? 0).toFixed(2)} MB</span>).
+            </p>
+          )}
+          <div className="flex items-center gap-2 flex-wrap">
             {onCleanupVaultOrphans && (
               <button
                 type="button"
@@ -498,7 +519,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     const res = await onCleanupVaultOrphans();
                     setBackupNotice(
                       res.deletedCount > 0
-                        ? `Đã dọn ${res.deletedCount} ảnh mồ côi (${res.freedApproxMb.toFixed(2)} MB).`
+                        ? `Đã dọn ${res.deletedCount} mục mồ côi (${res.freedApproxMb.toFixed(2)} MB).`
                         : 'Kho ảnh sạch sẽ, không có ảnh mồ côi.'
                     );
                   } catch {
@@ -507,9 +528,35 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     setCleanupBusy(false);
                   }
                 }}
-                className="focus-ring min-h-[32px] px-3 py-1 text-[11px] font-bold text-brand-text bg-mint hover:bg-mint-strong border border-border-mint/60 disabled:opacity-50 rounded-lg transition whitespace-nowrap cursor-pointer"
+                className="focus-ring flex-1 min-h-[34px] px-3 py-1 text-[11px] font-bold text-brand-text bg-mint hover:bg-mint-strong border border-border-mint/60 disabled:opacity-50 rounded-lg transition whitespace-nowrap cursor-pointer"
               >
-                {cleanupBusy ? 'Đang dọn...' : 'Dọn ảnh'}
+                {cleanupBusy ? 'Đang dọn...' : 'Dọn ảnh mồ côi'}
+              </button>
+            )}
+            {onCleanupVaultHighResSources && (vaultInfo.sourceCount ?? 0) > 0 && (
+              <button
+                type="button"
+                data-testid="cleanup-vault-highres-btn"
+                disabled={cleanupBusy}
+                onClick={async () => {
+                  setCleanupBusy(true);
+                  setBackupError('');
+                  try {
+                    const res = await onCleanupVaultHighResSources(false);
+                    setBackupNotice(
+                      res.deletedCount > 0
+                        ? `Đã dọn ${res.deletedCount} ảnh gốc chấm lại (giải phóng ${res.freedApproxMb.toFixed(2)} MB — ảnh xem trước vẫn giữ nguyên).`
+                        : 'Không còn ảnh gốc nào cần dọn.'
+                    );
+                  } catch {
+                    setBackupError('Không thể dọn ảnh gốc lúc này.');
+                  } finally {
+                    setCleanupBusy(false);
+                  }
+                }}
+                className="focus-ring flex-1 min-h-[34px] px-3 py-1 text-[11px] font-bold text-ochre bg-ochre-soft hover:bg-ochre/20 border border-border-ochre disabled:opacity-50 rounded-lg transition whitespace-nowrap cursor-pointer"
+              >
+                Dọn ảnh gốc (giữ ảnh xem)
               </button>
             )}
           </div>

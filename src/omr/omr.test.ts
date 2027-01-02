@@ -3990,6 +3990,107 @@ test('Shared Số phách across same exam room is never flagged as duplicate SBD
   assert.ok(mergedRescan.some((p) => p.id === 'p2'));
 });
 
+test('Phach matcher & Excel export: parses TSV bảng phách, unmasks (Số phách, STT), and exports dedicated phách columns cleanly', async () => {
+  const { matchPhachMappingsToPapers, parsePhachMappingText } = await import(
+    '../utils/phachMatcher'
+  );
+  const { buildExamWorkbook } = await import('../utils/excelExport');
+  const { BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID } = await import('./standardTemplates');
+  const XLSX = await import('xlsx');
+
+  const config: ExamConfig = {
+    part1Count: 2,
+    part1PointsPerQ: 5,
+    part2Count: 0,
+    part2MaxPointsPerQ: 1,
+    part3Count: 0,
+    part3PointsPerQ: 0,
+    includePart4Essay: false,
+    part4MaxPoints: 0,
+  };
+  const key: AnswerKey = { code: '1201', part1: { 1: 'A', 2: 'B' }, part2: {}, part3: {} };
+
+  const makePhachPaper = (id: string, soPhach: string, soThuTu: string): GradedPaper => {
+    const det: GradedPaper['detected'] = {
+      sbd: soPhach,
+      sbdDigits: [],
+      examCode: '1201',
+      examCodeDigits: ['1', '2', '0', '1'],
+      part1: { 1: 'A', 2: 'B' },
+      part2: {},
+      part3: {},
+      part3Columns: {},
+      warnings: [],
+      averageConfidence: 0.95,
+      templateIdUsed: BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID,
+      soPhach,
+      soThuTu,
+    };
+    return {
+      id,
+      examId: 'ex-phach-xl',
+      sbd: soPhach,
+      studentName: `STT ${soThuTu}`,
+      studentNameSource: 'ai',
+      examCode: '1201',
+      templateIdUsed: BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID,
+      scannedAt: '2026-06-12T08:00:00.000Z',
+      detected: det,
+      part4Score: 0,
+      breakdown: gradeSheet(det, key, config, 0),
+    };
+  };
+
+  const p1 = makePhachPaper('ph1', 'X07', '01');
+  const p2 = makePhachPaper('ph2', 'x07', '2');
+
+  const pasted = [
+    'Số phách\tSTT\tSBD\tHọ và tên',
+    'x07\t1\t25001234\tTrần Thị Diệp Hải Dung',
+    'X07\t02\t25001235\tNguyễn Văn An',
+  ].join('\n');
+
+  const parsed = parsePhachMappingText(pasted);
+  assert.equal(parsed.mappings.length, 2);
+
+  const matchRes = matchPhachMappingsToPapers([p1, p2], parsed.mappings, { overwriteSbd: true });
+  assert.equal(matchRes.matchedCount, 2);
+  assert.equal(matchRes.unmatchedCount, 0);
+  assert.equal(matchRes.updatedPapers[0].sbd, '25001234');
+  assert.equal(matchRes.updatedPapers[0].studentName, 'Trần Thị Diệp Hải Dung');
+  assert.equal(matchRes.updatedPapers[0].detected.soPhach, 'X07');
+  assert.equal(matchRes.updatedPapers[0].detected.soThuTu, '01');
+  assert.equal(matchRes.updatedPapers[1].sbd, '25001235');
+  assert.equal(matchRes.updatedPapers[1].studentName, 'Nguyễn Văn An');
+
+  // Verify Excel workbook has dedicated Số phách & Số thứ tự columns and NO bogus "Kiểm tra SBD" warning
+  const exam: Exam = {
+    id: 'ex-phach-xl',
+    name: 'Thi Rọc Phách',
+    subject: 'Toán',
+    date: '2026-06-12',
+    presetId: 'custom',
+    templateId: BUILT_IN_ROC_PHACH_2025_TEMPLATE_ID,
+    config,
+    answerKeys: [key],
+    papers: [p1, matchRes.updatedPapers[1]],
+  };
+
+  const wb = await buildExamWorkbook(exam);
+  const sheet1 = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets['Bảng điểm'], { header: 1 });
+  const headerRow = sheet1[4] as string[];
+  assert.equal(headerRow[1], 'Số phách');
+  assert.equal(headerRow[2], 'Số thứ tự');
+  assert.equal(headerRow[3], 'Số báo danh');
+
+  const dataRow1 = sheet1[5] as (string | number)[];
+  assert.equal(dataRow1[1], 'X07');
+  assert.equal(dataRow1[2], '01');
+  // Last column is Ghi chú — must NOT contain bogus "Kiểm tra SBD" for 3-char phách
+  assert.equal(String(dataRow1[dataRow1.length - 1]).includes('Kiểm tra SBD'), false);
+});
+
+
 
 
 

@@ -755,6 +755,50 @@ export async function deletePaperFromCloud(
   }
 }
 
+/**
+ * Deletes multiple papers from one exam in Firestore `writeBatch` chunks (<= 450 docs per commit).
+ * Saves quota & latency compared to N sequential `deleteDoc` calls.
+ */
+export async function deletePapersBatchFromCloud(
+  examIdRaw: string,
+  paperIdsRaw: string[],
+  ownerIdRaw: string
+): Promise<void> {
+  if (paperIdsRaw.length === 0) return;
+  const ownerId = sanitizeId(ownerIdRaw);
+  const examId = sanitizeId(examIdRaw);
+  const cacheReady = ensureCacheOwner(ownerId);
+
+  const uniquePaperIds = Array.from(new Set(paperIdsRaw.map((id) => sanitizeId(id))));
+  const targetIds = cacheReady
+    ? uniquePaperIds.filter((pid) => knownCloudPaperIds.has(paperKey(ownerId, examId, pid)))
+    : uniquePaperIds;
+
+  if (targetIds.length === 0) return;
+
+  for (let i = 0; i < targetIds.length; i += FIRESTORE_BATCH_SIZE) {
+    const chunk = targetIds.slice(i, i + FIRESTORE_BATCH_SIZE);
+    const batch = writeBatch(db);
+    for (const pid of chunk) {
+      batch.delete(doc(db, 'users', ownerId, 'exams', examId, 'papers', pid));
+    }
+    try {
+      await batch.commit();
+      for (const pid of chunk) {
+        knownCloudPaperIds.delete(paperKey(ownerId, examId, pid));
+      }
+      persistCloudMetaSnapshot(ownerId);
+    } catch (err) {
+      if (cacheReady && !isFirestoreNotFound(err) && !isFirestorePermissionDenied(err)) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${ownerId}/exams/${examId}/papers`);
+      }
+      for (const pid of chunk) {
+        await deletePaperFromCloud(examId, pid, ownerId);
+      }
+    }
+  }
+}
+
 export async function pushTemplateToCloud(tpl: SheetTemplate, ownerIdRaw: string): Promise<void> {
   if (tpl.isBuiltIn) return;
   const ownerId = sanitizeId(ownerIdRaw);

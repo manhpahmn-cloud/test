@@ -261,6 +261,49 @@ export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): voi
   canvas.height = 0;
 }
 
+async function measurePaperStoreBreakdown(): Promise<{
+  thumbCount: number;
+  sourceCount: number;
+  totalBytes: number;
+  sourceBytes: number;
+}> {
+  const db = await openVaultDb();
+  if (!db) return { thumbCount: 0, sourceCount: 0, totalBytes: 0, sourceBytes: 0 };
+  return new Promise((resolve) => {
+    try {
+      let thumbCount = 0;
+      let sourceCount = 0;
+      let totalBytes = 0;
+      let sourceBytes = 0;
+      const tx = db.transaction(STORE_PAPERS, 'readonly');
+      const store = tx.objectStore(STORE_PAPERS);
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (cursor) {
+          const key = typeof cursor.key === 'string' ? cursor.key : '';
+          const len = typeof cursor.value === 'string' ? cursor.value.length : 0;
+          totalBytes += len;
+          if (key.startsWith(PAPER_SOURCE_PREFIX)) {
+            sourceCount += 1;
+            sourceBytes += len;
+          } else if (key.startsWith(PAPER_META_PREFIX)) {
+            sourceBytes += len;
+          } else if (key) {
+            thumbCount += 1;
+          }
+          cursor.continue();
+        } else {
+          resolve({ thumbCount, sourceCount, totalBytes, sourceBytes });
+        }
+      };
+      cursorReq.onerror = () => resolve({ thumbCount, sourceCount, totalBytes, sourceBytes });
+    } catch {
+      resolve({ thumbCount: 0, sourceCount: 0, totalBytes: 0, sourceBytes: 0 });
+    }
+  });
+}
+
 async function measureStoreStats(storeName: string): Promise<{ count: number; bytes: number }> {
   const db = await openVaultDb();
   if (!db) return { count: 0, bytes: 0 };
@@ -364,19 +407,77 @@ export async function cleanupOrphanedVaultMedia(
 }
 
 /**
+ * Removes high-resolution re-grade source photos (`src::` & `meta::`) from IndexedDB while
+ * preserving lightweight viewing thumbnails. Optionally keeps sources for `keepPaperIds`.
+ */
+export async function cleanupPaperHighResSources(
+  keepPaperIds?: Iterable<string>
+): Promise<{ deletedCount: number; freedApproxMb: number }> {
+  const db = await openVaultDb();
+  if (!db) return { deletedCount: 0, freedApproxMb: 0 };
+
+  const keepSet = new Set<string>();
+  if (keepPaperIds) {
+    for (const id of keepPaperIds) {
+      keepSet.add(`${PAPER_SOURCE_PREFIX}${id}`);
+      keepSet.add(`${PAPER_META_PREFIX}${id}`);
+    }
+  }
+
+  return new Promise((resolve) => {
+    try {
+      let deletedSources = 0;
+      let freedBytes = 0;
+      const tx = db.transaction(STORE_PAPERS, 'readwrite');
+      const store = tx.objectStore(STORE_PAPERS);
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          const key = typeof cursor.key === 'string' ? cursor.key : '';
+          const isSrc = key.startsWith(PAPER_SOURCE_PREFIX);
+          const isMeta = key.startsWith(PAPER_META_PREFIX);
+          if ((isSrc || isMeta) && !keepSet.has(key)) {
+            if (typeof cursor.value === 'string') {
+              freedBytes += cursor.value.length;
+            }
+            if (isSrc) deletedSources += 1;
+            cursor.delete();
+          }
+          cursor.continue();
+        }
+      };
+      tx.oncomplete = () =>
+        resolve({
+          deletedCount: deletedSources,
+          freedApproxMb: Math.round((freedBytes / (1024 * 1024)) * 100) / 100,
+        });
+      tx.onerror = () => resolve({ deletedCount: 0, freedApproxMb: 0 });
+    } catch {
+      resolve({ deletedCount: 0, freedApproxMb: 0 });
+    }
+  });
+}
+
+/**
  * Estimates total IndexedDB vault footprint in human-readable MB without retaining image strings in JS memory.
+ * Counts real graded-paper thumbnails & template previews (excluding internal `src::`/`meta::` multiplier).
  */
 export async function estimateVaultUsageInfo(): Promise<{
   imageCount: number;
+  sourceCount: number;
   approxMb: number;
+  sourceApproxMb: number;
 }> {
   const [papers, templates] = await Promise.all([
-    measureStoreStats(STORE_PAPERS),
+    measurePaperStoreBreakdown(),
     measureStoreStats(STORE_TEMPLATES),
   ]);
-  const totalBytes = papers.bytes + templates.bytes;
+  const totalBytes = papers.totalBytes + templates.bytes;
   return {
-    imageCount: papers.count + templates.count,
+    imageCount: papers.thumbCount + templates.count,
+    sourceCount: papers.sourceCount,
     approxMb: Math.round((totalBytes / (1024 * 1024)) * 100) / 100,
+    sourceApproxMb: Math.round((papers.sourceBytes / (1024 * 1024)) * 100) / 100,
   };
 }

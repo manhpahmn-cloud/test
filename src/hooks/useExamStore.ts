@@ -21,6 +21,7 @@ import {
   computeThumbSignature,
   deleteExamFromCloud,
   deletePaperFromCloud,
+  deletePapersBatchFromCloud,
   deleteTemplateFromCloud,
   fetchUserCloudWorkspace,
   isFirestoreQuotaError,
@@ -39,6 +40,7 @@ import {
 } from '../utils/cloudMerge';
 import {
   cleanupOrphanedVaultMedia,
+  cleanupPaperHighResSources,
   deletePaperThumbnailFromVault,
   deleteTemplatePreviewFromVault,
   estimateVaultUsageInfo,
@@ -444,9 +446,16 @@ export function useExamStore() {
   classRostersRef.current = savedClassRosters;
 
   // IndexedDB vault stats
-  const [vaultInfo, setVaultInfo] = useState<{ imageCount: number; approxMb: number }>({
+  const [vaultInfo, setVaultInfo] = useState<{
+    imageCount: number;
+    sourceCount: number;
+    approxMb: number;
+    sourceApproxMb: number;
+  }>({
     imageCount: 0,
+    sourceCount: 0,
     approxMb: 0,
+    sourceApproxMb: 0,
   });
   const [vaultThumbRevision, setVaultThumbRevision] = useState(0);
   const vaultThumbsRef = useRef<Record<string, string>>({});
@@ -1203,6 +1212,37 @@ export function useExamStore() {
           const nextExams = stripThumbnailsForLocalStorage(mergedExams);
           examsRef.current = nextExams;
           setExams(nextExams);
+
+          // Automatically mirror non-empty rosters from synced cloud exams into Saved Class Rosters
+          // (without touching firestore.rules, so class lists travel seamlessly between phone & laptop)
+          let rosterLibChanged = false;
+          const nextClassRosters = [...classRostersRef.current];
+          for (const cex of cloud.exams) {
+            if (!cex.roster || Object.keys(cex.roster).length === 0) continue;
+            const normName = (cex.name || 'Lớp từ đám mây').trim();
+            const incomingKeys = Object.keys(cex.roster).sort().join(',');
+            const alreadySaved = nextClassRosters.some((r) => {
+              const existingKeys = Object.keys(r.students).sort().join(',');
+              return (
+                existingKeys === incomingKeys ||
+                r.name.trim().toLowerCase() === normName.toLowerCase()
+              );
+            });
+            if (!alreadySaved) {
+              nextClassRosters.push({
+                id: `class-cloud-${sanitizeId(cex.id)}`,
+                name: `${normName} (từ đám mây)`.slice(0, 120),
+                students: { ...cex.roster },
+                updatedAt: new Date().toISOString(),
+              });
+              rosterLibChanged = true;
+            }
+          }
+          if (rosterLibChanged) {
+            classRostersRef.current = nextClassRosters;
+            setSavedClassRosters(nextClassRosters);
+            persistSavedClassRosters(nextClassRosters);
+          }
 
           const nextTpls = mergeTemplatesLocalAndCloud(
             templatesRef.current,
@@ -2300,6 +2340,200 @@ export function useExamStore() {
     [clearPaperDirty, refreshPendingSyncCount, refreshVaultStats, runCloudTask]
   );
 
+  const deleteGradedPapersBatch = useCallback(
+    (examId: string, paperIds: string[]) => {
+      const uniqueIds = Array.from(new Set(paperIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return;
+      const idSet = new Set(uniqueIds);
+      const normExamId = sanitizeId(examId);
+      const normIds = uniqueIds.map((id) => sanitizeId(id));
+      const now = Date.now();
+
+      for (const pid of uniqueIds) {
+        const normPid = sanitizeId(pid);
+        tombstonesRef.current.papers[normPid] = {
+          examId: normExamId,
+          paperId: normPid,
+          deletedAt: now,
+        };
+        delete vaultThumbsRef.current[pid];
+        delete syncedThumbHashesRef.current[normPid];
+      }
+      persistDeletedTombstones(tombstonesRef.current);
+      persistSyncedThumbHashes(syncedThumbHashesRef.current);
+      clearPapersDirty(uniqueIds);
+
+      void Promise.allSettled(uniqueIds.map((pid) => deletePaperThumbnailFromVault(pid))).then(
+        refreshVaultStats
+      );
+
+      let parentExamSnapshot: Exam | null = null;
+      const nextExams = examsRef.current.map((ex) => {
+        if (ex.id !== examId) return ex;
+        parentExamSnapshot = {
+          ...ex,
+          papers: ex.papers.filter((p) => !idSet.has(p.id)),
+        };
+        return parentExamSnapshot;
+      });
+      examsRef.current = nextExams;
+      setExams(nextExams);
+
+      const examRefForTouch = parentExamSnapshot;
+      void runCloudTask(
+        async (uid) => {
+          await deletePapersBatchFromCloud(examId, uniqueIds, uid);
+          if (examRefForTouch) {
+            await touchExamUpdatedAt(examRefForTouch, uid);
+          }
+        },
+        () => {
+          for (const normPid of normIds) {
+            delete tombstonesRef.current.papers[normPid];
+          }
+          persistDeletedTombstones(tombstonesRef.current);
+          refreshPendingSyncCount();
+        }
+      );
+    },
+    [clearPapersDirty, refreshPendingSyncCount, refreshVaultStats, runCloudTask]
+  );
+
+  const restoreGradedPapers = useCallback(
+    (
+      examId: string,
+      papersToRestore: GradedPaper[],
+      thumbsById?: Record<string, string | null | undefined>
+    ) => {
+      if (papersToRestore.length === 0) return;
+
+      const vaultSaves: Promise<void>[] = [];
+      const leanRestored: GradedPaper[] = papersToRestore.map((p) => {
+        const thumb = thumbsById?.[p.id] ?? p.thumbnailDataUrl;
+        if (thumb) {
+          vaultThumbsRef.current[p.id] = thumb;
+          vaultSaves.push(savePaperThumbnailToVault(p.id, thumb));
+        }
+        delete tombstonesRef.current.papers[sanitizeId(p.id)];
+        const { thumbnailDataUrl: _omit, ...rest } = p;
+        return rest;
+      });
+      persistDeletedTombstones(tombstonesRef.current);
+      if (vaultSaves.length > 0) {
+        bumpVaultThumbRevision();
+        void Promise.allSettled(vaultSaves).then(refreshVaultStats);
+      }
+
+      let parentExam: Exam | null = null;
+      const restoredById = new Map(leanRestored.map((p) => [p.id, p]));
+      const nextExams = examsRef.current.map((ex) => {
+        if (ex.id !== examId) return ex;
+        const kept = ex.papers.filter((p) => !restoredById.has(p.id));
+        const merged = [...leanRestored, ...kept].sort(
+          (a, b) => new Date(b.scannedAt).getTime() - new Date(a.scannedAt).getTime()
+        );
+        parentExam = { ...ex, papers: merged };
+        return parentExam;
+      });
+      examsRef.current = nextExams;
+      setExams(nextExams);
+      if (!parentExam) return;
+
+      const snapshotExam: Exam = parentExam;
+      const restoredIds = leanRestored.map((p) => p.id);
+      markPapersDirty(restoredIds);
+      void runCloudTask(
+        async (uid) => {
+          const includeThumbs = syncPrefsRef.current.syncThumbnailsToCloud;
+          const prepared = includeThumbs
+            ? await Promise.all(
+                leanRestored.map((p) => attachCompressedCloudThumb(p, true))
+              )
+            : leanRestored;
+          await pushPapersBatchToCloud(snapshotExam, prepared, uid, {
+            includeThumbnails: includeThumbs,
+          });
+          await touchExamUpdatedAt(snapshotExam, uid);
+        },
+        () => clearPapersDirty(restoredIds)
+      );
+    },
+    [
+      attachCompressedCloudThumb,
+      bumpVaultThumbRevision,
+      clearPapersDirty,
+      markPapersDirty,
+      refreshVaultStats,
+      runCloudTask,
+    ]
+  );
+
+  const updateGradedPapersBatch = useCallback(
+    (examId: string, updatedPapers: GradedPaper[]) => {
+      if (updatedPapers.length === 0) return;
+
+      const vaultSaves: Promise<void>[] = [];
+      const leanById = new Map<string, GradedPaper>();
+      for (const p of updatedPapers) {
+        if (p.thumbnailDataUrl) {
+          vaultThumbsRef.current[p.id] = p.thumbnailDataUrl;
+          vaultSaves.push(savePaperThumbnailToVault(p.id, p.thumbnailDataUrl));
+        }
+        const { thumbnailDataUrl: _omit, ...rest } = p;
+        leanById.set(p.id, rest);
+      }
+      if (vaultSaves.length > 0) {
+        bumpVaultThumbRevision();
+        void Promise.allSettled(vaultSaves).then(refreshVaultStats);
+      }
+
+      let parentExam: Exam | null = null;
+      const committed: GradedPaper[] = [];
+      const nextExams = examsRef.current.map((ex) => {
+        if (ex.id !== examId) return ex;
+        const papers = ex.papers.map((p) => {
+          const patch = leanById.get(p.id);
+          if (!patch) return p;
+          committed.push(patch);
+          return patch;
+        });
+        parentExam = { ...ex, papers };
+        return parentExam;
+      });
+      examsRef.current = nextExams;
+      setExams(nextExams);
+      if (!parentExam || committed.length === 0) return;
+
+      const snapshotExam: Exam = parentExam;
+      const committedIds = committed.map((p) => p.id);
+      markPapersDirty(committedIds);
+      void runCloudTask(
+        async (uid) => {
+          const includeThumbs = syncPrefsRef.current.syncThumbnailsToCloud;
+          const prepared = includeThumbs
+            ? await Promise.all(
+                committed.map((p) => attachCompressedCloudThumb(p, true))
+              )
+            : committed;
+          await pushPapersBatchToCloud(snapshotExam, prepared, uid, {
+            includeThumbnails: includeThumbs,
+            chunkSize: includeThumbs ? THUMB_UPLOAD_CHUNK_SIZE : undefined,
+          });
+          await touchExamUpdatedAt(snapshotExam, uid);
+        },
+        () => clearPapersDirty(committedIds)
+      );
+    },
+    [
+      attachCompressedCloudThumb,
+      bumpVaultThumbRevision,
+      clearPapersDirty,
+      markPapersDirty,
+      refreshVaultStats,
+      runCloudTask,
+    ]
+  );
+
   const updatePaperDetails = useCallback(
     (examId: string, paperId: string, patch: PaperQuickEditPatch): GradedPaper | null => {
       let updatedExam: Exam | null = null;
@@ -2469,6 +2703,22 @@ export function useExamStore() {
     refreshVaultStats();
     return res;
   }, [refreshVaultStats]);
+
+  const cleanupVaultHighResSources = useCallback(
+    async (keepActiveExamOnly = false) => {
+      const keepIds: string[] = [];
+      if (keepActiveExamOnly && resolvedActiveExamId) {
+        const curExam = examsRef.current.find((e) => e.id === resolvedActiveExamId);
+        if (curExam) {
+          for (const p of curExam.papers) keepIds.push(p.id);
+        }
+      }
+      const res = await cleanupPaperHighResSources(keepActiveExamOnly ? keepIds : undefined);
+      refreshVaultStats();
+      return res;
+    },
+    [refreshVaultStats, resolvedActiveExamId]
+  );
 
   const upsertSavedClassRoster = useCallback(
     (payload: { id?: string; name: string; students: Record<string, string> }): SavedClassRoster => {
@@ -2724,6 +2974,7 @@ export function useExamStore() {
       vaultThumbRevision,
       loadPaperThumbnail,
       cleanupVaultOrphans,
+      cleanupVaultHighResSources,
       dismissedAnomalies,
       dismissExamAnomaly,
       restoreExamAnomalies,
@@ -2754,7 +3005,10 @@ export function useExamStore() {
       deleteAnswerKey,
       saveGradedPaper,
       saveGradedPapersBatch,
+      updateGradedPapersBatch,
       deleteGradedPaper,
+      deleteGradedPapersBatch,
+      restoreGradedPapers,
       updatePaperDetails,
       updateExamRoster,
       upsertCustomTemplate,
@@ -2776,6 +3030,7 @@ export function useExamStore() {
       vaultThumbRevision,
       loadPaperThumbnail,
       cleanupVaultOrphans,
+      cleanupVaultHighResSources,
       dismissedAnomalies,
       dismissExamAnomaly,
       restoreExamAnomalies,
@@ -2806,7 +3061,10 @@ export function useExamStore() {
       deleteAnswerKey,
       saveGradedPaper,
       saveGradedPapersBatch,
+      updateGradedPapersBatch,
       deleteGradedPaper,
+      deleteGradedPapersBatch,
+      restoreGradedPapers,
       updatePaperDetails,
       updateExamRoster,
       upsertCustomTemplate,

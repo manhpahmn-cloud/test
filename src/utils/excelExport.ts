@@ -1,7 +1,7 @@
 import type * as XLSX from 'xlsx';
 import type { Exam, GradedPaper, StudentNameSource } from '../types/exam';
 import { computeExamStats, computeQuestionAnalytics, roundScore } from '../omr/scoring';
-import { lookupRosterName, normalizeSbd } from './rosterUtils';
+import { isPhachSheetPaper, lookupRosterName, normalizeSbd } from './rosterUtils';
 
 export { lookupRosterName, normalizeSbd } from './rosterUtils';
 
@@ -204,6 +204,7 @@ export async function buildExamWorkbook(
 ): Promise<XLSX.WorkBook> {
   const XLSX = await loadXlsx();
   const papers = papersOverride ?? exam.papers;
+  const hasPhachPapers = papers.some((p) => isPhachSheetPaper(p));
   const syntheticExam: Exam = { ...exam, papers };
   const stats = computeExamStats(papers);
   const analytics = computeQuestionAnalytics(syntheticExam);
@@ -212,6 +213,7 @@ export async function buildExamWorkbook(
   // ---- SHEET 1: Bảng điểm ----
   const scoreHeader = [
     'STT',
+    ...(hasPhachPapers ? ['Số phách', 'Số thứ tự'] : []),
     'Số báo danh',
     'Họ và tên',
     'Mã đề',
@@ -227,7 +229,11 @@ export async function buildExamWorkbook(
   ];
 
   const sheet1Rows: (string | number)[][] = [
-    ['BẢNG ĐIỂM THI TRẮC NGHIỆM — MẪU BỘ GD 2025 (CV 1239)'],
+    [
+      hasPhachPapers
+        ? 'BẢNG ĐIỂM THI TRẮC NGHIỆM — PHIẾU RỌC PHÁCH GDPT 2025'
+        : 'BẢNG ĐIỂM THI TRẮC NGHIỆM — MẪU BỘ GD 2025 (CV 1239)',
+    ],
     ['Kỳ thi:', sanitizeSpreadsheetCell(exam.name), 'Môn:', sanitizeSpreadsheetCell(exam.subject), 'Ngày:', exam.date],
     [
       'Tổng số bài:',
@@ -242,13 +248,23 @@ export async function buildExamWorkbook(
   ];
 
   papers.forEach((p, idx) => {
+    const isPhach = isPhachSheetPaper(p);
+    const soPhach = p.detected?.soPhach?.trim() || (isPhach ? p.sbd.trim() : '');
+    const soThuTu = p.detected?.soThuTu?.trim() || '';
     const notes: string[] = [];
-    if (p.sbd.includes('?') || p.sbd.length < 8) notes.push('Kiểm tra SBD');
+    if (isPhach) {
+      if (!soPhach || soPhach.includes('?')) notes.push('Kiểm tra số phách');
+    } else if (p.sbd.includes('?') || p.sbd.length < 8) {
+      notes.push('Kiểm tra SBD');
+    }
     if (!exam.answerKeys.some((k) => k.code === p.examCode)) notes.push('Chưa có đáp án mã đề');
     if (p.detected.warnings.length > 0) notes.push(`${p.detected.warnings.length} cảnh báo OMR`);
 
     sheet1Rows.push([
       idx + 1,
+      ...(hasPhachPapers
+        ? [sanitizeSpreadsheetCell(soPhach), sanitizeSpreadsheetCell(soThuTu)]
+        : []),
       sanitizeSpreadsheetCell(p.sbd),
       sanitizeSpreadsheetCell(p.studentName ?? ''),
       sanitizeSpreadsheetCell(p.examCode),
@@ -267,6 +283,7 @@ export async function buildExamWorkbook(
   const ws1 = XLSX.utils.aoa_to_sheet(sheet1Rows);
   ws1['!cols'] = [
     { wch: 6 },
+    ...(hasPhachPapers ? [{ wch: 12 }, { wch: 11 }] : []),
     { wch: 15 },
     { wch: 26 },
     { wch: 10 },
@@ -283,15 +300,28 @@ export async function buildExamWorkbook(
   XLSX.utils.book_append_sheet(wb, ws1, 'Bảng điểm');
 
   // ---- SHEET 2: Chi tiết câu ----
-  const detailHeader: string[] = ['STT', 'Số báo danh', 'Họ và tên', 'Mã đề', 'Tổng điểm'];
+  const detailHeader: string[] = [
+    'STT',
+    ...(hasPhachPapers ? ['Số phách', 'Số thứ tự'] : []),
+    'Số báo danh',
+    'Họ và tên',
+    'Mã đề',
+    'Tổng điểm',
+  ];
   for (let q = 1; q <= exam.config.part1Count; q++) detailHeader.push(`PI.C${q}`);
   for (let q = 1; q <= exam.config.part2Count; q++) detailHeader.push(`PII.C${q}`);
   for (let q = 1; q <= exam.config.part3Count; q++) detailHeader.push(`PIII.C${q}`);
 
   const sheet2Rows: (string | number)[][] = [detailHeader];
   papers.forEach((p, idx) => {
+    const isPhach = isPhachSheetPaper(p);
+    const soPhach = p.detected?.soPhach?.trim() || (isPhach ? p.sbd.trim() : '');
+    const soThuTu = p.detected?.soThuTu?.trim() || '';
     const row: (string | number)[] = [
       idx + 1,
+      ...(hasPhachPapers
+        ? [sanitizeSpreadsheetCell(soPhach), sanitizeSpreadsheetCell(soThuTu)]
+        : []),
       sanitizeSpreadsheetCell(p.sbd),
       sanitizeSpreadsheetCell(p.studentName ?? ''),
       sanitizeSpreadsheetCell(p.examCode),
@@ -338,6 +368,7 @@ export async function buildExamWorkbook(
   const ws2 = XLSX.utils.aoa_to_sheet(sheet2Rows);
   ws2['!cols'] = [
     { wch: 6 },
+    ...(hasPhachPapers ? [{ wch: 12 }, { wch: 11 }] : []),
     { wch: 14 },
     { wch: 24 },
     { wch: 9 },

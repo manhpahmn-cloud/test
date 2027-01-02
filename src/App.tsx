@@ -410,8 +410,17 @@ export default function App() {
               linkedClassIds={store.examClassIdsMap[activeExam.id] ?? []}
               dismissedAnomalies={store.dismissedAnomalies[activeExam.id] ?? []}
               onDeletePaper={(paperId) => store.deleteGradedPaper(activeExam.id, paperId)}
+              onDeletePapersBatch={(paperIds) =>
+                store.deleteGradedPapersBatch(activeExam.id, paperIds)
+              }
+              onRestorePapers={(papers, thumbsById) =>
+                store.restoreGradedPapers(activeExam.id, papers, thumbsById)
+              }
               onUpdatePaperDetails={(paperId, patch) =>
                 store.updatePaperDetails(activeExam.id, paperId, patch)
+              }
+              onUpdatePapersBatch={(papers) =>
+                store.updateGradedPapersBatch(activeExam.id, papers)
               }
               onSavePaper={(paper, replacePaperId) =>
                 store.saveGradedPaper(activeExam.id, paper, replacePaperId)
@@ -505,6 +514,7 @@ export default function App() {
             onExportBackup={store.exportBackupJson}
             onImportBackup={store.importBackupJson}
             onCleanupVaultOrphans={store.cleanupVaultOrphans}
+            onCleanupVaultHighResSources={store.cleanupVaultHighResSources}
             onOpenTemplateStudio={() => setShowTemplateStudio(true)}
             onClose={() => setShowSettings(false)}
           />

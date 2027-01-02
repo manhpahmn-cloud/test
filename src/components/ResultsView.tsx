@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -23,6 +24,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Square,
   Trash2,
   Users,
   Wrench,
@@ -54,6 +56,7 @@ import {
   computeMultiClassComparison,
   computeRosterProgress,
   countAnswerDiffs,
+  isPhachSheetPaper,
   lookupRosterName,
   normalizeSbd,
   type PaperIssueCode,
@@ -67,7 +70,15 @@ import { SkeletonBlock } from './ui/SkeletonBlock';
 import { StatusBadge } from './ui/StatusBadge';
 import { Button } from './ui/Button';
 import { ForestMascot } from './ui/ForestMascot';
+import { useToast } from './ui/ToastProvider';
 import { RegradePaperModal } from './RegradePaperModal';
+
+const PhachMatchModal = lazy(() =>
+  import('./PhachMatchModal').then((m) => ({ default: m.PhachMatchModal }))
+);
+const BatchRegradeModal = lazy(() =>
+  import('./BatchRegradeModal').then((m) => ({ default: m.BatchRegradeModal }))
+);
 
 interface ResultsViewProps {
   exam: Exam;
@@ -77,7 +88,13 @@ interface ResultsViewProps {
   linkedClassIds?: string[];
   dismissedAnomalies?: string[];
   onDeletePaper: (paperId: string) => void;
+  onDeletePapersBatch?: (paperIds: string[]) => void;
+  onRestorePapers?: (
+    papers: GradedPaper[],
+    thumbsById?: Record<string, string | null | undefined>
+  ) => void;
   onUpdatePaperDetails: (paperId: string, patch: PaperQuickEditPatch) => GradedPaper | null;
+  onUpdatePapersBatch?: (papers: GradedPaper[]) => void;
   onSavePaper?: (paper: GradedPaper, replacePaperId?: string) => void;
   onFixAnomaly: (anomaly: AnswerKeyAnomaly) => boolean;
   onDismissAnomaly?: (anomalyKey: string) => void;
@@ -108,7 +125,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   linkedClassIds = [],
   dismissedAnomalies = [],
   onDeletePaper,
+  onDeletePapersBatch,
+  onRestorePapers,
   onUpdatePaperDetails,
+  onUpdatePapersBatch,
   onSavePaper,
   onFixAnomaly,
   onDismissAnomaly,
@@ -118,11 +138,17 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   onOpenRoster,
   onStartScan,
 }) => {
+  const { showToast } = useToast();
   const [listView, setListView] = useState<'graded' | 'review' | 'missing'>('graded');
   const [displayMode, setDisplayMode] = useState<'list' | 'gallery'>('list');
   const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string | null>>({});
+  const [gallerySelectMode, setGallerySelectMode] = useState(false);
+  const [selectedGalleryIds, setSelectedGalleryIds] = useState<string[]>([]);
+  const [pendingBulkDeleteIds, setPendingBulkDeleteIds] = useState<string[] | null>(null);
   const [quickPreviewIndex, setQuickPreviewIndex] = useState<number | null>(null);
   const [regradePaperId, setRegradePaperId] = useState<string | null>(null);
+  const [showPhachMatchModal, setShowPhachMatchModal] = useState(false);
+  const [batchRegradeTargetIds, setBatchRegradeTargetIds] = useState<string[] | null>(null);
   const [reviewFilter, setReviewFilter] = useState<ReviewFilterType>('all');
   const [codeFilter, setCodeFilter] = useState<string>('all');
   const [scoreRangeFilter, setScoreRangeFilter] = useState<'all' | 'lt5' | '5to8' | 'gte8'>('all');
@@ -444,10 +470,39 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     }
   }, [filteredPapers.length, quickPreviewIndex]);
 
+  // Reset bulk gallery selection when switching exams or leaving gallery view
+  useEffect(() => {
+    setGallerySelectMode(false);
+    setSelectedGalleryIds([]);
+  }, [exam.id, displayMode, listView]);
+
+  // Prune any deleted paper IDs from bulk selection
+  useEffect(() => {
+    if (selectedGalleryIds.length === 0) return;
+    const validIds = new Set(exam.papers.map((p) => p.id));
+    setSelectedGalleryIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [exam.papers, selectedGalleryIds.length]);
+
+  const toggleGallerySelection = (paperId: string) => {
+    setSelectedGalleryIds((prev) =>
+      prev.includes(paperId) ? prev.filter((id) => id !== paperId) : [...prev, paperId]
+    );
+  };
+
   useEffect(() => {
     if (quickPreviewIndex === null) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (selectedPaperId) return;
+      if (selectedPaperId || pendingDeletePaper || pendingBulkDeleteIds) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         setQuickPreviewIndex((idx) =>
@@ -456,11 +511,23 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setQuickPreviewIndex((idx) => (idx === null ? null : Math.max(0, idx - 1)));
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (quickPreviewPaper) {
+          e.preventDefault();
+          setPendingDeletePaper(quickPreviewPaper);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [filteredPapers.length, quickPreviewIndex, selectedPaperId]);
+  }, [
+    filteredPapers.length,
+    pendingBulkDeleteIds,
+    pendingDeletePaper,
+    quickPreviewIndex,
+    quickPreviewPaper,
+    selectedPaperId,
+  ]);
 
   const filteredReviewRecords = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
@@ -684,6 +751,57 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   };
 
   const maxBucket = Math.max(1, ...stats.distribution);
+  const hasPhachPapers = useMemo(
+    () => exam.papers.some((p) => isPhachSheetPaper(p)),
+    [exam.papers]
+  );
+
+  const performDeleteWithUndo = async (papersToRemove: GradedPaper[]) => {
+    if (papersToRemove.length === 0) return;
+    // Capture cached thumbnails before deleting so Undo restores both metadata & preview photo
+    const capturedThumbs: Record<string, string | null> = {};
+    for (const p of papersToRemove) {
+      const thumb =
+        p.thumbnailDataUrl ||
+        galleryThumbsRef.current[p.id] ||
+        (onLoadPaperThumbnail ? await onLoadPaperThumbnail(p.id) : null);
+      if (thumb) capturedThumbs[p.id] = thumb;
+    }
+
+    const ids = papersToRemove.map((p) => p.id);
+    if (ids.length === 1) {
+      onDeletePaper(ids[0]);
+    } else if (onDeletePapersBatch) {
+      onDeletePapersBatch(ids);
+    } else {
+      for (const id of ids) onDeletePaper(id);
+    }
+
+    for (const id of ids) {
+      if (selectedPaperId === id) setSelectedPaperId(null);
+    }
+
+    if (onRestorePapers) {
+      const label =
+        papersToRemove.length === 1
+          ? `Đã xóa bài ${papersToRemove[0].sbd || 'không SBD'} (${papersToRemove[0].breakdown.totalScore.toFixed(2)}đ).`
+          : `Đã xóa ${papersToRemove.length} bài chấm khỏi kỳ thi.`;
+      showToast({
+        message: label,
+        tone: 'warning',
+        durationMs: 6000,
+        actionLabel: 'Hoàn tác',
+        onAction: () => {
+          onRestorePapers(papersToRemove, capturedThumbs);
+          setGalleryThumbs((prev) => ({ ...prev, ...capturedThumbs }));
+          showToast({
+            message: `Đã khôi phục ${papersToRemove.length} bài chấm.`,
+            tone: 'success',
+          });
+        },
+      });
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -720,6 +838,19 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               {displayMode === 'gallery' && listView === 'graded'
                 ? 'Xem dạng danh sách'
                 : 'Xem nhanh tất cả bài'}
+            </Button>
+          )}
+
+          {hasPhachPapers && onUpdatePapersBatch && (
+            <Button
+              type="button"
+              variant="ochre"
+              size="md"
+              data-testid="results-open-phach-match-btn"
+              onClick={() => setShowPhachMatchModal(true)}
+              icon={<Users className="w-4 h-4" aria-hidden="true" />}
+            >
+              Ghép phách
             </Button>
           )}
 
@@ -770,7 +901,34 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             </button>
 
             {showMoreExport && (
-              <div className="absolute right-0 mt-2 w-56 bg-surface rounded-card-sm border border-border-subtle shadow-modal py-1.5 z-30">
+              <div className="absolute right-0 mt-2 w-60 bg-surface rounded-card-sm border border-border-subtle shadow-modal py-1.5 z-30">
+                {onUpdatePapersBatch && (
+                  <button
+                    type="button"
+                    data-testid="results-batch-regrade-btn"
+                    onClick={() => {
+                      setShowMoreExport(false);
+                      setBatchRegradeTargetIds(exam.papers.map((p) => p.id));
+                    }}
+                    className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle hover:text-ink flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-4 h-4 text-ochre" aria-hidden="true" />
+                    <span>Chấm lại hàng loạt từ ảnh gốc</span>
+                  </button>
+                )}
+                {onUpdatePapersBatch && !hasPhachPapers && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMoreExport(false);
+                      setShowPhachMatchModal(true);
+                    }}
+                    className="focus-ring w-full px-4 py-2.5 text-left text-sm text-ink-secondary hover:bg-subtle hover:text-ink flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Users className="w-4 h-4 text-ink-muted" aria-hidden="true" />
+                    <span>Ghép phách (Excel / Dán)</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="results-export-zip-btn"
@@ -1194,10 +1352,99 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 </Button>
               </div>
             ) : displayMode === 'gallery' ? (
-              <div
-                data-testid="results-gallery-grid"
-                className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"
-              >
+              <div className="p-4 space-y-3.5">
+                {/* Gallery Quick Delete & Multi-select Toolbar */}
+                {filteredPapers.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-subtle/80 border border-border-subtle">
+                    {gallerySelectMode ? (
+                      <>
+                        <div className="flex items-center gap-2 flex-wrap text-xs">
+                          <span className="font-semibold text-ink">
+                            Đã chọn{' '}
+                            <strong className="font-mono text-danger">
+                              {selectedGalleryIds.length}
+                            </strong>
+                            /{filteredPapers.length} bài
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedGalleryIds(filteredPapers.map((p) => p.id))}
+                            className="focus-ring px-2.5 py-1 rounded-lg bg-surface hover:bg-mint border border-border-subtle text-ink-secondary hover:text-ink font-semibold transition cursor-pointer"
+                          >
+                            Chọn tất cả
+                          </button>
+                          {selectedGalleryIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedGalleryIds([])}
+                              className="focus-ring px-2.5 py-1 rounded-lg bg-surface hover:bg-mint border border-border-subtle text-ink-secondary hover:text-ink font-semibold transition cursor-pointer"
+                            >
+                              Bỏ chọn
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {onUpdatePapersBatch && (
+                            <Button
+                              type="button"
+                              variant="ochre"
+                              size="sm"
+                              disabled={selectedGalleryIds.length === 0}
+                              onClick={() => setBatchRegradeTargetIds([...selectedGalleryIds])}
+                              icon={<RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />}
+                            >
+                              Chấm lại ({selectedGalleryIds.length})
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            variant="danger"
+                            size="sm"
+                            data-testid="gallery-bulk-delete-btn"
+                            disabled={selectedGalleryIds.length === 0}
+                            onClick={() => setPendingBulkDeleteIds([...selectedGalleryIds])}
+                            icon={<Trash2 className="w-3.5 h-3.5" aria-hidden="true" />}
+                          >
+                            Xóa ({selectedGalleryIds.length})
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setGallerySelectMode(false);
+                              setSelectedGalleryIds([]);
+                            }}
+                          >
+                            Xong
+                          </Button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-xs text-ink-muted">
+                          Bấm ảnh để phóng to (dùng phím <kbd className="px-1 py-0.5 rounded bg-surface border border-border-subtle font-mono text-[10px]">←</kbd>{' '}
+                          <kbd className="px-1 py-0.5 rounded bg-surface border border-border-subtle font-mono text-[10px]">→</kbd> lật bài,{' '}
+                          <kbd className="px-1 py-0.5 rounded bg-surface border border-border-subtle font-mono text-[10px]">Del</kbd> xóa nhanh).
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="gallery-toggle-select-mode-btn"
+                          onClick={() => setGallerySelectMode(true)}
+                          className="focus-ring inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-lg bg-surface hover:bg-danger-soft border border-border-subtle hover:border-danger/35 text-xs font-semibold text-ink-secondary hover:text-danger transition whitespace-nowrap cursor-pointer"
+                        >
+                          <CheckSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Chọn xóa nhiều</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                <div
+                  data-testid="results-gallery-grid"
+                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"
+                >
                 {filteredPapers.map((paper, idx) => {
                   const audit = reviewSummary.recordsByPaperId[paper.id];
                   const missingKey = audit?.issues.some((i) => i.code === 'missing_key');
@@ -1210,34 +1457,56 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     Boolean(paper.thumbnailDataUrl) ||
                     Object.prototype.hasOwnProperty.call(galleryThumbs, paper.id);
                   const thumbUrl = paper.thumbnailDataUrl || galleryThumbs[paper.id] || null;
+                  const isSelectedForDelete =
+                    gallerySelectMode && selectedGalleryIds.includes(paper.id);
 
                   return (
                     <article
                       key={paper.id}
                       data-testid={`gallery-card-${paper.sbd}`}
                       className={`rounded-card-sm border overflow-hidden flex flex-col justify-between bg-canvas/50 transition hover:border-border-strong hover:shadow-soft ${
-                        issueCount > 0 ? 'border-warning/45' : 'border-border-subtle'
+                        isSelectedForDelete
+                          ? 'border-danger ring-2 ring-danger/35 bg-danger-soft/20'
+                          : issueCount > 0
+                            ? 'border-warning/45'
+                            : 'border-border-subtle'
                       }`}
                     >
                       {/* Top Header: SBD/Phách, Code & Score */}
                       <div className="px-3.5 py-2.5 border-b border-border-subtle/80 flex items-start justify-between gap-2 bg-surface/80">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
-                            <span className="text-[11px] font-mono text-ink-muted">#{idx + 1}</span>
-                            {isPhachPaper && (
-                              <span className="px-1.5 py-0.5 rounded bg-brand-soft text-brand-text text-[10px] font-semibold">
-                                Phách
+                        <div className="min-w-0 flex items-start gap-2">
+                          {gallerySelectMode && (
+                            <button
+                              type="button"
+                              onClick={() => toggleGallerySelection(paper.id)}
+                              aria-label={isSelectedForDelete ? 'Bỏ chọn bài này' : 'Chọn bài này để xóa'}
+                              className="mt-0.5 text-danger shrink-0 cursor-pointer"
+                            >
+                              {isSelectedForDelete ? (
+                                <CheckSquare className="w-4 h-4 text-danger" aria-hidden="true" />
+                              ) : (
+                                <Square className="w-4 h-4 text-ink-muted" aria-hidden="true" />
+                              )}
+                            </button>
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                              <span className="text-[11px] font-mono text-ink-muted">#{idx + 1}</span>
+                              {isPhachPaper && (
+                                <span className="px-1.5 py-0.5 rounded bg-brand-soft text-brand-text text-[10px] font-semibold">
+                                  Phách
+                                </span>
+                              )}
+                              <span className="font-mono tabular-nums truncate">
+                                {paper.sbd || '—'}
                               </span>
-                            )}
-                            <span className="font-mono tabular-nums truncate">
-                              {paper.sbd || '—'}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-ink-muted truncate">
-                            {paper.studentName ? `${paper.studentName} · ` : ''}
-                            <span className={missingKey ? 'text-warning font-semibold' : 'font-mono'}>
-                              Đề {paper.examCode || '????'}
-                            </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-ink-muted truncate">
+                              {paper.studentName ? `${paper.studentName} · ` : ''}
+                              <span className={missingKey ? 'text-warning font-semibold' : 'font-mono'}>
+                                Đề {paper.examCode || '????'}
+                              </span>
+                            </div>
                           </div>
                         </div>
 
@@ -1254,7 +1523,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                       {/* Visual Sheet Preview (Photo or Compact Answer Map Fallback) */}
                       <button
                         type="button"
-                        onClick={() => setQuickPreviewIndex(idx)}
+                        onClick={() =>
+                          gallerySelectMode
+                            ? toggleGallerySelection(paper.id)
+                            : setQuickPreviewIndex(idx)
+                        }
                         className="focus-ring relative group w-full text-left cursor-pointer bg-subtle/40 flex-1 flex flex-col"
                       >
                         {!hasThumbEntry ? (
@@ -1406,11 +1679,22 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                             <Pencil className="w-3 h-3" aria-hidden="true" />
                             <span>Sửa</span>
                           </button>
+                          <button
+                            type="button"
+                            data-testid={`gallery-delete-${paper.id}`}
+                            onClick={() => setPendingDeletePaper(paper)}
+                            title="Xóa bài chấm này"
+                            aria-label={`Xóa bài ${paper.sbd || idx + 1}`}
+                            className="focus-ring min-h-[34px] w-9 px-2 py-1 rounded-lg bg-subtle hover:bg-danger-soft border border-border-subtle hover:border-danger/40 text-ink-muted hover:text-danger inline-flex items-center justify-center shrink-0 transition cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
                         </div>
                       </div>
                     </article>
                   );
                 })}
+                </div>
               </div>
             ) : (
               <div
@@ -2091,7 +2375,17 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 </Button>
               </div>
 
-              <div className="flex items-center gap-2 ml-auto">
+              <div className="flex items-center gap-2 ml-auto flex-wrap">
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
+                  data-testid="lightbox-delete-paper-btn"
+                  onClick={() => setPendingDeletePaper(quickPreviewPaper)}
+                  icon={<Trash2 className="w-3.5 h-3.5" aria-hidden="true" />}
+                >
+                  Xóa bài
+                </Button>
                 {onSavePaper && (
                   <Button
                     type="button"
@@ -2950,15 +3244,68 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         confirmLabel="Xóa bài chấm"
         onCancel={() => setPendingDeletePaper(null)}
         onConfirm={() => {
-          if (pendingDeletePaper) {
-            onDeletePaper(pendingDeletePaper.id);
-            if (selectedPaperId === pendingDeletePaper.id) {
-              setSelectedPaperId(null);
-            }
-          }
+          const target = pendingDeletePaper;
           setPendingDeletePaper(null);
+          if (target) {
+            void performDeleteWithUndo([target]);
+          }
         }}
       />
+
+      <ConfirmDialog
+        open={Boolean(pendingBulkDeleteIds && pendingBulkDeleteIds.length > 0)}
+        title={`Xóa ${pendingBulkDeleteIds?.length ?? 0} bài chấm đã chọn?`}
+        description="Các bài chấm đã chọn sẽ bị xóa khỏi kỳ thi (có thể bấm Hoàn tác trong 6 giây nếu xóa nhầm)."
+        confirmLabel={`Xóa ${pendingBulkDeleteIds?.length ?? 0} bài`}
+        onCancel={() => setPendingBulkDeleteIds(null)}
+        onConfirm={() => {
+          const ids = pendingBulkDeleteIds;
+          setPendingBulkDeleteIds(null);
+          setSelectedGalleryIds([]);
+          setGallerySelectMode(false);
+          if (ids && ids.length > 0) {
+            const idSet = new Set(ids);
+            const targets = exam.papers.filter((p) => idSet.has(p.id));
+            void performDeleteWithUndo(targets);
+          }
+        }}
+      />
+
+      {showPhachMatchModal && onUpdatePapersBatch && (
+        <Suspense fallback={null}>
+          <PhachMatchModal
+            papers={exam.papers}
+            onApplyBatch={(updatedPapers) => {
+              onUpdatePapersBatch(updatedPapers);
+              showToast({
+                message: `Đã ghép phách thành công cho ${updatedPapers.length} bài.`,
+                tone: 'success',
+              });
+            }}
+            onClose={() => setShowPhachMatchModal(false)}
+          />
+        </Suspense>
+      )}
+
+      {batchRegradeTargetIds && onUpdatePapersBatch && (
+        <Suspense fallback={null}>
+          <BatchRegradeModal
+            papers={exam.papers.filter((p) => batchRegradeTargetIds.includes(p.id))}
+            exam={exam}
+            templates={templates}
+            onCommitBatch={(updatedPapers) => {
+              onUpdatePapersBatch(updatedPapers);
+              setGallerySelectMode(false);
+              setSelectedGalleryIds([]);
+              showToast({
+                message: `Đã cập nhật điểm mới cho ${updatedPapers.length} bài chấm lại.`,
+                tone: 'success',
+              });
+            }}
+            onClose={() => setBatchRegradeTargetIds(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };
